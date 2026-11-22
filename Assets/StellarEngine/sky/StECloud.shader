@@ -36,6 +36,7 @@ Shader "Unlit/StECloud"
             #pragma multi_compile_fog
 
             #include "UnityCG.cginc"
+            #include "../Shaders/StEObserver.cginc" //観測者の見え方(感度・プルキンエ現象・白への飽和・明るさの上限)
 
             struct appdata
             {
@@ -120,6 +121,7 @@ Shader "Unlit/StECloud"
 
                 // apply fog
                 UNITY_APPLY_FOG(i.fogCoord, col);
+                res.rgb = StE_ObserverOutput(res.rgb); //観測者の見え方
                 return res;
             }
             ENDCG
@@ -138,6 +140,7 @@ Shader "Unlit/StECloud"
             #pragma multi_compile_fog
 
             #include "UnityCG.cginc"
+            #include "../Shaders/StEObserver.cginc" //観測者の見え方(感度・プルキンエ現象・白への飽和・明るさの上限)
 
             struct appdata
             {
@@ -216,6 +219,7 @@ Shader "Unlit/StECloud"
 
                 // apply fog
                 //UNITY_APPLY_FOG(i.fogCoord, res);
+                res.rgb = StE_ObserverOutput(res.rgb); //観測者の見え方
                 return res;
             }
             ENDCG

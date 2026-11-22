@@ -21,6 +21,7 @@ Shader "Custom/SunRenderer"
         Blend SrcAlpha One
         ZTest LEqual
         ZWrite On
+        Stencil { Ref 64 WriteMask 64 Comp Always Pass Replace } //塵円盤(StEDisk.shader)が円盤の背後の天体を透過率で暗くするための印(DISK_STENCIL_BIT)
         //Cull Off
 
             CGPROGRAM
@@ -30,6 +31,7 @@ Shader "Custom/SunRenderer"
 
             #include "UnityCG.cginc"
             #include "AutoLight.cginc"
+            #include "StEObserver.cginc" //観測者の見え方(感度・プルキンエ現象・白への飽和・明るさの上限)
 
             fixed _customDepthMul;
             float _orderedDepth;
@@ -70,7 +72,7 @@ Shader "Custom/SunRenderer"
                 fixed4 col = tex2D(_MainTex, i.uv);
                 // apply fog
                 fixed3 rgb = col.rgb * _Color.rgb * (_emissive.rgb * _intensity);
-                fixed4 tex = fixed4(rgb, 1.0);
+                float4 tex = float4(StE_ObserverOutput(rgb), 1.0);
                 //If render order is set, use the render-order depth value for the whole body
                 outDepth = _orderedDepth > 0 ? _orderedDepth
                                                 : i.vertex.z / i.vertex.w * _customDepthMul;

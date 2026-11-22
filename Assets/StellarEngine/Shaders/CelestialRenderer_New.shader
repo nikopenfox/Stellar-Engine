@@ -141,6 +141,7 @@ Shader "Custom/CelestialRenderer_New"
         Blend SrcAlpha One
         ZTest LEqual
         ZWrite On
+        Stencil { Ref 64 WriteMask 64 Comp Always Pass Replace } //塵円盤(StEDisk.shader)が円盤の背後の天体を透過率で暗くするための印(DISK_STENCIL_BIT)
         //Cull Off
 
             CGPROGRAM
@@ -154,6 +155,7 @@ Shader "Custom/CelestialRenderer_New"
             
 
             #include "UnityCG.cginc"
+            #include "StEObserver.cginc" //観測者の見え方(感度・プルキンエ現象・白への飽和・明るさの上限)
             
 
             float _customDepthMul;
@@ -245,7 +247,8 @@ Shader "Custom/CelestialRenderer_New"
                 //描画順が設定されていれば、天体全体を描画順の深度値にする
                 outDepth = _orderedDepth > 0 ? _orderedDepth
                                                 : i.vertex.z / i.vertex.w * _customDepthMul;
-                return tex;
+                //観測者の見え方。Blend SrcAlpha One なので、アルファを掛けた色に掛けてアルファを1にする(合成の結果は同じ)
+                return float4(StE_ObserverOutput(tex.rgb * tex.a), 1.0);
             }
             ENDCG
         }
@@ -274,6 +277,7 @@ Shader "Custom/CelestialRenderer_New"
             
 
             #include "UnityCG.cginc"
+            #include "StEObserver.cginc" //観測者の見え方(感度・プルキンエ現象・白への飽和・明るさの上限)
 
             float _customDepthMul;
             float _orderedDepth;
@@ -458,7 +462,8 @@ Shader "Custom/CelestialRenderer_New"
                 outDepth = _orderedDepth > 0 ? _orderedDepth + (facing > 0 ? _orderedDepthAtmOffset : -_orderedDepthAtmOffset)
                                              : i.vertex.z / i.vertex.w * _customDepthMul;
                 float viewFactor = min(ndotv - 0.25, 0);
-                return fixed4(atmColSum * _Color.rgb * viewFactor, _Color.a * viewFactor);
+                //観測者の見え方。Blend SrcAlpha One なので、アルファを掛けた色に掛けてアルファを1にする(合成の結果は同じ)
+                return float4(StE_ObserverOutput(atmColSum * _Color.rgb * viewFactor * (_Color.a * viewFactor)), 1.0);
             }
             ENDCG
         }

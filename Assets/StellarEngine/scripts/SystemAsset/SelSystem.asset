@@ -21,6 +21,7 @@ MonoBehaviour:
     teff: 3400
     lum: 0.005
     isUseSolarUnit: 0
+    isUseSpike: 1
     isUsePSF: 1
   planetDatas:
   - name: Cuabowvyu
@@ -30,11 +31,13 @@ MonoBehaviour:
     smaInputType: 0
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
     isUsePSF: 0
     parentBody: Sel
     lightReferenceBodys: []
     isUseOcclusion: 1
-    occluderBodys: []
+    occluderBodys:
+    - Sel
     semiMajorAxis: 0.0378
     eccentricity: 0
     inclination: 0
@@ -68,6 +71,7 @@ MonoBehaviour:
     smaInputType: 0
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
     isUsePSF: 0
     parentBody: Sel
     lightReferenceBodys:
@@ -109,6 +113,7 @@ MonoBehaviour:
     smaInputType: 0
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
     isUsePSF: 0
     parentBody: Sel
     lightReferenceBodys: []
@@ -147,6 +152,7 @@ MonoBehaviour:
     smaInputType: 0
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
     isUsePSF: 0
     parentBody: Sel
     lightReferenceBodys: []
@@ -185,6 +191,7 @@ MonoBehaviour:
     smaInputType: 1
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
     isUsePSF: 0
     parentBody: Lintw
     lightReferenceBodys: []
@@ -223,6 +230,7 @@ MonoBehaviour:
     smaInputType: 1
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
     isUsePSF: 0
     parentBody: Lintw
     lightReferenceBodys: []
@@ -261,6 +269,7 @@ MonoBehaviour:
     smaInputType: 1
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
     isUsePSF: 0
     parentBody: Lintw
     lightReferenceBodys: []
@@ -299,6 +308,7 @@ MonoBehaviour:
     smaInputType: 1
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
     isUsePSF: 0
     parentBody: Cuabowvyu
     lightReferenceBodys: []
@@ -337,6 +347,7 @@ MonoBehaviour:
     smaInputType: 1
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
     isUsePSF: 0
     parentBody: Cuabowvyu
     lightReferenceBodys: []
@@ -375,6 +386,7 @@ MonoBehaviour:
     smaInputType: 0
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
     isUsePSF: 0
     parentBody: Sel
     lightReferenceBodys: []
@@ -413,6 +425,7 @@ MonoBehaviour:
     smaInputType: 0
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
     isUsePSF: 0
     parentBody: Sel
     lightReferenceBodys: []
@@ -451,6 +464,7 @@ MonoBehaviour:
     smaInputType: 0
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
     isUsePSF: 0
     parentBody: Sel
     lightReferenceBodys: []
@@ -482,4 +496,16 @@ MonoBehaviour:
       reyleighR: 0
       reyleighG: 0
       reyleighB: 0
+  baryCenterDatas: []
+  diskDatas:
+  - name: WawfiwRing
+    hostBody: Wawfiw
+    disk: {fileID: 11400000, guid: ca2853fa9c0583d4a990dd54e408658b, type: 2}
+    inclination: 33
+    ascendingNode: 20
+  - name: CuabowvyuRing
+    hostBody: Cuabowvyu
+    disk: {fileID: 11400000, guid: ca2853fa9c0583d4a990dd54e408658b, type: 2}
+    inclination: -33
+    ascendingNode: 69
   testFloat: 0

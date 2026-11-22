@@ -59,3 +59,26 @@ MonoBehaviour:
     teff: 100000
     visibleLightRatio: 0.002
     color: {r: 0.61960787, g: 0.6901961, b: 1, a: 1}
+  whiteTeff: 5772
+  sensitivity: 1
+  scotopicLx: 5
+  photopicLx: 120000
+  dynamicRange: -1
+  pupilShape: 0
+  bladeCount: 14
+  spikeAngle: 0
+  spikeWidthMin: 1.1
+  spikeWidthExponent: 1
+  resolvingPower: 20
+  psfTexture: {fileID: 2800000, guid: 42051634497c3864181ad7080939cab0, type: 3}
+  adaptBrightTime: 0.2
+  adaptDarkTime: 1
+  meteringMode: 0
+  meteringAngle: 30
+  meteringSourceGain: 1
+  purkinjeStrength: 0.6
+  purkinjeTint: {r: 0.7, g: 0.82, b: 1, a: 1}
+  purkinjeRange: 2
+  afterimageDepth: 0.163
+  afterimageBuildTime: 10
+  afterimageRecoveryTime: 30

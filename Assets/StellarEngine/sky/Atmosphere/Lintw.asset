@@ -1,0 +1,30 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 100bb0b31a47e8b479fe3ff58c84130b, type: 3}
+  m_Name: Lintw
+  m_EditorClassIdentifier: 
+  scaleHeight: 12
+  planetRadius: 7030
+  zenithOpticalDepth: {x: 0.06, y: 0.12, z: 0.25}
+  mieRatio: 0.149
+  mieG: 0.471
+  density: 1.2
+  absorbLayers:
+  - {fileID: 11400000, guid: 91e900195d3b43c45aa24a2ec3ac8be5, type: 2}
+  lutBrightness: 1
+  lutWidth: 128
+  lut: {fileID: 2800000, guid: f365274f0567ea2408016427afd9f114, type: 2}
+  baked_zenithOpticalDepth: {x: 0, y: 0, z: 0}
+  baked_scaleHeight: 0
+  baked_planetRadius: 0
+  baked_lutBrightness: 0
+  baked_lutWidth: 0

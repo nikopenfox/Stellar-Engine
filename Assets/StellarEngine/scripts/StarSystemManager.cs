@@ -39,6 +39,29 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField] private float updateInterval, lightUpdateInterval; //何秒ごとに更新するか
     private float time, L_time;
 
+    [Header("負荷分散")]
+    [SerializeField, Tooltip("ON: ライト・大気・雲・星空の更新を、天体の更新の次の FixedUpdate に回す(同じフレームに重ねずピークを下げる。ライトは天体より1ステップ遅れる)")] private bool isStaggerLightTick = true;
+    private bool isLightTickPending; //次の FixedUpdate でライトの更新を行う
+    [SerializeField, Tooltip("ON: メッシュを描かない大きさ(視直径が meshCullDiameter 以下)の惑星の測光(明るさ・食・大気減光・光点)を、天体の更新がない FixedUpdate に数個ずつ順番に行う。位置は毎回求める")] private bool isUsePointRoundRobin = true;
+    [SerializeField, Range(1, 16), Tooltip("ラウンドロビンで1回の FixedUpdate に測光する光点の惑星の数")] private int pointBodiesPerFrame = 2;
+    [SerializeField, Tooltip("超低頻度処理(フル更新から光点の段に下げる判定)の間隔(秒)")] private float slowTickInterval = 2f;
+    private float slowTickTime;
+    [SerializeField, Min(0f), Tooltip("光点の段の惑星を測光する周期(秒)。周期ごとに各惑星を1回ずつ、天体の更新がない FixedUpdate に分けて測光する(0 なら天体の更新ごと)")] private float pointUpdateInterval = 0.2f;
+    private float pointCycleTime;
+    private int pointRemaining; //今の周期で、まだ測光していない光点の段の惑星の数
+    private int pointCursor; //ラウンドロビンの次の惑星番号
+    private int[] bodyTier; //惑星の更新の段(BODY_TIER_FULL: 毎回 / BODY_TIER_POINT: 測光はラウンドロビン)
+    private bool[] isForceFull_planet; //常にフル更新にする惑星(RebuildForceFull)
+    private Vector4[] phaseDir_planet; //光点の中心のずらし(UpdatePlanetPhoto の値。光点の段で回折スパイクの向きを求め直すのに使う)
+    private const int BODY_TIER_FULL = 0;
+    private const int BODY_TIER_POINT = 1;
+    [SerializeField, Range(0f, 0.1f), Tooltip("ライトを持つ惑星は、地上の全光量に対する寄与度がこれ未満のときだけ光点の段にする(L_* の更新が少し遅れてよい弱いライト)。これの2倍以上でフル更新に戻す")] private float pointLightRatioMax = 0.001f;
+    private const float POINT_LIGHT_PROMOTE_RATIO = 2f; //光点の段のライトの惑星は、寄与度が pointLightRatioMax のこの倍以上でフル更新に戻す
+    private const float BODY_TIER_DEMOTE_RATIO = 0.8f; //視直径が meshCullDiameter のこの倍以下で光点の段に下げる(上げるのは meshCullDiameter を超えたとき)
+    private string obs_body_name_prev; //観測者の天体の名前の前回値(変わったときだけ番号を探す)
+    private float debug_prevRotAxis = -1e30f, debug_prevLat = -1e30f, debug_prevLon = -1e30f, debug_prevYaw = -1e30f; //デバッグUIの表示の前回値
+    private float debug_prevAtmOpacity = -1e30f, debug_prevTestFloat = -1e30f;
+
     [Header("光点 (視直径の小さい天体)")]
     [SerializeField, Tooltip("視直径の小さい天体に光点を描く")] private bool isUsePoint = true;
     [SerializeField, Tooltip("限界等級: 光点はこの等級で消え、これより暗い天体は描かない")] private float pointMagnLimit = 6f;
@@ -53,17 +76,18 @@ public class StarSystemManager : UdonSharpBehaviour
 
     [Header("回折スパイク (表面輝度が非常に高い天体)")]
     [SerializeField, Tooltip("表面輝度が非常に高い天体に回折スパイクを描く(光点の表示とは関係なく出る)")] private bool isUseSpike = true;
-    [SerializeField, Range(0.01f, 60f), Tooltip("分解能(分角)。これより小さい天体は、光がこの大きさの円盤に広がったとみなして表面輝度を求める")] private float resolvingPower = 1f;
+    //瞳孔(開口)の形による値(分解能・光条の本数・回転角・太さ・PSF)は観測者プロファイルから ApplyObserverProfile で設定する
+    private float resolvingPower = 20f; //分解能(分角)。これより小さい天体は、光がこの大きさの円盤に広がったとみなして表面輝度を求める
     [SerializeField, Tooltip("回折スパイクが出始める表面輝度の等級 (太陽と同じ視直径だったときの等級。太陽は約-26.7)")] private float spikeMagnThreshold = -20f;
     [SerializeField, Range(0.1f, 20f), Tooltip("出始めから最大の明るさになるまでの等級の幅")] private float spikeFadeMagn = 3f;
     [SerializeField, Range(0f, 10f), Tooltip("回折スパイクの明るさの倍率")] private float spikeBrightness = 1f;
-    [SerializeField, Range(1, 16), Tooltip("光条の本数")] private int spikeCount = 4;
-    [SerializeField, Range(0f, 360f), Tooltip("光条の回転角(度)")] private float spikeAngle = 0f;
+    private int spikeCount = 8; //光条の本数(観測者プロファイルの瞳孔の形から。0なら光条なし)
+    private float spikeAngle = 0f; //光条の回転角(度)
     [SerializeField, Range(0f, 200f), Tooltip("出始めの表面輝度から1等明るくなるごとに伸ばす長さ(画面ピクセル)")] private float spikeLengthPerMagn = 30f;
     [SerializeField, Range(1f, 2000f), Tooltip("光条の長さの上限(画面ピクセル)")] private float spikeLengthMax = 300f;
-    [SerializeField, Range(0.1f, 16f), Tooltip("光条の太さの下限(画面ピクセル)。視直径が分解能 resolvingPower 以下のときの太さ")] private float spikeWidthMin = 1f;
-    [SerializeField, Range(0f, 2f), Tooltip("光条の太さの指数: 太さ = spikeWidthMin × (視直径 / resolvingPower)^この値。0で一定、1で視直径に比例")] private float spikeWidthExponent = 0.5f;
-    [SerializeField, Tooltip("点広がり関数(PSF)のテクスチャ。観測者の光学系の細かな特性を表す(RGBを使い、中心が天体の位置)。未設定ならマテリアルのものを使う")] private Texture2D observerPSF;
+    private float spikeWidthMin = 1.1f; //光条の太さの下限(画面ピクセル)。視直径が分解能 resolvingPower 以下のときの太さ
+    private float spikeWidthExponent = 1f; //光条の太さの指数: 太さ = spikeWidthMin × (視直径 / resolvingPower)^この値
+    private Texture2D observerPSF; //点広がり関数(PSF)のテクスチャ。未設定ならマテリアルのものを使う
     [SerializeField, Tooltip("PSFが出始める等級 (点光源とみなしたときの相対輝度。視直径によらない)")] private float psfMagnThreshold = 0f;
     [SerializeField, Range(0.1f, 20f), Tooltip("PSFの出始めから最大の明るさになるまでの等級の幅")] private float psfFadeMagn = 3f;
     [SerializeField, Range(0f, 10f), Tooltip("PSFの明るさの倍率")] private float psfBrightness = 1f;
@@ -87,6 +111,7 @@ public class StarSystemManager : UdonSharpBehaviour
     private double debug_profileLogStart; //集計を始めた時刻(ms)
     private double[] debug_profileSum; //区間ごとの合計時間(ms)
     private int[] debug_profileCount; //区間ごとの呼び出し回数
+    private double[] debug_profileMax; //区間ごとの1回あたりの最大時間(ms。ピークの確認用)
     private string[] debug_profileName;
     //計測区間の番号
     private const int PROF_TIME = 0;
@@ -100,7 +125,14 @@ public class StarSystemManager : UdonSharpBehaviour
     private const int PROF_CLOUD = 8;
     private const int PROF_STARMAP = 9;
     private const int PROF_TOTAL = 10;
-    private const int PROF_NUM = 11;
+    //内訳(上の区間に含まれる。1天体ごとに数える)
+    private const int PROF_SUB_TRANS = 11; //透過率 CalcStETransmittance(惑星更新・恒星更新の内訳)
+    private const int PROF_SUB_POINT = 12; //光点・スパイク UpdatePoint(惑星更新・恒星更新の内訳)
+    private const int PROF_SUB_ORDER = 13; //描画順 UpdateRenderQueue(天体その他の内訳)
+    private const int PROF_SUB_SPIKEOCC = 14; //スパイクの遮蔽判定 UpdateSpikeOcclusion(恒星更新の内訳)
+    private const int PROF_SUB_RR = 15; //光点の惑星のラウンドロビン(天体の更新がない FixedUpdate。FixedUpdate全体の内訳)
+    private const int PROF_SUB_DISK = 16; //塵円盤 UpdateDisk(天体その他の内訳)
+    private const int PROF_NUM = 17;
 
     [Header("時間")]
     private const int YEAR2SEC = 31557600;
@@ -395,6 +427,7 @@ public class StarSystemManager : UdonSharpBehaviour
     public float testFloat;
     [SerializeField] private Vector3 testRotationEuler;
     [SerializeField] private bool isDebug, isAutoRotationMode, isOpacityControl;
+    [SerializeField, Tooltip("ON: デバッグ UI の温度・光度スライダーで恒星0番の温度・光度を書き換える(惑星の照らされ方なども変わる)。OFF にすると元の値に戻す")] private bool isTempLumControl;
     private Quaternion testRotation;
     [SerializeField] private float debug_rotationSpeed;
     [SerializeField] public TextMeshProUGUI testText;
@@ -467,6 +500,8 @@ public class StarSystemManager : UdonSharpBehaviour
 
         StarInit();
 
+        //観測者プロファイルの見え方(再インポートで配列が変わることがあるので必ず読む)
+        ApplyObserverProfile(true);
 
         PlanetInit();
         PlanetPositionUpdate();
@@ -479,14 +514,12 @@ public class StarSystemManager : UdonSharpBehaviour
         ExtractPlanet();
 
         //Light Module
-        
+
+        //空のプレビュー用に、光源の向き・放射束・色を求める(LightInit で0に戻るため。Light の Transform や強さは変えない)
+        UpdateSkyPreview();
         UpdateAtmosphere();
 
-        if (L_isDebug)
-        {
-            debug_baseTemp = L_teff[0];
-            debug_baseLum = L_fluxBol[0];
-        }
+
 
         if (!isLightUpdate)
         {
@@ -502,7 +535,9 @@ public class StarSystemManager : UdonSharpBehaviour
 
         InitLighting();
         UpdatePlanetLightning();
+        obs_isAdaptInstant = true; //エディタでは時間をかけずに順応する
         UpdateLight();
+        obs_isAdaptInstant = false;
 
 
 
@@ -511,9 +546,11 @@ public class StarSystemManager : UdonSharpBehaviour
 
     private void Start()
     {
+        ApplyObserverProfile(true);
         InitLighting();
         LightInit();
         InitRenderQueue();
+        InitDisk();
 
         UpdateStar();
         UpdatePlanetLightning();
@@ -575,11 +612,31 @@ public class StarSystemManager : UdonSharpBehaviour
             return;
         }
 
+        //観測者プロファイルが切り替わったら見え方を読み直す(番号の比較だけなので毎フレーム呼んでよい)
+        ApplyObserverProfile(false);
+
         //インターバルごとに更新
         time += Time.deltaTime;
         L_time += Time.deltaTime;
+        slowTickTime += Time.deltaTime;
+        pointCycleTime += Time.deltaTime;
+
+        //前の FixedUpdate の天体の更新で予約したライトの更新(同じフレームに重ねないため1つずらす)
+        if (isLightTickPending)
+        {
+            isLightTickPending = false;
+            LightModuleUpdate();
+        }
+
         if (time < updateInterval)
         {
+            //天体の更新がないフレームで、光点の段の惑星の測光を数個ずつ行う
+            if (isUsePointRoundRobin)
+            {
+                double profRR = ProfileNow();
+                UpdatePointBodiesRoundRobin();
+                ProfileAdd(PROF_SUB_RR, profRR);
+            }
             return;
         }
         else
@@ -601,13 +658,11 @@ public class StarSystemManager : UdonSharpBehaviour
             longitude = Mathf.Lerp(-180, 180, debug_lonSc.value);
             yawing = Mathf.Lerp(0, 360, debug_yawSc.value);
 
-
-
-
-            debug_rotAxisT.text = rotationAxis.ToString() + "°";
-            debug_latT.text = latitude.ToString() + "°";
-            debug_lonT.text = longitude.ToString() + "°";
-            debug_yawT.text = yawing.ToString() + "°";
+            //表示は値が変わったときだけ書き換える(文字列の連結と TMP の再構築を毎回しない)
+            if (rotationAxis != debug_prevRotAxis) { debug_prevRotAxis = rotationAxis; debug_rotAxisT.text = rotationAxis.ToString() + "°"; }
+            if (latitude != debug_prevLat) { debug_prevLat = latitude; debug_latT.text = latitude.ToString() + "°"; }
+            if (longitude != debug_prevLon) { debug_prevLon = longitude; debug_lonT.text = longitude.ToString() + "°"; }
+            if (yawing != debug_prevYaw) { debug_prevYaw = yawing; debug_yawT.text = yawing.ToString() + "°"; }
 
             //自動自転モード（テスト）
             if (isAutoRotationMode)
@@ -618,7 +673,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
             if (isOpacityControl)
             {
-                debug_atmOpacityT.text = atmOpacity + " x";
+                if (atmOpacity != debug_prevAtmOpacity) { debug_prevAtmOpacity = atmOpacity; debug_atmOpacityT.text = atmOpacity + " x"; }
                 atmOpacity = Mathf.Lerp(0, 10, debug_atmOpacitySc.value * debug_atmOpacitySc.value);
             }
 
@@ -629,8 +684,9 @@ public class StarSystemManager : UdonSharpBehaviour
 
         }
 
-        if (testText != null)
+        if (testText != null && testFloat != debug_prevTestFloat)
         {
+            debug_prevTestFloat = testFloat;
             testText.text = "デバッグ: " + testFloat.ToString();
         }
 
@@ -650,15 +706,36 @@ public class StarSystemManager : UdonSharpBehaviour
 
         prof = ProfileAdd(PROF_BODY_OTHER, prof);
 
+        //温度・光度コントロール: 恒星0番の温度・光度を、天体の更新の前に書き換える
+        ApplyTempLumControl();
+
         PlanetPositionUpdate();
         prof = ProfileAdd(PROF_ORBIT, prof);
         UpdatePlanet();
+        //超低頻度ティック: 小さくなった惑星を光点の段に下げる(上げるのは UpdatePlanet ですぐに行う)
+        if (slowTickTime >= slowTickInterval)
+        {
+            slowTickTime = 0f;
+            SlowTickClassifyBodies();
+        }
+        //光点の段の惑星の測光の周期を始める(位置はこの更新で確定したものを読む)
+        if (pointCycleTime >= pointUpdateInterval)
+        {
+            pointCycleTime = 0f;
+            StartPointCycle();
+        }
         prof = ProfileAdd(PROF_PLANET, prof);
 
         UpdateStar();
         prof = ProfileAdd(PROF_STAR, prof);
 
+        double profSub = ProfileNow();
         UpdateRenderQueue();
+        ProfileAdd(PROF_SUB_ORDER, profSub);
+
+        profSub = ProfileNow();
+        UpdateDisk();
+        ProfileAdd(PROF_SUB_DISK, profSub);
 
 
 
@@ -672,24 +749,28 @@ public class StarSystemManager : UdonSharpBehaviour
         //Debug.Log("obs" + isLanded[1]);
 
         //観測者の位置を惑星に設定
-        obs_body_index = FindPlanetIndex(obs_body_name);
-
-        if (obs_body_index != -1)
+        //番号は名前が変わったときだけ探す(文字列の比較のループと、フリーモードで毎回出る「見つかりませんでした」のログを避ける)
+        if (obs_body_name != obs_body_name_prev)
         {
-            for (int i = 0; i < body_planet.Length; i++)
+            obs_body_name_prev = obs_body_name;
+            obs_body_index = (obs_body_name == null || obs_body_name == "") ? -1 : FindPlanetIndex(obs_body_name);
+
+            //フリーモード(-1)では従来どおり isLanded を変えない
+            if (obs_body_index != -1)
             {
-                if (i == obs_body_index)
+                for (int i = 0; i < body_planet.Length; i++)
                 {
-                    isLanded[i] = true;
-                }
-                else
-                {
-                    isLanded[i] = false;
+                    isLanded[i] = i == obs_body_index;
                 }
             }
 
-            //Debug.Log("配列インスタンスID Fixed: " + position_planet.GetHashCode());
+            //観測者の天体・その親・遮蔽天体は常にフル更新にする
+            EnsureTierArrays();
+            RebuildForceFull();
+        }
 
+        if (obs_body_index != -1)
+        {
             obs_position = new Vector3(position_planet[obs_body_index].x, position_planet[obs_body_index].y, position_planet[obs_body_index].z);
         }
 
@@ -706,6 +787,19 @@ public class StarSystemManager : UdonSharpBehaviour
             L_time = 0;
         }
 
+        //天体の更新と同じフレームに重ねず、次の FixedUpdate で行う(フレーム時間のピークを下げる)
+        if (isStaggerLightTick)
+        {
+            isLightTickPending = true;
+            return;
+        }
+        LightModuleUpdate();
+    }
+
+    //ライト・大気・雲・星空の更新(lightUpdateInterval ごと)
+    private void LightModuleUpdate()
+    {
+        double prof;
         if (L_isDebug)
         {
             UpdateDebug();
@@ -742,7 +836,9 @@ public class StarSystemManager : UdonSharpBehaviour
             debug_profileWatch.Start();
             debug_profileSum = new double[PROF_NUM];
             debug_profileCount = new int[PROF_NUM];
-            debug_profileName = new string[] { "時刻更新", "公転", "惑星更新", "恒星更新", "天体その他", "惑星の光源", "ライト", "大気", "雲", "星空", "FixedUpdate全体" };
+            debug_profileMax = new double[PROF_NUM];
+            debug_profileName = new string[] { "時刻更新", "公転", "惑星更新", "恒星更新", "天体その他", "惑星の光源", "ライト", "大気", "雲", "星空", "FixedUpdate全体",
+                "(内訳)透過率", "(内訳)光点・スパイク", "(内訳)描画順", "(内訳)スパイク遮蔽", "(内訳)ラウンドロビン", "(内訳)塵円盤" };
             debug_profileLogStart = debug_profileWatch.Elapsed.TotalMilliseconds;
         }
         return debug_profileWatch.Elapsed.TotalMilliseconds;
@@ -756,6 +852,7 @@ public class StarSystemManager : UdonSharpBehaviour
         double now = debug_profileWatch.Elapsed.TotalMilliseconds;
         debug_profileSum[idx] += now - start;
         debug_profileCount[idx]++;
+        if (now - start > debug_profileMax[idx]) { debug_profileMax[idx] = now - start; }
         return now;
     }
 
@@ -782,10 +879,11 @@ public class StarSystemManager : UdonSharpBehaviour
             int cnt = debug_profileCount[i];
             double perCall = cnt > 0 ? debug_profileSum[i] / cnt : 0;
             double perSec = debug_profileSum[i] / (span / 1000.0);
-            log += "\n" + debug_profileName[i] + ": " + perCall.ToString("F3") + " ms/回 × " + cnt + "回, " + perSec.ToString("F2") + " ms/秒";
+            log += "\n" + debug_profileName[i] + ": " + perCall.ToString("F3") + " ms/回 × " + cnt + "回, " + perSec.ToString("F2") + " ms/秒, 最大 " + debug_profileMax[i].ToString("F3") + " ms";
 
             debug_profileSum[i] = 0;
             debug_profileCount[i] = 0;
+            debug_profileMax[i] = 0;
         }
         Debug.Log(log);
 
@@ -869,9 +967,10 @@ public class StarSystemManager : UdonSharpBehaviour
         SetTimeFactor(timeFactor * multiplier);
     }
 
-    //現在のシミュレーション時刻の文字列(STimeUpdate で更新)
+    //現在のシミュレーション時刻の文字列(呼ばれたときに、秒が変わっていれば作り直す)
     public string GetCurrentTimeText()
     {
+        UpdateDateText();
         return sDateText;
     }
 
@@ -1084,19 +1183,28 @@ public class StarSystemManager : UdonSharpBehaviour
     public void STimeUpdate()
     {
         sDate += (long)Math.Round(sd_res * Time.deltaTime * timeFactor); //経過時間 × 倍率
+        //時刻の文字列は毎回作るとヒープ確保になるので、GetCurrentTimeText で必要なときだけ作る
+    }
+
+    //時刻の文字列(sDateText)を、表示の単位(秒)が変わったときだけ作り直す
+    private long sDateText_sec = long.MinValue;
+    private void UpdateDateText()
+    {
+        long res = sd_res > 0 ? sd_res : 1000L;
+        long sec = sDate / res;
+        if (sec == sDateText_sec) { return; }
+        sDateText_sec = sec;
 
         if (sDate < 252463597999999L) //9999年12月31日
         {
-            //var N2MI = 10000;
-            DateTime d = new DateTime(2000, 1, 1, 12, 0, 0, DateTimeKind.Utc); ;
-            d = d.AddSeconds(sDate / sd_res); //年を引いて2000を足す (long)(YEAR2SEC * 1e7 * 1999)
+            DateTime d = new DateTime(2000, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            d = d.AddSeconds(sec); //年を引いて2000を足す (long)(YEAR2SEC * 1e7 * 1999)
             sDateText = d.ToString();
         }
         else
         {
-            sDateText = ((double)sDate / YEAR2SEC / sd_res).ToString();
+            sDateText = ((double)sDate / YEAR2SEC / res).ToString();
         }
-
     }
 
     private static long Mod(long a, long b)
@@ -1394,6 +1502,7 @@ public class StarSystemManager : UdonSharpBehaviour
         EnsureOcclusionArrays();
         UpdateAtmParams(); //地上の光の透過率を空(StEAtmosphere)と同じ大気で求めるため
         EnsurePointBlocks();
+        EnsureTierArrays();
 
         for (int i = 0;i < name_planet.Length;i++)
         {
@@ -1412,18 +1521,21 @@ public class StarSystemManager : UdonSharpBehaviour
                 height_planet_angle[i] = -90f;
                 distance_planet[i] = MIN_F;
 
-                L_isLanded[lightIndex_planet[i]] = true;
+                //ライトを持たない惑星の lightIndex_planet は 0(恒星0)のままなので、L_* には書かない
+                if (isUseLight[i])
+                {
+                    int li = lightIndex_planet[i];
+                    L_isLanded[li] = true;
 
-                L_flux[lightIndex_planet[i]] = MIN_F;
-                L_flux_light[lightIndex_planet[i]] = MIN_F;
-                L_flux_surface[lightIndex_planet[i]] = MIN_F;
-                L_surfaceBrightness[lightIndex_planet[i]] = MIN_F;
-                L_airmass[lightIndex_planet[i]] = 1f;
-                L_transmittance[lightIndex_planet[i]] = Vector3.one;
+                    L_flux[li] = MIN_F;
+                    L_flux_light[li] = MIN_F;
+                    L_flux_surface[li] = MIN_F;
+                    L_surfaceBrightness[li] = MIN_F;
+                    L_airmass[li] = 1f;
+                    L_transmittance[li] = Vector3.one;
 
-                L_exposureness[lightIndex_planet[i]] = 0f;
-
-                L_isLanded[lightIndex_planet[i]] = true;
+                    L_exposureness[li] = 0f;
+                }
 
                 if (spikeIntensity_planet != null && i < spikeIntensity_planet.Length) { spikeIntensity_planet[i] = 0f; }
 
@@ -1432,136 +1544,306 @@ public class StarSystemManager : UdonSharpBehaviour
                 continue;
             }
 
-            //if (position_planet[i] == obs_position) { continue; }
+            //位置(天球上の位置・Transform・高度)は、すべての天体で毎回求める(自転で天球が回るため)
+            UpdatePlanetGeom(i);
 
-            body_planet[i].SetActive(true);
-
-            positionRelative_planet[i] = position_planet[i] - obs_position; //相対位置を求める
-
-
-            distance_planet[i] = positionRelative_planet[i].magnitude;
-
-            //視直径を求める
-
-            //Asinは半径より近いと引数が1を超えてNaNになるので、Atanで求める(距離0なら180度)
-            appDiameter_planet[i] = distance_planet[i] > 0 ? 2f * Mathf.Rad2Deg * Mathf.Atan((float)(rad_planet[i] / distance_planet[i])) : 180f;
-
-            //視直径が小さい惑星はメッシュを描画しない
-            SetMeshVisible(mesh_planet[i], (float)appDiameter_planet[i]);
-
-            var distCor = (float)distUnity / distance_planet[i]; //距離正規化のための補正値
-
-            //Debug.Log(name_planet[i] + ": distCor: " + distCor);
-            //Debug.Log(name_planet[i] + ": cos: " + Mathf.Cos((float)argOfPeri_planet[i]));
-
-
-
-            view_position_planetUnity[i] = view_surfaceQUnity * new Vector3(positionRelative_planet[i].x * (float)distCor,
-                                                            positionRelative_planet[i].z * (float)distCor,
-                                                            positionRelative_planet[i].y * (float)distCor);
-
-            body_planet[i].transform.position = cSphere.transform.position + view_position_planetUnity[i];
-
-            body_planet[i].transform.localScale = new Vector3((float)rad_planet[i], (float)rad_planet[i], (float)rad_planet[i]) * (float)distCor;
-
-            view_rotation_planetUnity[i] =  rotation_planet[i] * view_surfaceQUnity * bodys_baseRotationQ;
-
-            body_planet[i].transform.rotation = view_rotation_planetUnity[i];
-
-            //恒星からの放射束を求める
-
-            int rootStar = GetRootStarIndex(i); //衛星の場合も、主星をたどった先の恒星を光源にする
-
-            double distFromStar = (position_star[rootStar] - position_planet[i]).magnitude / scaledAU;
-
-            //Debug.Log(body_planet[i].name + ", distFromStar:" + distFromStar);
-            flux_planet[i] = lum[rootStar] / (distFromStar * distFromStar) * (1 - albedoGeom[i]);
-
-            //食: 遮蔽天体に隠されて恒星の光が届かない分を減らす
-            occlusion_planet[i] = CalcOcclusion(position_planet[i], position_star[rootStar], (float)rad_star[rootStar], i);
-            flux_planet[i] *= occlusion_planet[i];
-            //Debug.Log(name_planet[i] + " " + flux_planet[i]);
-
-            float phase = 1;
-
-
-            //太陽→惑星
-            var stp = (position_planet[i] - position_star[rootStar]).normalized;
-            //観測者→惑星
-            var otp = (position_planet[i] - obs_position).normalized;
-
-            phase = Mathf.InverseLerp(-1, 1, Vector3.Dot(stp, otp));
-
-
-            //Debug.Log(body_planet[i].name + ", phase:" + phase);
-
-            L_lightPhase[lightIndex_planet[i]] = phase;
-            var flux = CalcPlanetObsFlux(rad_planet[i], flux_planet[i], distance_planet[i], 1);
-            flux_planet_obs[i] = flux * phase;
-            //Debug.Log(body_planet[i].name + ", flux:" + flux_planet_obs[i]);
-
-            //高度の計算
-            height_planet[i] = Vector3.Dot(surfaceVec, otp);
-            height_planet_angle[i] = (180 / Mathf.PI) * Mathf.Asin(Mathf.Clamp(height_planet[i], -1f, 1f)); //内積は誤差で1を超えることがある
-
-            var airmass = CalcAirMass(height_planet[i], appDiameter_planet[i], false);
-            Vector3 trans = atm_isValid ? CalcStETransmittance((float)height_planet[i]) : Vector3.one; //空と同じ大気での透過率
-            //大気密度による地平線下での散乱強さ
-            float scatterDensity = atmOpacity * atmOpacity;
-            float exposureness = CalcExposureness(height_planet_angle[i], appDiameter_planet[i], 0f);
-            float surfaceFlux = CalcSurfaceFlux(flux_planet_obs[i], airmass, trans);
-
-            flux_planet_obs_surface[i] = Mathf.Lerp(surfaceFlux * scatterDensity, surfaceFlux, exposureness);
-
-            //Debug.Log(body_planet[i].name + ", obsflux:" + flux_planet_obs_surface[i]);
-
-            //Debug.Log(i + " " + body_planet[i].name + ", flux:" + (float)flux * phase);
-            //Debug.Log("配列インスタンスID Planet: " + position_planet.GetHashCode());
-
-            //if (phase == float.NaN || phase == float.PositiveInfinity || phase == 0) { Debug.Log("phase:" + phase); }
-
-
-            //Light Module更新
-            if (isUseLight[i])
+            //光点の段の天体の視直径がメッシュを描く大きさになったら(ライトの惑星は寄与度が大きくなったら)、すぐにフル更新に上げる
+            bool isPromoted = false;
+            if (bodyTier[i] != BODY_TIER_FULL && (!isUsePointRoundRobin || !IsPointSize(i, 1f) || !IsLightSmall(i, POINT_LIGHT_PROMOTE_RATIO)))
             {
-                //L_lightVector[lightIndex_planet[i]] = StarSystemManager.Vec3Mul(otp, view_surfaceVecUnity);
-                L_flux[lightIndex_planet[i]] = (float)flux * phase;
-                L_flux_light[lightIndex_planet[i]] = (float)flux_planet_obs_surface[i] / phase;
-                L_flux_surface[lightIndex_planet[i]] = (float)flux_planet_obs_surface[i];
-                L_surfaceBrightness[lightIndex_planet[i]] = CalcSurfaceBrightness(L_flux_light[lightIndex_planet[i]], rad_planet[i], distance_planet[i]);
-                L_airmass[lightIndex_planet[i]] = (float)airmass;
-                L_transmittance[lightIndex_planet[i]] = trans;
-                L_lightColorBase[lightIndex_planet[i]] = lightBaseColor_planet[i];
-
-                L_exposureness[lightIndex_planet[i]] = exposureness;
-
-                L_isLanded[lightIndex_planet[i]] = false;
+                bodyTier[i] = BODY_TIER_FULL;
+                isPromoted = true;
             }
 
-
-            appMagn_planet[i] = CalcVisMagnitude(flux_planet_obs[i]);
-
-            //光点・回折スパイク・光芒(大気減光後の明るさで描く)
+            if (bodyTier[i] == BODY_TIER_FULL)
             {
-                Color pointCol = lightBaseColor_planet[i] * GetAtmReddening((float)airmass, trans);
-                //位相角による中心のずらし: 光源の向き(Unity座標)と、光度中心のずれ(角半径に対する割合)
-                Vector3 toLight = position_star[rootStar] - position_planet[i];
-                Vector3 toLightUnity = (view_surfaceQUnity * new Vector3(toLight.x, toLight.z, toLight.y)).normalized;
-                float cosPhase = Vector3.Dot(stp, otp); //位相角(恒星-惑星-観測者)のcos。1で満ちている
-                Vector4 phaseDir = new Vector4(toLightUnity.x, toLightUnity.y, toLightUnity.z, PHOTOCENTER_COEF * (1f - cosPhase));
+                UpdatePlanetPhoto(i);
+                //上げた天体は、メッシュを出すフレームで光源も合わせる(光点の段では UpdatePlanetLightning を飛ばしているため)
+                if (isPromoted) { UpdatePlanetLightningSingle(i); }
+            }
+            else if (spikeIntensity_planet != null && i < spikeIntensity_planet.Length)
+            {
+                //測光はラウンドロビンで行う。回折スパイクの遮蔽判定に使う向きだけ、今の天球の位置で求め直す
+                spikeDir_planet[i] = CalcPhotocenterDir(view_position_planetUnity[i], phaseDir_planet[i], (float)appDiameter_planet[i]);
+            }
+        }
+    }
 
-                float spikeIntensity = UpdatePoint(GetRenderer(point_planet, i), GetBlock(pointBlock_planet, i),
-                    GetRenderer(spike_planet, i), GetBlock(spikeBlock_planet, i),
-                    (float)appDiameter_planet[i], CalcVisMagnitude(flux_planet_obs_surface[i]), pointCol, phaseDir, GetFlag(isUsePSF_planet, i));
-                if (spikeIntensity_planet != null && i < spikeIntensity_planet.Length)
+    /// <summary>
+    /// 惑星 i の位置: 観測者からの相対位置・距離・視直径・天球上の位置・Transform・高度。すべての天体で毎回行う。
+    /// </summary>
+    private void UpdatePlanetGeom(int i)
+    {
+        if (!body_planet[i].activeSelf) { body_planet[i].SetActive(true); }
+
+        positionRelative_planet[i] = position_planet[i] - obs_position; //相対位置を求める
+
+        distance_planet[i] = positionRelative_planet[i].magnitude;
+
+        //視直径を求める
+        //Asinは半径より近いと引数が1を超えてNaNになるので、Atanで求める(距離0なら180度)
+        appDiameter_planet[i] = distance_planet[i] > 0 ? 2f * Mathf.Rad2Deg * Mathf.Atan((float)(rad_planet[i] / distance_planet[i])) : 180f;
+
+        //視直径が小さい惑星はメッシュを描画しない
+        SetMeshVisible(mesh_planet[i], (float)appDiameter_planet[i]);
+
+        var distCor = (float)distUnity / distance_planet[i]; //距離正規化のための補正値
+
+        view_position_planetUnity[i] = view_surfaceQUnity * new Vector3(positionRelative_planet[i].x * (float)distCor,
+                                                        positionRelative_planet[i].z * (float)distCor,
+                                                        positionRelative_planet[i].y * (float)distCor);
+
+        Transform tr = body_planet[i].transform;
+        tr.position = cSphere.transform.position + view_position_planetUnity[i];
+
+        tr.localScale = new Vector3((float)rad_planet[i], (float)rad_planet[i], (float)rad_planet[i]) * (float)distCor;
+
+        view_rotation_planetUnity[i] =  rotation_planet[i] * view_surfaceQUnity * bodys_baseRotationQ;
+
+        tr.rotation = view_rotation_planetUnity[i];
+
+        //高度の計算(観測者→惑星)
+        Vector3 otp = (position_planet[i] - obs_position).normalized;
+        height_planet[i] = Vector3.Dot(surfaceVec, otp);
+        height_planet_angle[i] = (180 / Mathf.PI) * Mathf.Asin(Mathf.Clamp(height_planet[i], -1f, 1f)); //内積は誤差で1を超えることがある
+    }
+
+    /// <summary>
+    /// 惑星 i の測光: 恒星からの放射束・食・位相・大気減光・Light Module・光点。UpdatePlanetGeom の結果(確定済みの位置)を読む。
+    /// フル更新の段は毎回、光点の段はラウンドロビン(UpdatePointBodiesRoundRobin)で行う。
+    /// </summary>
+    private void UpdatePlanetPhoto(int i)
+    {
+        //恒星からの放射束を求める
+
+        int rootStar = GetRootStarIndex(i); //衛星の場合も、主星をたどった先の恒星を光源にする
+
+        double distFromStar = (position_star[rootStar] - position_planet[i]).magnitude / scaledAU;
+
+        flux_planet[i] = lum[rootStar] / (distFromStar * distFromStar) * (1 - albedoGeom[i]);
+
+        //食: 遮蔽天体に隠されて恒星の光が届かない分を減らす
+        occlusion_planet[i] = CalcOcclusion(position_planet[i], position_star[rootStar], (float)rad_star[rootStar], i);
+        flux_planet[i] *= occlusion_planet[i];
+
+        //太陽→惑星
+        var stp = (position_planet[i] - position_star[rootStar]).normalized;
+        //観測者→惑星
+        var otp = (position_planet[i] - obs_position).normalized;
+
+        float phase = Mathf.InverseLerp(-1, 1, Vector3.Dot(stp, otp));
+
+        if (isUseLight[i]) { L_lightPhase[lightIndex_planet[i]] = phase; } //ライトを持たない惑星は恒星0に書かない
+        var flux = CalcPlanetObsFlux(rad_planet[i], flux_planet[i], distance_planet[i], 1);
+        flux_planet_obs[i] = flux * phase;
+
+        //高度は UpdatePlanetGeom で求めたもの
+        var airmass = CalcAirMass(height_planet[i], appDiameter_planet[i], false);
+        double profSub = ProfileNow();
+        Vector3 trans = atm_isValid ? CalcStETransmittance((float)height_planet[i]) : Vector3.one; //空と同じ大気での透過率
+        ProfileAdd(PROF_SUB_TRANS, profSub);
+        //大気密度による地平線下での散乱強さ
+        float scatterDensity = atmOpacity * atmOpacity;
+        float exposureness = CalcExposureness(height_planet_angle[i], appDiameter_planet[i], 0f);
+        float surfaceFlux = CalcSurfaceFlux(flux_planet_obs[i], airmass, trans);
+
+        flux_planet_obs_surface[i] = Mathf.Lerp(surfaceFlux * scatterDensity, surfaceFlux, exposureness);
+
+        //Light Module更新
+        if (isUseLight[i])
+        {
+            int li = lightIndex_planet[i];
+            L_flux[li] = (float)flux * phase;
+            L_flux_light[li] = (float)flux_planet_obs_surface[i] / phase;
+            L_flux_surface[li] = (float)flux_planet_obs_surface[i];
+            L_surfaceBrightness[li] = CalcSurfaceBrightness(L_flux_light[li], rad_planet[i], distance_planet[i]);
+            L_airmass[li] = (float)airmass;
+            L_transmittance[li] = trans;
+            L_lightColorBase[li] = lightBaseColor_planet[i];
+
+            L_exposureness[li] = exposureness;
+
+            L_isLanded[li] = false;
+        }
+
+        appMagn_planet[i] = CalcVisMagnitude(flux_planet_obs[i]);
+
+        //光点・回折スパイク・光芒(大気減光後の明るさで描く)
+        Color pointCol = lightBaseColor_planet[i] * GetAtmReddening((float)airmass, trans);
+        //位相角による中心のずらし: 光源の向き(Unity座標)と、光度中心のずれ(角半径に対する割合)
+        Vector3 toLight = position_star[rootStar] - position_planet[i];
+        Vector3 toLightUnity = (view_surfaceQUnity * new Vector3(toLight.x, toLight.z, toLight.y)).normalized;
+        float cosPhase = Vector3.Dot(stp, otp); //位相角(恒星-惑星-観測者)のcos。1で満ちている
+        Vector4 phaseDir = new Vector4(toLightUnity.x, toLightUnity.y, toLightUnity.z, PHOTOCENTER_COEF * (1f - cosPhase));
+        phaseDir_planet[i] = phaseDir;
+
+        profSub = ProfileNow();
+        float spikeIntensity = UpdatePoint(GetRenderer(point_planet, i), GetBlock(pointBlock_planet, i),
+            GetRenderer(spike_planet, i), GetBlock(spikeBlock_planet, i),
+            (float)appDiameter_planet[i], CalcVisMagnitude(flux_planet_obs_surface[i]), pointCol, phaseDir, GetFlag(isUsePSF_planet, i));
+        ProfileAdd(PROF_SUB_POINT, profSub);
+        if (spikeIntensity_planet != null && i < spikeIntensity_planet.Length)
+        {
+            spikeIntensity_planet[i] = spikeIntensity;
+            spikeDir_planet[i] = CalcPhotocenterDir(view_position_planetUnity[i], phaseDir, (float)appDiameter_planet[i]);
+        }
+    }
+
+    //---------------- 負荷分散: 天体の段とラウンドロビン ----------------
+
+    /// <summary>
+    /// 惑星 i の視直径が、メッシュを描かない大きさ(meshCullDiameter × ratio 以下)か。NaN はメッシュを描く側に倒す。
+    /// </summary>
+    private bool IsPointSize(int i, float ratio)
+    {
+        return appDiameter_planet[i] * 60.0 <= meshCullDiameter * ratio;
+    }
+
+    /// <summary>
+    /// 惑星 i のライトの寄与度が、光点の段にしてよいほど小さいか(ライトを持たない惑星は常に true)。
+    /// 寄与度 L_fluxRatio_surface はライトの更新(UpdateLight)で求めたもの。NaN は小さくない(フル更新)側に倒す。
+    /// </summary>
+    private bool IsLightSmall(int i, float ratio)
+    {
+        if (isUseLight == null || i >= isUseLight.Length || !isUseLight[i]) { return true; }
+        if (L_fluxRatio_surface == null || lightIndex_planet == null || i >= lightIndex_planet.Length) { return false; }
+        int li = lightIndex_planet[i];
+        if (li < 0 || li >= L_fluxRatio_surface.Length) { return false; }
+        return L_fluxRatio_surface[li] < pointLightRatioMax * ratio;
+    }
+
+    /// <summary>
+    /// 段の配列を惑星数に合わせて確保する(すべてフル更新から始める)。エディタ上(OnValidate)では段を下げないので、常にフル更新になる。
+    /// </summary>
+    private void EnsureTierArrays()
+    {
+        int n = name_planet.Length;
+        if (bodyTier != null && bodyTier.Length == n && phaseDir_planet != null && phaseDir_planet.Length == n) { return; }
+
+        bodyTier = new int[n]; //すべて BODY_TIER_FULL(0)
+        phaseDir_planet = new Vector4[n];
+        isForceFull_planet = new bool[n];
+        pointCursor = 0;
+        RebuildForceFull();
+    }
+
+    /// <summary>
+    /// 常にフル更新にする惑星の印を作り直す(観測者の天体が変わったときに呼ぶ)。印の付いた天体はすぐにフル更新に戻す。
+    /// ・他の惑星の光源になっている惑星(UpdatePlanetLightning が occlusion_planet を読むため)
+    /// ・観測者の天体とその親(親をたどった先すべて) ・観測者の天体の遮蔽天体(食)
+    /// </summary>
+    private void RebuildForceFull()
+    {
+        int n = name_planet.Length;
+        if (isForceFull_planet == null || isForceFull_planet.Length != n) { isForceFull_planet = new bool[n]; }
+
+        for (int i = 0; i < n; i++)
+        {
+            isForceFull_planet[i] = false; //ライトを持つ惑星は、寄与度が小さければ光点の段にしてよい(IsLightSmall)
+        }
+
+        //他の惑星の光源になっている惑星
+        if (lightSourceType_planet != null && lightSourceIndex_planet != null)
+        {
+            for (int p = 0; p < lightSourceType_planet.Length && p < lightSourceIndex_planet.Length; p++)
+            {
+                int[] types = lightSourceType_planet[p];
+                int[] indexes = lightSourceIndex_planet[p];
+                if (types == null || indexes == null) { continue; }
+                for (int j = 0; j < types.Length && j < indexes.Length; j++)
                 {
-                    spikeIntensity_planet[i] = spikeIntensity;
-                    spikeDir_planet[i] = CalcPhotocenterDir(view_position_planetUnity[i], phaseDir, (float)appDiameter_planet[i]);
+                    int src = indexes[j];
+                    if (types[j] == (int)PlanetParentTypes.Planet && src >= 0 && src < n) { isForceFull_planet[src] = true; }
                 }
             }
+        }
 
-            //Debug.Log(i + " " + body_planet[i].name + ", flux:" + flux * phase);
+        int obs = obs_body_index;
+        if (obs >= 0 && obs < n)
+        {
+            //観測者の天体とその親(循環参照で無限ループしないよう、惑星数で打ち切る)
+            int idx = obs;
+            for (int k = 0; k <= n && idx >= 0 && idx < n; k++)
+            {
+                isForceFull_planet[idx] = true;
+                if (parentType_planet[idx] != PlanetParentTypes.Planet) { break; }
+                idx = parentIndex_planet[idx];
+            }
 
+            //観測者の天体の遮蔽天体
+            if (occluderIndex_planet != null && obs < occluderIndex_planet.Length && occluderIndex_planet[obs] != null)
+            {
+                int[] occ = occluderIndex_planet[obs];
+                for (int k = 0; k < occ.Length; k++)
+                {
+                    if (occ[k] >= 0 && occ[k] < n) { isForceFull_planet[occ[k]] = true; }
+                }
+            }
+        }
+
+        if (bodyTier == null || bodyTier.Length != n) { return; }
+        for (int i = 0; i < n; i++)
+        {
+            if (isForceFull_planet[i]) { bodyTier[i] = BODY_TIER_FULL; }
+        }
+    }
+
+    /// <summary>
+    /// 超低頻度ティック: フル更新の天体のうち、視直径が meshCullDiameter × BODY_TIER_DEMOTE_RATIO 以下になったもの(ライトの惑星は寄与度が pointLightRatioMax 未満のときだけ)を光点の段に下げる。
+    /// 上げるのは UpdatePlanet ですぐに行う(ヒステリシスで、しきい値付近で行き来しない)。
+    /// </summary>
+    private void SlowTickClassifyBodies()
+    {
+        EnsureTierArrays();
+        for (int i = 0; i < name_planet.Length; i++)
+        {
+            if (bodyTier[i] != BODY_TIER_FULL) { continue; }
+            if (!isUsePointRoundRobin || isLanded[i] || isForceFull_planet[i]) { continue; }
+            if (IsPointSize(i, BODY_TIER_DEMOTE_RATIO) && IsLightSmall(i, 1f))
+            {
+                bodyTier[i] = BODY_TIER_POINT;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 光点の段の惑星の測光を、1回あたり最大 pointBodiesPerFrame 個ずつ順番に行う(天体の更新がない FixedUpdate で呼ぶ)。
+    /// 位置は直前の天体の更新で確定したものを読む。
+    /// </summary>
+    private void UpdatePointBodiesRoundRobin()
+    {
+        if (bodyTier == null) { return; }
+        int n = bodyTier.Length;
+        if (n == 0 || n != name_planet.Length) { return; }
+        if (pointCursor >= n) { pointCursor = 0; }
+
+        if (pointRemaining <= 0) { return; } //この周期の分は済んでいる
+
+        int processed = 0;
+        for (int step = 0; step < n && processed < pointBodiesPerFrame && pointRemaining > 0; step++)
+        {
+            int i = pointCursor;
+            pointCursor = (pointCursor + 1) % n;
+
+            if (bodyTier[i] == BODY_TIER_FULL || isLanded[i]) { continue; }
+
+            UpdatePlanetPhoto(i);
+            processed++;
+            pointRemaining--;
+        }
+        if (processed == 0) { pointRemaining = 0; } //途中でフル更新に上がって、光点の段の惑星がなくなった
+    }
+
+    /// <summary>
+    /// 光点の段の惑星の測光の周期を始める。周期の間に各惑星を1回ずつ測光する(カーソルは続きから回す)。
+    /// </summary>
+    private void StartPointCycle()
+    {
+        pointRemaining = 0;
+        if (bodyTier == null) { return; }
+        for (int i = 0; i < bodyTier.Length; i++)
+        {
+            if (bodyTier[i] != BODY_TIER_FULL && !isLanded[i]) { pointRemaining++; }
         }
     }
 
@@ -1646,7 +1928,7 @@ public class StarSystemManager : UdonSharpBehaviour
     /// <param name="starIndex">恒星インデックス</param>
     private Color GetStarColor(int starIndex)
     {
-        return ColorScaling(TempToColor(profile_teff, profile_color, profile_count[currentPresetIndex], profile_index[currentPresetIndex], (float)teff_star[starIndex], 1.0f));
+        return ColorScaling(ObsTempToColor((float)teff_star[starIndex]));
     }
 
     
@@ -1705,7 +1987,9 @@ public class StarSystemManager : UdonSharpBehaviour
             //Debug.Log("ots: " + ots + " surface: " + surfaceVec);
 
             var airmass = CalcAirMass(height_star[i], appDiameter_star[i], false);
+            double profSub = ProfileNow();
             Vector3 trans = atm_isValid ? CalcStETransmittance((float)height_star[i]) : Vector3.one; //空と同じ大気での透過率
+            ProfileAdd(PROF_SUB_TRANS, profSub);
 
             //大気密度による地平線下での散乱強さ
             float scatterDensity = atmOpacity * atmOpacity;
@@ -1739,11 +2023,13 @@ public class StarSystemManager : UdonSharpBehaviour
 
             //光点・回折スパイク・光芒(大気減光後の明るさで描く。恒星は自ら光るので中心はずらさない)
             {
-                Color pointCol = TempToColor(profile_teff, profile_color, profile_count[currentPresetIndex], profile_index[currentPresetIndex], (float)teff_star[i], 1.0f)
+                Color pointCol = ObsTempToColor((float)teff_star[i])
                     * GetAtmReddening((float)airmass, trans);
+                profSub = ProfileNow();
                 float spikeIntensity = UpdatePoint(GetRenderer(point_star, i), GetBlock(pointBlock_star, i),
                     GetRenderer(spike_star, i), GetBlock(spikeBlock_star, i),
                     starDiameterDeg, CalcVisMagnitude(obsFlux_star_surface[i]), pointCol, Vector4.zero, GetFlag(isUsePSF_star, i));
+                ProfileAdd(PROF_SUB_POINT, profSub);
                 if (spikeIntensity_star != null && i < spikeIntensity_star.Length)
                 {
                     spikeIntensity_star[i] = spikeIntensity;
@@ -1756,7 +2042,9 @@ public class StarSystemManager : UdonSharpBehaviour
         }
 
         //回折スパイクの天体どうしの遮蔽判定(惑星・恒星の位置がすべて決まった後に行う)
+        double profOcc = ProfileNow();
         UpdateSpikeOcclusion();
+        ProfileAdd(PROF_SUB_SPIKEOCC, profOcc);
     }
 
     /// <summary>
@@ -1863,6 +2151,236 @@ public class StarSystemManager : UdonSharpBehaviour
                     SetOrderedDepthIfExists(GetRenderer(point_star, s), GetBlock(pointBlock_star, s), farther);
                 }
             }
+        }
+    }
+
+    //-------------------------------
+    //塵円盤(StEDisk.shader)
+    //円盤のオブジェクトは中心天体の body の子(Importer が作る)。位置・大きさは body に従い(ローカルの大きさ (2 外側半径, 2 半分の厚さ, 2 外側半径) は R を 1 とした値で Importer が設定)、
+    //向きだけ UpdateDisk が 中心天体の向き × 傾き(tilt_disk) にする。値はすべて MaterialPropertyBlock で渡す
+
+    public const int MAX_DISK_BODY = 64; //StEDisk.shader の MAX_DISK_BODY と揃える(深度の判定に使う天体の数の上限)
+
+    [Header("塵円盤")]
+    [SerializeField, Tooltip("塵円盤を描くか")] private bool isUseDisk = true;
+    [SerializeField, Min(0f), Tooltip("塵円盤の明るさの倍率")] private float diskBrightness = 1f;
+    [SerializeField, Range(0f, 180f), Tooltip("外側の視直径(度)がこれより大きい円盤(近いとき)は、全体を体積描画にする。それ以外は視線が円盤の面に近い所だけ体積描画にする(マテリアルの Volumetric Switch)")] private float diskVolumeDiameter = 20f;
+
+    [HideInInspector] public string[] name_disk;
+    [HideInInspector] public MeshRenderer[] mesh_disk;
+    [HideInInspector] public int[] hostType_disk; //中心天体の種類(PlanetParentTypes の値。0 恒星・1 惑星)
+    [HideInInspector] public int[] hostIndex_disk; //中心天体の番号(name_star / name_planet)
+    [HideInInspector] public Quaternion[] tilt_disk; //中心天体の赤道面(恒星は星系の軌道面)に対する傾き
+    [HideInInspector] public Vector4[] shape_disk; //x 内側半径/R・y 外側半径/R・z 半分の厚さ/R・w 光学的厚さの倍率(R は中心天体の半径)
+    [HideInInspector] public Color[] tint_disk;
+    [HideInInspector] public Vector2[] tempRange_disk; //x 最低温度・y 最高温度(K)
+    [HideInInspector] public Texture2D[] lutProfile_disk; //LUT1(鉛直方向の分布)
+    [HideInInspector] public Texture2D[] lutBaked_disk; //焼き込んだ LUT(柱の値・LUT2)
+    //材質 A・B。0: rgb アルベド・a g / 1: x 衝効果の強さ・y 衝効果の幅(rad)・z 放射率・w 昇華温度(K) / 2: rgb 輝線・a 昇華のフェード幅(K)
+    [HideInInspector] public Vector4[] matA0_disk, matA1_disk, matA2_disk, matB0_disk, matB1_disk, matB2_disk;
+
+    private MaterialPropertyBlock[] block_disk;
+    private float[] diskBodyDist; //観測者から天体までの距離(スケール済みkm。観測者のいる天体を除く)
+    private float[] diskExposure_star, diskExposure_planet; //UpdateLight が求める中心天体の露出(ダイナミックレンジ × 下限の補正)
+    private string[] diskProp_lightDir, diskProp_lightRad;
+
+    /// <summary>
+    /// 塵円盤の MaterialPropertyBlock を作り、変わらない値(形・材質・LUT・深度の定数)を設定する(Start)。
+    /// </summary>
+    private void InitDisk()
+    {
+        diskBodyDist = new float[MAX_DISK_BODY];
+        diskExposure_star = new float[name_star.Length];
+        for (int i = 0; i < diskExposure_star.Length; i++) { diskExposure_star[i] = 1f; }
+        diskExposure_planet = new float[name_planet.Length];
+        for (int i = 0; i < diskExposure_planet.Length; i++) { diskExposure_planet[i] = 1f; }
+
+        diskProp_lightDir = new string[MAX_LIGHT_SOURCE];
+        diskProp_lightRad = new string[MAX_LIGHT_SOURCE];
+        for (int j = 0; j < MAX_LIGHT_SOURCE; j++)
+        {
+            diskProp_lightDir[j] = "_DiskLightDir" + j;
+            diskProp_lightRad[j] = "_DiskLightRad" + j;
+        }
+
+        int n = mesh_disk != null ? mesh_disk.Length : 0;
+        block_disk = new MaterialPropertyBlock[n];
+        for (int d = 0; d < n; d++)
+        {
+            block_disk[d] = new MaterialPropertyBlock();
+            MeshRenderer mr = mesh_disk[d];
+            if (mr == null) { continue; }
+            if (lutBaked_disk[d] == null || lutProfile_disk[d] == null)
+            {
+                Debug.LogWarning("StE_Disk: " + name_disk[d] + " の LUT がないため描画しません");
+                mr.enabled = false;
+                continue;
+            }
+            MaterialPropertyBlock b = block_disk[d];
+            b.SetTexture("_LUTProfile", lutProfile_disk[d]);
+            b.SetTexture("_LUTBaked", lutBaked_disk[d]);
+            b.SetVector("_DiskShape", shape_disk[d]);
+            b.SetColor("_DiskTint", tint_disk[d]);
+            b.SetVector("_DiskTemp", new Vector4(tempRange_disk[d].x, tempRange_disk[d].y, 0f, 0f));
+            b.SetVector("_MatA0", matA0_disk[d]);
+            b.SetVector("_MatA1", matA1_disk[d]);
+            b.SetVector("_MatA2", matA2_disk[d]);
+            b.SetVector("_MatB0", matB0_disk[d]);
+            b.SetVector("_MatB1", matB1_disk[d]);
+            b.SetVector("_MatB2", matB2_disk[d]);
+            b.SetFloat("_IsStarHost", hostType_disk[d] == (int)PlanetParentTypes.Star ? 1f : 0f);
+            b.SetFloat("_DepthBase", BASEDEPTH);
+            b.SetFloat("_DepthInc", BASEDEPTH_INC);
+            b.SetFloatArray("_BodyDist", diskBodyDist); //配列の長さは最初に設定したときに決まるので、上限の長さで設定する
+            b.SetFloat("_BodyCount", 0f);
+            mr.SetPropertyBlock(b);
+        }
+    }
+
+    //UpdateLight から、中心天体の露出を記録する
+    private void SetDiskExposure(float[] arr, int i, float value)
+    {
+        if (arr == null || i < 0 || i >= arr.Length) { return; }
+        arr[i] = value;
+    }
+
+    /// <summary>
+    /// 塵円盤: 向き・表示・光源・大気・露出・深度用の天体の距離を MaterialPropertyBlock に渡す(天体の更新ごと、描画順の後)。
+    /// 光源の輝度は「白い拡散面を垂直に照らしたときの輝度(太陽の表面輝度を 1)」= 照度(恒星の光度 / AU^2) × RAD_SUN_AU^2 で、惑星の表面輝度 L_surfaceBrightness と同じ単位。
+    /// 観測者のいる天体の円盤は描かない(地表から見た環は未対応)
+    /// </summary>
+    private void UpdateDisk()
+    {
+        if (mesh_disk == null || block_disk == null || mesh_disk.Length == 0) { return; }
+
+        //深度の判定に使う天体の距離(UpdateRenderQueue と同じ GetRenderDistance。観測者のいる天体は除く)
+        int bodyCount = 0;
+        int total = name_planet.Length + name_star.Length;
+        for (int k = 0; k < total && bodyCount < MAX_DISK_BODY; k++)
+        {
+            double dk = GetRenderDistance(k);
+            if (dk < 0) { continue; }
+            diskBodyDist[bodyCount] = (float)dk;
+            bodyCount++;
+        }
+
+        double radSun2 = RAD_SUN_AU * RAD_SUN_AU;
+
+        for (int d = 0; d < mesh_disk.Length && d < block_disk.Length; d++)
+        {
+            MeshRenderer mr = mesh_disk[d];
+            if (mr == null || lutBaked_disk[d] == null || lutProfile_disk[d] == null) { continue; }
+
+            int h = hostIndex_disk[d];
+            bool isStarHost = hostType_disk[d] == (int)PlanetParentTypes.Star;
+            double dist, rad, height, appDiameterHost, atten;
+            Quaternion hostRot;
+            if (isStarHost)
+            {
+                dist = positionRelative_star[h].magnitude;
+                rad = rad_star[h];
+                height = height_star[h];
+                appDiameterHost = appDiameter_star[h];
+                hostRot = view_surfaceQUnity * bodys_baseRotationQ;
+                atten = obsFlux_star_vis[h] > 0 ? obsFlux_star_surface[h] / obsFlux_star_vis[h] : 0;
+            }
+            else
+            {
+                dist = isLanded[h] ? -1 : distance_planet[h];
+                rad = rad_planet[h];
+                height = height_planet[h];
+                appDiameterHost = appDiameter_planet[h];
+                hostRot = view_rotation_planetUnity[h];
+                atten = flux_planet_obs[h] > 0 ? flux_planet_obs_surface[h] / flux_planet_obs[h] : 0;
+            }
+
+            //外側の視直径が小さい円盤・観測者のいる天体の円盤は描かない
+            float outer = shape_disk[d].y;
+            float appDiameterDeg = dist > 0 ? 2f * Mathf.Rad2Deg * Mathf.Atan((float)(outer * rad / dist)) : 180f;
+            bool isVisible = isUseDisk && dist > 0 && !(appDiameterDeg * 60f <= meshCullDiameter);
+            if (mr.enabled != isVisible) { mr.enabled = isVisible; }
+            if (!isVisible) { continue; }
+
+            Quaternion diskRot = hostRot * tilt_disk[d];
+            mr.transform.rotation = diskRot;
+            Quaternion invRot = Quaternion.Inverse(diskRot);
+
+            MaterialPropertyBlock b = block_disk[d];
+
+            //光源
+            int lightCount = 0;
+            if (isStarHost)
+            {
+                //中心の恒星: r = 1(恒星の半径)での値。シェーダーが 1/r^2 で減らす
+                double radAU = rad / scaledAU;
+                double power = radAU > 0 ? lum[h] / (radAU * radAU) : 0;
+                Color c = GetCachedStarColor(h) * (float)(power * radSun2);
+                b.SetVector(diskProp_lightRad[0], new Vector4(c.r, c.g, c.b, 0f));
+                lightCount = 1;
+            }
+            else
+            {
+                int count = Mathf.Min(lightSourceType_planet[h].Length, MAX_LIGHT_SOURCE);
+                for (int j = 0; j < count; j++)
+                {
+                    int srcIdx = lightSourceIndex_planet[h][j];
+                    Vector3 dirSys;
+                    double power = 0;
+                    Color col;
+                    if (lightSourceType_planet[h][j] == (int)PlanetParentTypes.Star)
+                    {
+                        dirSys = position_star[srcIdx] - position_planet[h];
+                        double distAU = dirSys.magnitude / scaledAU;
+                        power = distAU > 0 ? lum[srcIdx] / (distAU * distAU) : 0;
+                        power *= CalcOcclusion(position_planet[h], position_star[srcIdx], (float)rad_star[srcIdx], h);
+                        col = GetCachedStarColor(srcIdx);
+                    }
+                    else
+                    {
+                        //惑星照(UpdatePlanetLightningSingle と同じ式)
+                        int starIdx = GetRootStarIndex(srcIdx);
+                        Vector3 srcPos = position_planet[srcIdx];
+                        dirSys = srcPos - position_planet[h];
+                        double distSrc = dirSys.magnitude;
+                        double starDistAU = (position_star[starIdx] - srcPos).magnitude / scaledAU;
+                        if (distSrc > 0 && starDistAU > 0)
+                        {
+                            float phase = Mathf.InverseLerp(-1, 1, Vector3.Dot((srcPos - position_star[starIdx]).normalized, (srcPos - position_planet[h]).normalized));
+                            double radRatio = rad_planet[srcIdx] / distSrc;
+                            power = lum[starIdx] / (starDistAU * starDistAU) * albedoGeom[srcIdx] * radRatio * radRatio * phase * occlusion_planet[srcIdx];
+                        }
+                        Color baseCol = lightBaseColor_planet[srcIdx];
+                        if (Mathf.Max(baseCol.r, Mathf.Max(baseCol.g, baseCol.b)) <= 0f) { baseCol = Color.white; }
+                        col = ColorScaling(baseCol * GetCachedStarColor(starIdx));
+                    }
+
+                    Vector3 lw = view_surfaceQUnity * new Vector3(dirSys.x, dirSys.z, dirSys.y);
+                    Vector3 ld = invRot * lw.normalized; //円盤の座標(R を 1 とした等方なスケールなので向きは回転だけ)
+                    Color rc = col * (float)(power * radSun2);
+                    b.SetVector(diskProp_lightDir[j], new Vector4(ld.x, ld.y, ld.z, 0f));
+                    b.SetVector(diskProp_lightRad[j], new Vector4(rc.r, rc.g, rc.b, 0f));
+                }
+                lightCount = count;
+            }
+            b.SetFloat("_LightCount", lightCount);
+
+            //観測者の大気(中心天体の高度での赤化 × 減光)
+            double airmass = CalcAirMass(height, appDiameterHost, false);
+            Vector3 trans = atm_isValid ? CalcStETransmittance((float)height) : Vector3.one;
+            Color red = GetAtmReddening((float)airmass, trans) * (float)atten * diskBrightness;
+            b.SetVector("_DiskAtm", new Vector4(red.r, red.g, red.b, 0f));
+
+            //露出(中心天体と同じ。円盤は反射体なので planetBrightness を掛ける)
+            float[] expArr = isStarHost ? diskExposure_star : diskExposure_planet;
+            float exposure = (expArr != null && h < expArr.Length) ? expArr[h] : 1f;
+            b.SetFloat("_DiskExposure", exposure * planetBrightness);
+
+            b.SetFloat("_DiskVolumeAll", appDiameterDeg > diskVolumeDiameter ? 1f : 0f);
+            b.SetFloat("_HostDistScale", (float)(dist / distUnity));
+            b.SetFloatArray("_BodyDist", diskBodyDist);
+            b.SetFloat("_BodyCount", bodyCount);
+
+            mr.SetPropertyBlock(b);
         }
     }
 
@@ -2034,6 +2552,7 @@ public class StarSystemManager : UdonSharpBehaviour
         float diameterArcmin = appDiameterDeg * 60f;
         float angRad = appDiameterDeg * 0.5f * Mathf.Deg2Rad;
         float m = (float)appMagn;
+        col *= obs_exposureCor; //観測者の順応の遅れ・測光・明順応限界による露出の補正(UpdateObserverAdapt)
 
         //視直径による光点のフェード(分角で比べる。1:最大 0:消える)
         float cull = Mathf.Max(meshCullDiameter, 0.01f);
@@ -2100,7 +2619,7 @@ public class StarSystemManager : UdonSharpBehaviour
             float sbMagn = m + 5f * Mathf.Log10(sourceArcmin / SUN_DIAMETER_ARCMIN);
             float over = spikeMagnThreshold - sbMagn; //出始めより何等明るいか
             float spikeLength = 0f;
-            if (over > 0f)
+            if (over > 0f && spikeCount > 0) //光条0本(円形の瞳孔)は描かない
             {
                 spikeIntensity = spikeBrightness * Mathf.Clamp01(over / spikeFadeMagn);
                 spikeLength = Mathf.Min(spikeLengthMax, spikeLengthPerMagn * over);
@@ -2211,112 +2730,140 @@ public class StarSystemManager : UdonSharpBehaviour
         return Mathf.Clamp01(1f - overlap / (Mathf.PI * rL * rL));
     }
 
+    private Color[] starColorCache; //恒星の色(GetStarColor)。惑星×光源ごとに表を引かないよう、UpdatePlanetLightning の最初に恒星ごとに1回求める
+
     private void UpdatePlanetLightning()
     {
         EnsureOcclusionArrays();
 
+        if (starColorCache == null || starColorCache.Length != name_star.Length)
+        {
+            starColorCache = new Color[name_star.Length];
+        }
+        for (int s = 0; s < name_star.Length; s++)
+        {
+            starColorCache[s] = GetStarColor(s);
+        }
+
+        EnsureTierArrays();
         for (int i = 0; i < name_planet.Length;i++)
         {
-            int count = view_lightDir_planet[i].Length;
-            double maxPower = 0;
-            int brightest = 0;
-
-            //光源ごとの方向・色・明るさ(恒星の光度/AU^2 を単位とする放射束)を求める
-            for (int j = 0; j < count; j++)
-            {
-                int srcIdx = lightSourceIndex_planet[i][j];
-                double power = 0;
-
-                if (lightSourceType_planet[i][j] == (int)PlanetParentTypes.Star)
-                {
-                    //恒星: 光度 / 距離^2
-                    view_lightDir_planet[i][j] = position_star[srcIdx] - position_planet[i];
-                    double distAU = view_lightDir_planet[i][j].magnitude / scaledAU;
-                    power = distAU > 0 ? lum[srcIdx] / (distAU * distAU) : 0;
-                    //食
-                    power *= CalcOcclusion(position_planet[i], position_star[srcIdx], (float)rad_star[srcIdx], i);
-                    lightSourceColor_planet[i][j] = GetStarColor(srcIdx);
-                }
-                else
-                {
-                    //惑星照: 光源惑星が受ける光 × アルベド(可視光) × (半径/距離)^2 × 位相
-                    int starIdx = GetRootStarIndex(srcIdx);
-                    Vector3 srcPos = position_planet[srcIdx];
-                    view_lightDir_planet[i][j] = srcPos - position_planet[i];
-
-                    double dist = view_lightDir_planet[i][j].magnitude; //rad_planetと同じスケール済みkm
-                    double starDistAU = (position_star[starIdx] - srcPos).magnitude / scaledAU;
-
-                    if (dist > 0 && starDistAU > 0)
-                    {
-                        //恒星→光源惑星 と この惑星→光源惑星 の向きが揃うほど満ちている
-                        float phase = Mathf.InverseLerp(-1, 1, Vector3.Dot((srcPos - position_star[starIdx]).normalized, (srcPos - position_planet[i]).normalized));
-                        double radRatio = rad_planet[srcIdx] / dist;
-                        power = lum[starIdx] / (starDistAU * starDistAU) * albedoGeom[srcIdx] * radRatio * radRatio * phase;
-                        //光源惑星が食で暗くなっている分
-                        power *= occlusion_planet[srcIdx];
-                    }
-
-                    //テクスチャ平均色(未設定なら白) × 照らしている恒星の色
-                    Color baseCol = lightBaseColor_planet[srcIdx];
-                    if (Mathf.Max(baseCol.r, Mathf.Max(baseCol.g, baseCol.b)) <= 0f) { baseCol = Color.white; }
-                    lightSourceColor_planet[i][j] = ColorScaling(baseCol * GetStarColor(starIdx));
-                }
-
-                lightSourceRatio_planet[i][j] = (float)power;
-                if (power > maxPower)
-                {
-                    maxPower = power;
-                    brightest = j;
-                }
-            }
-
-            //最も明るい光源を1とした比にする
-            for (int j = 0; j < count; j++)
-            {
-                lightSourceRatio_planet[i][j] = maxPower > 0 ? (float)(lightSourceRatio_planet[i][j] / maxPower) : 0f;
-            }
-
-            //Debug.Log("meshBlock: " + mesh_planet_block[i]);
-
-            //ブロック取得
-            mesh_planet[i].GetPropertyBlock(mesh_planet_block[i]);
-
-            mesh_planet_block[i].SetFloat("_lightCount", count);
-            for (int j = 0; j < MAX_LIGHT_SOURCE; j++)
-            {
-                if (j < count)
-                {
-                    Vector3 d = view_lightDir_planet[i][j];
-                    Vector4 lv = view_surfaceQUnity * new Vector3(d.x, d.z, d.y);
-                    mesh_planet_block[i].SetVector(shaderProp_lightVector[j], lv);
-                    mesh_planet_block[i].SetColor(shaderProp_lightColor[j], lightSourceColor_planet[i][j]);
-                    //比は線形のまま保持し、シェーダーには対数で圧縮して渡す(1→1、0.001→0.25 程度。暗い惑星照も見えるようにする)
-                    float ratio = lightSourceRatio_planet[i][j];
-                    mesh_planet_block[i].SetFloat(shaderProp_lightIntensity[j], ratio > 0f ? LogScaling(ratio) : 0f);
-                }
-                else
-                {
-                    mesh_planet_block[i].SetFloat(shaderProp_lightIntensity[j], 0f);
-                }
-            }
-
-            //単一光源のシェーダー(リング等)向けに、最も明るい光源の方向も従来の名前で渡す
-            if (count > 0)
-            {
-                Vector3 bd = view_lightDir_planet[i][brightest];
-                Vector4 blv = view_surfaceQUnity * new Vector3(bd.x, bd.z, bd.y);
-                mesh_planet_block[i].SetVector("_lightVector", blv);
-            }
-
-            mesh_planet[i].SetPropertyBlock(mesh_planet_block[i]);
-
+            //光点の段の天体はメッシュを描かない(視直径が meshCullDiameter 以下)ので、メッシュの光源を設定しない(フル更新に上げたときに設定する)
+            if (bodyTier[i] != BODY_TIER_FULL) { continue; }
+            UpdatePlanetLightningSingle(i);
         }
 
         
 
         //view_lightDir_planet[0] = position_star[parentBodyIdx[0]] - position_planet[0];
         //body_planet[0].
+
+    }
+
+    //恒星の色(UpdatePlanetLightning の最初に求めたもの。まだなければその場で求める)
+    private Color GetCachedStarColor(int s)
+    {
+        return (starColorCache != null && s < starColorCache.Length) ? starColorCache[s] : GetStarColor(s);
+    }
+
+    /// <summary>
+    /// 惑星 i のメッシュの光源(方向・色・明るさ比)を求めて MaterialPropertyBlock に設定する。
+    /// </summary>
+    private void UpdatePlanetLightningSingle(int i)
+    {
+        int count = view_lightDir_planet[i].Length;
+        double maxPower = 0;
+        int brightest = 0;
+
+        //光源ごとの方向・色・明るさ(恒星の光度/AU^2 を単位とする放射束)を求める
+        for (int j = 0; j < count; j++)
+        {
+            int srcIdx = lightSourceIndex_planet[i][j];
+            double power = 0;
+
+            if (lightSourceType_planet[i][j] == (int)PlanetParentTypes.Star)
+            {
+                //恒星: 光度 / 距離^2
+                view_lightDir_planet[i][j] = position_star[srcIdx] - position_planet[i];
+                double distAU = view_lightDir_planet[i][j].magnitude / scaledAU;
+                power = distAU > 0 ? lum[srcIdx] / (distAU * distAU) : 0;
+                //食
+                power *= CalcOcclusion(position_planet[i], position_star[srcIdx], (float)rad_star[srcIdx], i);
+                lightSourceColor_planet[i][j] = GetCachedStarColor(srcIdx);
+            }
+            else
+            {
+                //惑星照: 光源惑星が受ける光 × アルベド(可視光) × (半径/距離)^2 × 位相
+                int starIdx = GetRootStarIndex(srcIdx);
+                Vector3 srcPos = position_planet[srcIdx];
+                view_lightDir_planet[i][j] = srcPos - position_planet[i];
+
+                double dist = view_lightDir_planet[i][j].magnitude; //rad_planetと同じスケール済みkm
+                double starDistAU = (position_star[starIdx] - srcPos).magnitude / scaledAU;
+
+                if (dist > 0 && starDistAU > 0)
+                {
+                    //恒星→光源惑星 と この惑星→光源惑星 の向きが揃うほど満ちている
+                    float phase = Mathf.InverseLerp(-1, 1, Vector3.Dot((srcPos - position_star[starIdx]).normalized, (srcPos - position_planet[i]).normalized));
+                    double radRatio = rad_planet[srcIdx] / dist;
+                    power = lum[starIdx] / (starDistAU * starDistAU) * albedoGeom[srcIdx] * radRatio * radRatio * phase;
+                    //光源惑星が食で暗くなっている分
+                    power *= occlusion_planet[srcIdx];
+                }
+
+                //テクスチャ平均色(未設定なら白) × 照らしている恒星の色
+                Color baseCol = lightBaseColor_planet[srcIdx];
+                if (Mathf.Max(baseCol.r, Mathf.Max(baseCol.g, baseCol.b)) <= 0f) { baseCol = Color.white; }
+                lightSourceColor_planet[i][j] = ColorScaling(baseCol * GetCachedStarColor(starIdx));
+            }
+
+            lightSourceRatio_planet[i][j] = (float)power;
+            if (power > maxPower)
+            {
+                maxPower = power;
+                brightest = j;
+            }
+        }
+
+        //最も明るい光源を1とした比にする
+        for (int j = 0; j < count; j++)
+        {
+            lightSourceRatio_planet[i][j] = maxPower > 0 ? (float)(lightSourceRatio_planet[i][j] / maxPower) : 0f;
+        }
+
+        //Debug.Log("meshBlock: " + mesh_planet_block[i]);
+
+        //ブロック取得
+        mesh_planet[i].GetPropertyBlock(mesh_planet_block[i]);
+
+        mesh_planet_block[i].SetFloat("_lightCount", count);
+        for (int j = 0; j < MAX_LIGHT_SOURCE; j++)
+        {
+            if (j < count)
+            {
+                Vector3 d = view_lightDir_planet[i][j];
+                Vector4 lv = view_surfaceQUnity * new Vector3(d.x, d.z, d.y);
+                mesh_planet_block[i].SetVector(shaderProp_lightVector[j], lv);
+                mesh_planet_block[i].SetColor(shaderProp_lightColor[j], lightSourceColor_planet[i][j]);
+                //比は線形のまま保持し、シェーダーには対数で圧縮して渡す(1→1、0.001→0.25 程度。暗い惑星照も見えるようにする)
+                float ratio = lightSourceRatio_planet[i][j];
+                mesh_planet_block[i].SetFloat(shaderProp_lightIntensity[j], ratio > 0f ? LogScaling(ratio) : 0f);
+            }
+            else
+            {
+                mesh_planet_block[i].SetFloat(shaderProp_lightIntensity[j], 0f);
+            }
+        }
+
+        //単一光源のシェーダー(リング等)向けに、最も明るい光源の方向も従来の名前で渡す
+        if (count > 0)
+        {
+            Vector3 bd = view_lightDir_planet[i][brightest];
+            Vector4 blv = view_surfaceQUnity * new Vector3(bd.x, bd.z, bd.y);
+            mesh_planet_block[i].SetVector("_lightVector", blv);
+        }
+
+        mesh_planet[i].SetPropertyBlock(mesh_planet_block[i]);
 
     }
 
@@ -2517,9 +3064,12 @@ public class StarSystemManager : UdonSharpBehaviour
         Material sky = RenderSettings.skybox;
         if (sky == null) { return; }
 
-        atm_H = Mathf.Max(sky.GetFloat("_ScaleHeight"), 1e-3f);
-        atm_X = Mathf.Max(sky.GetFloat("_PlanetRadius"), 1f) / atm_H;
-        Vector4 tz = sky.GetVector("_ZenithOpticalDepth");
+        //Importer で取り込んだ値があればそれを使う(空のマテリアルにも UpdateStEAtmosphere で同じ値を渡す)
+        atm_H = Mathf.Max(isAtmImported ? atmScaleHeight : sky.GetFloat("_ScaleHeight"), 1e-3f);
+        atm_X = Mathf.Max(isAtmImported ? atmPlanetRadius : sky.GetFloat("_PlanetRadius"), 1f) / atm_H;
+        Vector4 tz = isAtmImported
+            ? new Vector4(atmZenithOpticalDepth.x, atmZenithOpticalDepth.y, atmZenithOpticalDepth.z, 0f)
+            : sky.GetVector("_ZenithOpticalDepth");
         atm_tauZ = new Vector3(Mathf.Max(tz.x, 1e-6f), Mathf.Max(tz.y, 1e-6f), Mathf.Max(tz.z, 1e-6f));
         float camY = cSphere != null ? cSphere.transform.position.y : 0f;
         atm_h0 = Mathf.Max(0f, (camY - sky.GetFloat("_SeaLevelY")) * sky.GetFloat("_AltitudeScale") * 0.001f) / atm_H;
@@ -2570,40 +3120,130 @@ public class StarSystemManager : UdonSharpBehaviour
     /// <summary>
     /// 大気上端から観測者までの光の透過率(RGB)。空のシェーダーの太陽側の計算を、代表点を観測者として行ったもの
     /// 光学的厚さ = _ZenithOpticalDepth × atmOpacity × Chapman(観測者の高さ, 光源の天頂角) + Σ吸収層の τ × atmOpacity × 通る長さ / 厚さ
-    /// (吸収層は、光源が地平線より下なら地表で水平な視線の片側の長さ × 2。シェーダーと同じ近似)
+    /// (吸収層は、影の境目の高さ(影に入らなければ観測者)から光源方向に通る長さ。シェーダーと同じ)
     /// </summary>
     private Vector3 CalcStETransmittance(float cosSun)
     {
         float density = Mathf.Max(atmOpacity, 0f);
-        float rObs = atm_X + atm_h0;
         Vector3 tau = atm_tauZ * (density * ChapmanColumn(atm_X, atm_h0, cosSun));
 
-        int n = GetAbsorbLayerCount();
-        for (int j = 0; j < n; j++)
+        //吸収層は影の境目の高さ(影に入らなければ観測者)から光源方向に通る長さ(シェーダーと同じ。光源の高度に対して連続)
+        float hs = atm_h0;
+        if (cosSun < 0f)
         {
-            //シェーダーの GetAbsorbLayer と同じクランプ
-            float bottom = Mathf.Max(absorbBottom_layer[j], 0f);
-            float top = Mathf.Max(absorbTop_layer[j], bottom + ATM_MIN_SHELL_THICKNESS);
-            float halfThick = 0.5f * (top - bottom);
-            float softBottom = (absorbSoftBottom_layer != null && j < absorbSoftBottom_layer.Length) ? absorbSoftBottom_layer[j] : 0f;
-            float softTop = (absorbSoftTop_layer != null && j < absorbSoftTop_layer.Length) ? absorbSoftTop_layer[j] : 0f;
-            float r1 = atm_X + bottom / atm_H;
-            float r2 = atm_X + top / atm_H;
-            float soft1 = Mathf.Clamp(softBottom, 0f, halfThick) / atm_H;
-            float soft2 = Mathf.Clamp(softTop, 0f, halfThick) / atm_H;
-            Vector3 lt = absorbTau_layer[j];
-            Vector3 layerTau = new Vector3(Mathf.Max(lt.x, 0f), Mathf.Max(lt.y, 0f), Mathf.Max(lt.z, 0f));
-
-            float ratio = cosSun >= 0f
-                ? LayerPathRatio(r1, r2, soft1, soft2, rObs, cosSun)
-                : 2f * LayerPathRatio(r1, r2, soft1, soft2, atm_X, 0f);
-            tau += layerTau * (ratio * density);
+            float sinChi = Mathf.Sqrt(Mathf.Clamp01(1f - cosSun * cosSun));
+            hs = Mathf.Max(atm_h0, atm_X / Mathf.Max(sinChi, 1e-4f) - atm_X);
         }
+        float rLit = atm_X + hs;
+
+        tau += CalcLayersSunTau(rLit, cosSun, density);
 
         return new Vector3(
             Mathf.Exp(-Mathf.Min(tau.x, ATM_MAX_EXPONENT)),
             Mathf.Exp(-Mathf.Min(tau.y, ATM_MAX_EXPONENT)),
             Mathf.Exp(-Mathf.Min(tau.z, ATM_MAX_EXPONENT)));
+    }
+
+    //吸収層 j の形(シェーダーの GetAbsorbLayer と同じクランプ。H 単位)。layer_r1 / layer_r2 / layer_soft1 / layer_soft2 / layer_tau に入れる
+    //layer_tau は透過率に使う τ。消散層の散乱(isUseLayerScatter)が ON なら τ' = (1 - ω g) τ(シェーダーと同じ)
+    private float layer_r1, layer_r2, layer_soft1, layer_soft2;
+    private Vector3 layer_tau;
+    private void GetLayerGeom(int j)
+    {
+        float bottom = Mathf.Max(absorbBottom_layer[j], 0f);
+        float top = Mathf.Max(absorbTop_layer[j], bottom + ATM_MIN_SHELL_THICKNESS);
+        float halfThick = 0.5f * (top - bottom);
+        float softBottom = (absorbSoftBottom_layer != null && j < absorbSoftBottom_layer.Length) ? absorbSoftBottom_layer[j] : 0f;
+        float softTop = (absorbSoftTop_layer != null && j < absorbSoftTop_layer.Length) ? absorbSoftTop_layer[j] : 0f;
+        layer_r1 = atm_X + bottom / atm_H;
+        layer_r2 = atm_X + top / atm_H;
+        layer_soft1 = Mathf.Clamp(softBottom, 0f, halfThick) / atm_H;
+        layer_soft2 = Mathf.Clamp(softTop, 0f, halfThick) / atm_H;
+        Vector3 lt = absorbTau_layer[j];
+        layer_tau = new Vector3(Mathf.Max(lt.x, 0f), Mathf.Max(lt.y, 0f), Mathf.Max(lt.z, 0f));
+
+        if (isUseLayerScatter)
+        {
+            Vector3 albedo = GetLayerAlbedo(j);
+            float g = GetLayerG(j);
+            layer_tau = new Vector3(
+                layer_tau.x * Mathf.Clamp01(1f - albedo.x * g),
+                layer_tau.y * Mathf.Clamp01(1f - albedo.y * g),
+                layer_tau.z * Mathf.Clamp01(1f - albedo.z * g));
+        }
+    }
+
+    //吸収層 j の単一散乱アルベド ω(0〜1。足りない番号は0)と非対称係数 g(足りない番号は0)。シェーダーの GetAbsorbScatter と同じクランプ
+    private Vector3 GetLayerAlbedo(int j)
+    {
+        if (absorbAlbedo_layer == null || j >= absorbAlbedo_layer.Length) { return Vector3.zero; }
+        Vector3 a = absorbAlbedo_layer[j];
+        return new Vector3(Mathf.Clamp01(a.x), Mathf.Clamp01(a.y), Mathf.Clamp01(a.z));
+    }
+
+    private float GetLayerG(int j)
+    {
+        if (absorbG_layer == null || j >= absorbG_layer.Length) { return 0f; }
+        return Mathf.Clamp(absorbG_layer[j], -0.99f, 0.99f);
+    }
+
+    //全層を、半径 r0(H 単位)の点から鉛直方向との内積 mu の向きに大気の外まで通る τ の合計(× density)
+    private Vector3 CalcLayersSunTau(float r0, float mu, float density)
+    {
+        Vector3 tau = Vector3.zero;
+        int n = GetAbsorbLayerCount();
+        for (int j = 0; j < n; j++)
+        {
+            GetLayerGeom(j);
+            tau += layer_tau * (LayerPathRatio(layer_r1, layer_r2, layer_soft1, layer_soft2, r0, mu) * density);
+        }
+        return tau;
+    }
+
+    /// <summary>
+    /// 消散層自身の散乱光の見積もり(天頂方向だけ。光源1つ、大気上端の放射束を1とする。輝度の重みの平均)。順応量の見積もり(EstimateSkyLuminance)に足す。
+    /// シェーダーの LayerScatterRadiance を簡略化したもの:層ごとに ω × (1 - e^(-天頂方向に層を通る τ')) × 手前の大気の透過率 × HG(g) × 太陽側の透過率 × 影 × atmLayerScatterBrightness
+    /// 代表点は層の中央の高さ(観測者が層より上なら天頂方向に層を通らないので0)。手前のほかの層は省く
+    /// </summary>
+    private float EstimateLayerScatter(float cosSun, float density)
+    {
+        if (!isUseLayerScatter) { return 0f; }
+        int n = GetAbsorbLayerCount();
+        float rObs = atm_X + atm_h0;
+        float sum = 0f;
+        for (int j = 0; j < n; j++)
+        {
+            Vector3 albedo = GetLayerAlbedo(j);
+            if (albedo.x + albedo.y + albedo.z <= 0f) { continue; }
+            GetLayerGeom(j);
+
+            float ratioV = LayerPathRatio(layer_r1, layer_r2, layer_soft1, layer_soft2, rObs, 1f);
+            if (ratioV <= 0f) { continue; }
+            Vector3 tauV = layer_tau * (ratioV * density); //layer_tau は下の CalcLayersSunTau で書き換わるので、先に求める
+
+            float hMid = Mathf.Max(atm_h0, 0.5f * (layer_r1 + layer_r2) - atm_X);
+            float frontCol = Mathf.Max(ChapmanColumn(atm_X, atm_h0, 1f) - ChapmanColumn(atm_X, hMid, 1f), 0f);
+
+            float hs = hMid;
+            if (cosSun < 0f)
+            {
+                float sinChi = Mathf.Sqrt(Mathf.Clamp01(1f - cosSun * cosSun));
+                hs = Mathf.Max(hMid, atm_X / Mathf.Max(sinChi, 1e-4f) - atm_X);
+            }
+            float lit = Mathf.Exp(-Mathf.Min(hs - hMid, ATM_MAX_EXPONENT));
+            Vector3 sunTau = atm_tauZ * (density * ChapmanColumn(atm_X, hs, cosSun)) + CalcLayersSunTau(atm_X + hs, cosSun, density);
+            Vector3 frontTau = atm_tauZ * (density * frontCol);
+
+            float g = GetLayerG(j);
+            float phase = (1f - g * g) / Mathf.Pow(Mathf.Max(1f + g * g - 2f * g * cosSun, 1e-4f), 1.5f);
+
+            Vector3 c = new Vector3(
+                albedo.x * (1f - Mathf.Exp(-Mathf.Min(tauV.x, ATM_MAX_EXPONENT))) * Mathf.Exp(-Mathf.Min(frontTau.x + sunTau.x, ATM_MAX_EXPONENT)),
+                albedo.y * (1f - Mathf.Exp(-Mathf.Min(tauV.y, ATM_MAX_EXPONENT))) * Mathf.Exp(-Mathf.Min(frontTau.y + sunTau.y, ATM_MAX_EXPONENT)),
+                albedo.z * (1f - Mathf.Exp(-Mathf.Min(tauV.z, ATM_MAX_EXPONENT))) * Mathf.Exp(-Mathf.Min(frontTau.z + sunTau.z, ATM_MAX_EXPONENT)));
+            sum += TransmittanceLuminance(c) * phase * lit;
+        }
+        return sum * atmLayerScatterBrightness;
     }
 
     //透過率(RGB)の可視光での平均(輝度の重み)
@@ -2705,16 +3345,19 @@ public class StarSystemManager : UdonSharpBehaviour
     private const float TAU_G = 0.18f;
     private const float TAU_B = 0.10f;
 
-    [Space(100),Header("ライトモジュール"),SerializeField, Tooltip("見える照度の下限")] float thresholdLx;
-    [SerializeField] private float starLightLx = 0.00013f, lightPollutionLx; //星明かりと光害の強さ
+    //見える照度の下限(暗所視境界、lx)。観測者プロファイルから ApplyObserverProfile で設定する
+    private float thresholdLx = 3f;
+    [Space(100), Header("ライトモジュール"), SerializeField] private float starLightLx = 0.00013f, lightPollutionLx; //星明かりと光害の強さ
     private float starLight, lightPollution;
 
     [SerializeField] float intensityBase = 2f, intensityAll;
     [SerializeField] float skyLightBase = 1f;
     [SerializeField] float sunBrightness = 100f, planetBrightness = 30f;
-    [SerializeField, Range(-3.0f, 1.0f)] float dynamicRange;
+    private float dynamicRange = -1f; //一度に見分けられる明暗の幅。観測者プロファイルから ApplyObserverProfile で設定する
     private bool debug_isWarnedInvalidFlux; //SanitizeFluxの警告を出したか(最初の1回だけ出す)
-    [SerializeField, Range(0f, 0.1f), Tooltip("地上の全光量に対する寄与度がこれ未満の恒星は、ワールドライトを無効にする(惑星ライトは対象外)")] float lightCullRatio = 0.005f;
+    [SerializeField, Range(0f, 0.1f), Tooltip("地上の全光量に対する寄与度がこれ未満のライト(恒星・惑星)は、ワールドライトを無効にする")] float lightCullRatio = 0.005f;
+    private const float LIGHT_CULL_HYSTERESIS = 0.5f; //点いているライトを消す寄与度は lightCullRatio のこの倍(点滅を防ぐ)
+    private const float LIGHT_CULL_LX = 0.0001f; //地表の照度(見えている割合込み)がこれ未満のライトは無効にする(暗所視境界で減衰しているので、切っても跳ねにくい)
     [SerializeField] float fluxAll, fluxAllLight, fluxAllSurface, fluxAllSurface_lx;
     [SerializeField]private Color L_meanLightColor;
     [Header("光源テスト")]
@@ -2763,6 +3406,70 @@ public class StarSystemManager : UdonSharpBehaviour
     public float[] profile_visibleLightRatio;
     public Color[] profile_color;
 
+    //プロファイルごとの見え方(1プロファイル1要素の並列配列。番号は currentPresetIndex。Importer の ApplyObserverProfiles が書き込む)
+    [HideInInspector] public float[] profile_whiteTeff; //白の基準の色温度(K)
+    [HideInInspector] public float[] profile_sensitivity; //感度(intensityBase と描画への倍率)
+    [HideInInspector] public float[] profile_scotopicLx; //暗所視境界(lx)
+    [HideInInspector] public float[] profile_photopicLx; //明順応限界(lx)。0で無効
+    [HideInInspector] public float[] profile_dynamicRange; //ダイナミックレンジ
+    [HideInInspector] public int[] profile_spikeCount; //光条の本数(瞳孔の形から。0で光条なし)
+    [HideInInspector] public float[] profile_spikeAngle; //光条の回転角(度)
+    [HideInInspector] public float[] profile_spikeWidthMin; //光条の太さの下限(px)
+    [HideInInspector] public float[] profile_spikeWidthExponent; //光条の太さの指数
+    [HideInInspector] public float[] profile_resolvingPower; //分解能(分角)
+    [HideInInspector] public Texture2D[] profile_psf; //PSF のテクスチャ(null ならマテリアルのもの)
+    [HideInInspector] public float[] profile_adaptBrightTime; //明順応の時定数(秒)
+    [HideInInspector] public float[] profile_adaptDarkTime; //暗順応の時定数(秒)
+    [HideInInspector] public int[] profile_meteringMode; //測光の方式 0:全体 1:中央重点 2:スポット
+    [HideInInspector] public float[] profile_meteringAngle; //測光の角度(度)
+    [HideInInspector] public float[] profile_meteringSourceGain; //視野に入った光源の直接光の重み
+    [HideInInspector] public float[] profile_purkinjeStrength; //プルキンエ現象の強さ(0〜1)
+    [HideInInspector] public Color[] profile_purkinjeTint; //暗所視の色(最大成分1)
+    [HideInInspector] public float[] profile_purkinjeRange; //暗所視境界から最大の強さまでの桁数
+    [HideInInspector] public float[] profile_afterimageDepth; //残像: 感度の最大の低下(0〜1)
+    [HideInInspector] public float[] profile_afterimageBuildTime; //残像: 低下が最大になるまでの飽和の時間(秒)
+    [HideInInspector] public float[] profile_afterimageRecoveryTime; //残像: 回復の時定数(秒)
+
+    [Header("観測者の見え方 (全体設定。プロファイルごとの値は ObserverProfile)")]
+    [SerializeField, Tooltip("白の基準を使う: 分光感度の色を、プロファイルの白の基準の色温度の色で割って正規化する")] private bool isUseWhiteReference = false;
+    [SerializeField, Tooltip("観測者の見え方(感度・プルキンエ現象・白への飽和・明るさの上限・にじみの上限)をシェーダーに渡す。OFF ならシェーダーは従来どおりの出力")] private bool isUseObserverShader = true;
+    [SerializeField, Tooltip("旧相対ライティングを使う: 順応はその場の全光量に即座に合わせ(測光・順応の速さを使わない)、明順応限界の線形化・白への飽和・残像をしない(露出の補正は1)。感度・プルキンエ現象・シェーダーの上限は isUseObserverShader に従う")] private bool isUseLegacyRelativeLighting = false;
+    [SerializeField, Range(0.05f, 4f), Tooltip("上限へ圧縮し始める明るさ(シェーダーの出力の最大成分)。これを超えると最終的な上限へなめらかに近づく(色は保ち、明順応限界を超えた分だけ白に寄せる)。空(StEAtmosphere)には使わない")] private float whiteKnee = 0.7f;
+    [SerializeField, Range(0.1f, 6f), Tooltip("白に潰れる幅(桁): 順応量が明順応限界からこの桁数だけ明るくなると、上限付近が完全に白になる")] private float whiteOutRange = 1f;
+    [SerializeField, Range(0.1f, 4f), Tooltip("最終的な明るさの上限(シェーダーの出力)。VR での快適さのため、最大輝度ではなく明るい灰白で止める")] private float outputMax = 0.9f;
+    [SerializeField, Range(0.01f, 4f), Tooltip("にじみ(光芒・PSF・回折スパイク)の明るさの上限。超えた分は平らにクリップする(情報が失われる表現)")] private float bloomMax = 0.5f;
+    [SerializeField, Min(0f), Tooltip("ワールドライトの強さの上限(地表のオブジェクトの白飛びを抑える)。0で無効")] private float lightIntensityMax = 0f;
+    [SerializeField, Tooltip("確認用: 順応量(地上、lx)")] private float obs_adaptLx;
+    [SerializeField, Tooltip("確認用: 感度 × 残像による低下")] private float obs_gain = 1f;
+    [SerializeField, Tooltip("確認用: 順応・測光・明順応限界による露出の補正(天体メッシュ・光点・塵円盤・雲に掛ける)")] private float obs_exposureCor = 1f;
+    [SerializeField, Tooltip("確認用: プルキンエ現象の強さ")] private float obs_scotopic;
+    [SerializeField, Tooltip("確認用: 残像の蓄積(飽和していた秒数)")] private float obs_saturationLoad;
+
+    //今のプロファイルの値(ApplyObserverProfile が配列から読む。配列がない(再インポート前)ときは従来と同じ動作になる値)
+    private float obs_sensitivity = 1f, obs_photopicLx = 0f, obs_adaptBrightTime = 0f, obs_adaptDarkTime = 0f;
+    private int obs_meteringMode = 0;
+    private float obs_meteringAngle = 30f, obs_meteringSourceGain = 1f;
+    private float obs_purkinjeStrength = 0f, obs_purkinjeRange = 2f;
+    private Color obs_purkinjeTint = Color.white;
+    private float obs_afterimageDepth = 0f, obs_afterimageBuildTime = 10f, obs_afterimageRecoveryTime = 30f;
+    private Color obs_whiteColor = Color.white; //白の基準の色温度の色(最大成分1)
+    private bool obs_isWhiteValid; //白の基準の色が求まったか
+    private int obs_profileIdxPrev = -1; //前回反映したプロファイルの番号(変わったら即座に順応し直す)
+    private bool obs_isWarnedProfile; //プロファイルの配列がない警告を出したか
+
+    //順応の状態(実時間で目標に近づく)
+    private float obs_adaptSkyFlux, obs_adaptGroundFlux; //空・地上の順応量(放射束)
+    private bool obs_isAdaptInit; //false なら次の更新で目標にそのまま合わせる
+    private bool obs_isAdaptInstant; //true なら時間をかけずに順応する(エディタのプレビュー)
+    private float obs_adaptTime; //前回の順応の更新の時刻(Time.time、秒)
+    private Color obs_scotopicTint = Color.white;
+
+    //シェーダーのグローバル変数(Udon から設定できるのは _Udon で始まる名前だけ)
+    private bool obs_isPropInit;
+    private int obsProp_enable, obsProp_gain, obsProp_scotopic, obsProp_scotopicTint, obsProp_whiteKnee, obsProp_outputMax, obsProp_bloomMax, obsProp_whiteOut;
+    private float obs_whiteOut; //明順応限界を超えた度合い(0〜1。シェーダーで白に寄せる量)
+    private const float LN10 = 2.30258509f;
+
     [Header("大気")]
     //[SerializeField, Tooltip("")]
     [HideInInspector] public Material skyMaterial;
@@ -2791,18 +3498,36 @@ public class StarSystemManager : UdonSharpBehaviour
 
     //StEAtmosphere の吸収層(高さが一定の範囲にある一様な球殻)。同じ番号が同じ層。最大 MAX_ABSORB_LAYER 層(3つの配列の短い方の数だけ使う)
     private const int MAX_ABSORB_LAYER = 4; //シェーダーの #define MAX_ABSORB_LAYER と揃える
+    //Importer の atmosphereOverride(AtmosphereAsset)を設定すると、Importer が書き込む(未設定ならインスペクタで編集した値を使う)
     [Header("大気の吸収層(StEAtmosphere)")]
-    [SerializeField, Tooltip("吸収層の下端の高さ(km、海抜0基準)")] private float[] absorbBottom_layer = new float[0];
-    [SerializeField, Tooltip("吸収層の上端の高さ(km、海抜0基準)")] private float[] absorbTop_layer = new float[0];
-    [SerializeField, Tooltip("吸収層の鉛直方向の光学的厚さ(RGB)。色と強さの両方を表す(天頂方向の透過率は e^(-τ))")] private Vector3[] absorbTau_layer = new Vector3[0];
-    [SerializeField, Tooltip("吸収層の下側の縁の幅(km)。縁を柔らかくする。地表から始まる層は0。層の厚さの半分まで。足りない番号は0")] private float[] absorbSoftBottom_layer = new float[0];
-    [SerializeField, Tooltip("吸収層の上側の縁の幅(km)。縁を柔らかくする。層の厚さの半分まで。足りない番号は0")] private float[] absorbSoftTop_layer = new float[0];
-    private string[] skyProp_absorbShell, skyProp_absorbTau; //StEAtmosphere の _AbsorbShell0〜3 / _AbsorbTau0〜3
+    [Tooltip("吸収層の下端の高さ(km、海抜0基準)")] public float[] absorbBottom_layer = new float[0];
+    [Tooltip("吸収層の上端の高さ(km、海抜0基準)")] public float[] absorbTop_layer = new float[0];
+    [Tooltip("吸収層の鉛直方向の光学的厚さ(RGB)。色と強さの両方を表す(天頂方向の透過率は e^(-τ))")] public Vector3[] absorbTau_layer = new Vector3[0];
+    [Tooltip("吸収層の下側の縁の幅(km)。縁を柔らかくする。地表から始まる層は0。層の厚さの半分まで。足りない番号は0")] public float[] absorbSoftBottom_layer = new float[0];
+    [Tooltip("吸収層の上側の縁の幅(km)。縁を柔らかくする。層の厚さの半分まで。足りない番号は0")] public float[] absorbSoftTop_layer = new float[0];
+    [Tooltip("消散層の単一散乱アルベド ω(RGB、0〜1)。isUseLayerScatter が ON のときだけ使う。足りない番号は0(吸収だけ)")] public Vector3[] absorbAlbedo_layer = new Vector3[0];
+    [Tooltip("消散層の位相関数の非対称係数 g。isUseLayerScatter が ON のときだけ使う。足りない番号は0")] public float[] absorbG_layer = new float[0];
+    [Tooltip("ON: 吸収層を消散層(吸収 + 散乱)として扱う。空のマテリアルの Layer Scatter(キーワード _LAYER_SCATTER)と揃えること(Importer で AtmosphereAsset を取り込むと両方設定される)")] public bool isUseLayerScatter;
+    private string[] skyProp_absorbShell, skyProp_absorbTau, skyProp_absorbScatter; //StEAtmosphere の _AbsorbShell0〜3 / _AbsorbTau0〜3 / _AbsorbScatter0〜3
+
+    //StEAtmosphere の大気の値。isAtmImported が ON なら、この値を空のマテリアルに渡し、地上の光の計算にも使う
+    //OFF(Importer で AtmosphereAsset を取り込んでいない)なら、従来どおり空のマテリアルの値を読む
+    [Header("大気の値(StEAtmosphere。Importer が AtmosphereAsset から書き込む)")]
+    [Tooltip("ON: 下の値を使う(Importer が設定する)。OFF: 空のマテリアルの値を使う")] public bool isAtmImported;
+    [Tooltip("スケールハイト(km)")] public float atmScaleHeight = 8f; //km
+    [Tooltip("天体の半径(km)")] public float atmPlanetRadius = 6371f; //km
+    [Tooltip("海抜0から天頂方向の光学的厚さ(RGB)")] public Vector3 atmZenithOpticalDepth = new Vector3(0.06f, 0.12f, 0.25f);
+    [Tooltip("位相関数に占める Mie 散乱の割合")] public float atmMieRatio = 0.1f;
+    [Tooltip("Mie 散乱の非対称係数 g")] public float atmMieG = 0.76f;
+    [Tooltip("大気の LUT(AtmosphereAsset で焼き込んだもの)。null ならマテリアルの LUT のまま")] public Texture2D atmLUT;
+    [Tooltip("LUT の明るさ(AtmosphereAsset の lutBrightness)。消散層の散乱光の明るさの基準")] public float atmLutBrightness = 1f;
+    [Tooltip("消散層の散乱光の明るさ(LUT の明るさに対する倍率)")] public float atmLayerScatterBrightness = 1f;
 
     [Header("大気")]
     [SerializeField, Tooltip("大気機能を使う？")] private bool isUseAtmosphere;
     [SerializeField] private float ambLightBrightness;
-    [SerializeField, Range(0,10)] private float atmOpacity = 1f, atmHaze = 0.1f;
+    [Range(0,10), Tooltip("大気密度の倍率(同期する。Importer の AtmosphereAsset の密度が初期値になる)")] public float atmOpacity = 1f;
+    [SerializeField, Range(0,10)] private float atmHaze = 0.1f;
     public Color L_ambColorBase_sky;
     public Color L_ambColorBase_equator, L_ambColorBase_ground;
     private Color atmColorTint;
@@ -2829,9 +3554,10 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField] Scrollbar debug_tempSc, debug_lumSc;
     [SerializeField] TextMeshProUGUI debug_tempTx, debug_lumBolTx, debug_lxTx, debug_VL_Tx;
     public float debug_temp = 1f, debug_lum = 1f;
-    private float debug_baseTemp, debug_baseLum;
+    private double debug_baseTemp, debug_baseLum; //温度・光度コントロールを始める前の恒星0番の温度(K)・光度(元の値に戻すため)
+    private bool debug_isTempLumApplied; //温度・光度コントロールで恒星0番の値を書き換えているか
 
-    private float debug_tempMin = 0f, debug_tempMax = 30000f;
+    private float debug_tempMin = 0f, debug_tempMax = 99999f;
     private float debug_lumMin = 0f, debug_lumMax = 1f;
 
 
@@ -2840,11 +3566,37 @@ public class StarSystemManager : UdonSharpBehaviour
         debug_toggleStar2 = !debug_toggleStar2;
     }
 
+    /// <summary>
+    /// 温度・光度コントロール(isTempLumControl): デバッグ UI のスライダーで恒星0番の温度 teff_star[0] と光度 lum[0] を書き換える。
+    /// 天体の更新の前に呼ぶので、恒星の色・明るさ・光点、惑星の照らされ方・光源の色、ライト・空のすべてに反映される。
+    /// 光度は始める前の光度に対する倍率。OFF にすると元の値に戻す。
+    /// </summary>
+    private void ApplyTempLumControl()
+    {
+        if (name_star == null || name_star.Length == 0 || teff_star == null || lum == null || teff_star.Length == 0 || lum.Length == 0) { return; }
+
+        if (isTempLumControl && debug_tempSc != null && debug_lumSc != null)
+        {
+            if (!debug_isTempLumApplied)
+            {
+                debug_baseTemp = teff_star[0];
+                debug_baseLum = lum[0];
+                debug_isTempLumApplied = true;
+            }
+            teff_star[0] = Mathf.Lerp(debug_tempMin, debug_tempMax, debug_tempSc.value * debug_tempSc.value * debug_tempSc.value);
+            lum[0] = debug_baseLum * Mathf.Lerp(debug_lumMin, debug_lumMax, debug_lumSc.value * debug_lumSc.value);
+        }
+        else if (debug_isTempLumApplied)
+        {
+            teff_star[0] = debug_baseTemp;
+            lum[0] = debug_baseLum;
+            debug_isTempLumApplied = false;
+        }
+    }
+
     void UpdateDebug()
     {
-        //L_teff[0] = Mathf.Lerp(debug_tempMin, debug_tempMax, debug_tempSc.value * debug_tempSc.value);
-        //L_fluxBol[0] *= Mathf.Lerp(debug_lumMin, debug_lumMax, debug_lumSc.value * debug_lumSc.value); ;
-
+        //温度・光度の書き換えは ApplyTempLumControl(天体の更新の前)で行う。ここでは表示だけ
         debug_tempTx.text = L_teff[0].ToString() + "K";
         debug_lumBolTx.text = L_fluxBol[0].ToString() + "";
         debug_lxTx.text = fluxAllSurface * LX + " lx";
@@ -3043,6 +3795,51 @@ public class StarSystemManager : UdonSharpBehaviour
 
     
 
+    /// <summary>
+    /// エディタ(OnValidate)での空のプレビュー用。UpdateLight のうち、空(UpdateAtmosphere / UpdateStEAtmosphere)に必要な値だけを求める:
+    /// 光源の向き L_lightVector、恒星の可視光の放射束 L_flux、赤化前の色 L_lightColor_top、地表の全光量 fluxAllSurface(_lx)、順応量(CalcSkyLightEff)。
+    /// UpdateStar / UpdatePlanet の後に呼ぶ(L_teff・L_fluxBol・L_flux_surface・惑星の L_flux はそちらで求める)。
+    /// Light の Transform(LookAt)・色・強さ、天体メッシュのマテリアルは変えない(シーンを書き換えないため)。計算は UpdateLight と揃える
+    /// </summary>
+    private void UpdateSkyPreview()
+    {
+        if (L_lightObj == null || L_flux == null || L_lightVector == null || cSphere == null) { return; }
+        if (profile_count == null || currentPresetIndex < 0 || currentPresetIndex >= profile_count.Length) { return; }
+
+        float fxSurf = 0f;
+        Vector3 center = cSphere.transform.position;
+        for (int i = 0; i < L_lightObj.Length; i++)
+        {
+            if (L_lightObj[i] == null) { continue; }
+            L_lightVector[i] = Vector3.Normalize(L_lightObj[i].transform.position - center);
+
+            if (i < planetLightStartIdx)
+            {
+                L_lightColor_top[i] = ObsTempToColor(L_teff[i]);
+                L_flux[i] = L_fluxBol[i] * TempToFlux(profile_teff, profile_visibleLightRatio, profile_count[currentPresetIndex], profile_index[currentPresetIndex], L_teff[i]);
+            }
+            else
+            {
+                L_lightColor_top[i] = ColorScaling(L_lightColorBase[i]);
+            }
+
+            L_flux[i] = SanitizeFlux(L_flux[i], i, "L_flux");
+            L_flux_surface[i] = SanitizeFlux(L_flux_surface[i], i, "L_flux_surface");
+            fxSurf += L_flux_surface[i];
+        }
+
+        var ambient = starLight + lightPollution;
+        fluxAllSurface = fxSurf + ambient;
+        fluxAllSurface_lx = fxSurf * LX + ambient;
+
+        CalcSkyLightEff();
+        //プレビューは時間をかけずに順応する
+        obs_isAdaptInstant = true;
+        UpdateObserverAdapt();
+        obs_isAdaptInstant = false;
+        UpdateObserverShaderGlobals();
+    }
+
     private void UpdateLight()
     {
         float fx = 0f, fxLight = 0f, fxSurf = 0f; //総フラックス
@@ -3051,8 +3848,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
         for (int i = 0; i < L_lightObj.Length; i++)
         {
-            //
-            L_lightObj[i].transform.LookAt(cSphere.transform);
+            //光源の向きは位置から求める(Light の向き(LookAt)と色は、点いているライトだけ後のループで設定する)
             L_lightVector[i] = Vector3.Normalize(L_lightObj[i].transform.position - cSphere.transform.position);
 
             //恒星のとき
@@ -3061,9 +3857,8 @@ public class StarSystemManager : UdonSharpBehaviour
             {
                 L_lightMesh_star[i].GetPropertyBlock(L_matBlock_star[i]);
 
-                var col = TempToColor(profile_teff, profile_color, profile_count[currentPresetIndex], profile_index[currentPresetIndex], L_teff[i], 1.0f) * 1f;
+                var col = ObsTempToColor(L_teff[i]) * 1f;
                 var rey = GetAtmReddening(L_airmass[i], L_transmittance[i]);
-                L_lightObj[i].color = col * rey;
                 L_lightColor[i] = col * rey;
                 L_lightColor_top[i] = col;
                 L_matBlock_star[i].SetColor("_emissive", col * rey);
@@ -3079,16 +3874,17 @@ public class StarSystemManager : UdonSharpBehaviour
             {              
                 var pi = planetLightRelationIdx[i]; //惑星ライトのインデックス
                 
-                //Debug.Log("pi"+pi);
-                L_lightMesh_planet[pi].GetPropertyBlock(L_matBlock_planet[pi]);
-                //var col = 
                 var rey = GetAtmReddening(L_airmass[i], L_transmittance[i]);
                 Color baseCol = ColorScaling(L_lightColorBase[i] * rey);
-                Color col = ColorScaling(Color.white * rey);
                 L_lightColor[i] = baseCol * rey;
                 L_lightColor_top[i] = ColorScaling(L_lightColorBase[i]);
-                L_lightObj[i].color = baseCol * rey;
-                L_matBlock_planet[pi].SetColor("_Color", col * rey);
+                //光点の段の惑星はメッシュを描かないので、メッシュのブロックは設定しない
+                if (!IsPlanetMeshSkipped(pi))
+                {
+                    L_lightMesh_planet[pi].GetPropertyBlock(L_matBlock_planet[pi]);
+                    Color col = ColorScaling(Color.white * rey);
+                    L_matBlock_planet[pi].SetColor("_Color", col * rey);
+                }
                 //L_lightMesh_planet[pi].GetPropertyBlock(L_matBlock_planet[pi]);
 
                 //L_matBlock_planet
@@ -3120,9 +3916,10 @@ public class StarSystemManager : UdonSharpBehaviour
         //順応量。空(StEAtmosphere)と共通で、地表の全光量に空の明るさ(天空光)を足したもの
         //isUseSkyAdaptGround が OFF・StEAtmosphere を使わないときは従来どおり地表の全光量(skyDiffuseFlux = 0)
         CalcSkyLightEff();
-        groundAdaptFlux = isUseSkyAdaptGround ? skyAdaptFlux : fluxAllSurface;
-        groundAdaptLx = isUseSkyAdaptGround ? skyAdaptLx : fluxAllSurface_lx;
-        intensityAll = intensityBase * LogScaling(groundAdaptFlux);
+        //観測者の順応(測光・順応の速さ・残像)。groundAdaptFlux / groundAdaptLx と空の順応量を決める
+        UpdateObserverAdapt();
+        //感度 × 残像による低下を掛け、明順応限界を超えたら対数圧縮をやめて線形に明るくする
+        intensityAll = intensityBase * obs_gain * ObsToneScaling(groundAdaptFlux);
 
         for (int i = 0; i < L_lightObj.Length; i++)
         {
@@ -3160,17 +3957,27 @@ public class StarSystemManager : UdonSharpBehaviour
 
             //寄与度の低い光源はワールドライトを切る(リアルタイムライトの描画負荷を減らす)
             //天体メッシュ・惑星シェーダー・空の光源計算はこのライトのenabledに依存しない
-            //惑星ライト(isUseLightで指定したもの)は間引かない
-            bool isLightActive = i >= planetLightStartIdx || L_fluxRatio_surface[i] >= lightCullRatio;
+            //しきい値付近で点滅しないよう、点いているライトは lightCullRatio × LIGHT_CULL_HYSTERESIS を下回るまで消さない
+            float cullRatio = L_lightObj[i].enabled ? lightCullRatio * LIGHT_CULL_HYSTERESIS : lightCullRatio;
+            //惑星ライトも寄与度で間引く(NaN は従来どおり、恒星は消す側・惑星は点ける側に倒す)
+            bool isLightActive = i >= planetLightStartIdx ? !(L_fluxRatio_surface[i] < cullRatio) : L_fluxRatio_surface[i] >= cullRatio;
+            //地表の照度が LIGHT_CULL_LX 未満のライトも切る(暗所視境界の下で減衰しているので、切っても明るさが跳ねにくい。同じヒステリシス)
+            float cullLx = L_lightObj[i].enabled ? LIGHT_CULL_LX * LIGHT_CULL_HYSTERESIS : LIGHT_CULL_LX;
+            if (L_lx_surface[i] * L_exposureness[i] < cullLx) { isLightActive = false; }
             if (L_lightObj[i].enabled != isLightActive)
             {
                 L_lightObj[i].enabled = isLightActive;
             }
             if (isLightActive)
             {
+                //向きと色は点いているライトだけ設定する(点け直すフレームでも、ここで設定してから描画される)
+                L_lightObj[i].transform.LookAt(cSphere.transform);
+                L_lightObj[i].color = ObsPurkinje(L_lightColor[i]); //暗所視境界の下では色が抜けて青みがかる
                 //順応量に対する割合(地上の全光量に対する寄与度 L_fluxRatio_surface は、ライトの間引きや天体メッシュのためにそのまま残す)
                 float adaptRatio = groundAdaptFlux > 0f ? L_flux_surface[i] / groundAdaptFlux : 0f;
-                L_lightObj[i].intensity = intensityAll * adaptRatio * belowCor * L_exposureness[i];
+                float lightIntensity = intensityAll * adaptRatio * belowCor * L_exposureness[i];
+                if (lightIntensityMax > 0f && lightIntensity > lightIntensityMax) { lightIntensity = lightIntensityMax; } //最終的な明るさの上限
+                L_lightObj[i].intensity = lightIntensity;
             }
 
 
@@ -3180,9 +3987,12 @@ public class StarSystemManager : UdonSharpBehaviour
             {
                 
 
+                //観測者の露出の補正(順応の遅れ・測光・明順応限界)も掛ける
+                SetDiskExposure(diskExposure_star, i, LogScaling(CalcDynamicRangeRatio(L_fluxRatio_surface[i])) * belowCor * obs_exposureCor);
+
                 L_matBlock_star[i].SetFloat("_intensity", sunBrightness * LogScaling(L_surfaceBrightness[i]) *
                     LogScaling(CalcDynamicRangeRatio(L_fluxRatio_surface[i]))
-                    * belowCor);
+                    * belowCor * obs_exposureCor);
                 /*
                   Debug.Log("lightIntensity: " + sunBrightness * LogScaling(L_flux_surface[i]) *
                     LogScaling(Mathf.Clamp(L_fluxRatio_surface[i] * Mathf.Pow(L_fluxRatio_surface[i], L_fluxRatio_surface[i] - dynamicRange), 0, 100))
@@ -3194,15 +4004,16 @@ public class StarSystemManager : UdonSharpBehaviour
             else
             {
                 var pi = planetLightRelationIdx[i]; //惑星ライトのインデックス
-                //Debug.Log("pi"+pi);
 
+                //光点の段の惑星はメッシュを描かないので、メッシュのブロックは設定しない(段が上がると次のライトの更新で設定される)
+                //塵円盤の露出(惑星の _brightness2 と同じダイナミックレンジ・下限の補正。メッシュを飛ばす段でも求める)
+                SetDiskExposure(diskExposure_planet, pi, LogScaling(CalcDynamicRangeRatio(L_fluxRatio_light[i])) * belowCor * obs_exposureCor);
 
-
-                //Debug.Log("lightname" + L_lightMesh_planet[pi].name);
+                if (IsPlanetMeshSkipped(pi)) { continue; }
 
                 L_matBlock_planet[pi].SetFloat("_brightness2", 1 * LogScaling(L_surfaceBrightness[i]) *
                     LogScaling(CalcDynamicRangeRatio(L_fluxRatio_light[i]))
-                    * belowCor * planetBrightness);
+                    * belowCor * planetBrightness * obs_exposureCor);
                 L_lightMesh_planet[pi].SetPropertyBlock(L_matBlock_planet[pi]);
 
                 /*L_matBlock_planet[pi].SetFloat("_brightness", 1 * LogScaling(L_flux[i] * (L_dist[i] * L_dist[i])) *
@@ -3224,6 +4035,14 @@ public class StarSystemManager : UdonSharpBehaviour
 
         }
 
+        //観測者の見え方をシェーダーに渡す(感度・プルキンエ現象・白への飽和・明るさの上限・にじみの上限)
+        UpdateObserverShaderGlobals();
+    }
+
+    //惑星 pi が光点の段で、メッシュのブロックの設定を飛ばすか
+    private bool IsPlanetMeshSkipped(int pi)
+    {
+        return bodyTier != null && pi >= 0 && pi < bodyTier.Length && bodyTier[pi] != BODY_TIER_FULL;
     }
 
     private void UpdateAtmosphere()
@@ -3262,14 +4081,17 @@ public class StarSystemManager : UdonSharpBehaviour
 
 
         var scaledFlux = LogScaling(adaptFlux);
-        var brightnessCor = scaledFlux * LogScaling(ambLightBrightness) * LogScaling(Mathf.Clamp01(atmOpacity * atmOpacity)); //明るさ補正
+        //環境光は、今の光量 × 順応したゲイン(明順応限界より上は線形) × 感度。順応が追いついていれば ObsToneScaling(adaptFlux) と同じ
+        float ambFlux = isUseSkyAdaptGround ? skyAdaptFlux : fluxAllSurface; //今の光量(測光の重みを含まない)
+        float ambScaled = (groundAdaptFlux > 0f && ambFlux > 0f) ? ObsToneScaling(adaptFlux) * (ambFlux / adaptFlux) : scaledFlux;
+        var brightnessCor = ambScaled * obs_gain * LogScaling(ambLightBrightness) * LogScaling(Mathf.Clamp01(atmOpacity * atmOpacity)); //明るさ補正
 
-        //環境光の色を変える
+        //環境光の色を変える(暗所視境界の下では色が抜けて青みがかる)
 
-        RenderSettings.ambientSkyColor = L_ambColorBase_sky * atmColorTint * brightnessCor;
-        RenderSettings.ambientEquatorColor = L_ambColorBase_equator * atmColorTint * brightnessCor;
-        RenderSettings.ambientGroundColor = L_ambColorBase_ground * atmColorTint * brightnessCor;
-        RenderSettings.fogColor = Color.Lerp(L_meanLightColor, L_ambColorBase_equator, 0.8f) * atmColorTint * brightnessCor;
+        RenderSettings.ambientSkyColor = ObsPurkinje(L_ambColorBase_sky * atmColorTint * brightnessCor);
+        RenderSettings.ambientEquatorColor = ObsPurkinje(L_ambColorBase_equator * atmColorTint * brightnessCor);
+        RenderSettings.ambientGroundColor = ObsPurkinje(L_ambColorBase_ground * atmColorTint * brightnessCor);
+        RenderSettings.fogColor = ObsPurkinje(Color.Lerp(L_meanLightColor, L_ambColorBase_equator, 0.8f) * atmColorTint * brightnessCor);
         RenderSettings.fogDensity = 0.01f * atmHaze;
 
         //新しい大気(StEAtmosphere)は散乱と減衰をシェーダーで計算するので、光源と密度だけを渡す
@@ -3449,6 +4271,7 @@ public class StarSystemManager : UdonSharpBehaviour
             count++;
         }
 
+        ApplyAtmParams(sky);
         sky.SetFloat("_Density", Mathf.Max(atmOpacity, 0f));
         sky.SetFloat("_LightCount", count);
         for (int k = 0; k < MAX_LIGHT_SOURCE; k++)
@@ -3471,6 +4294,23 @@ public class StarSystemManager : UdonSharpBehaviour
     }
 
     /// <summary>
+    /// StEAtmosphere に大気の値(Importer が AtmosphereAsset から書き込んだもの)を渡す。isAtmImported が OFF ならマテリアルの値のまま。
+    /// 将来、天体ごとの大気プリセットで実行中に切り替えるときも、ここで渡す
+    /// </summary>
+    private void ApplyAtmParams(Material sky)
+    {
+        if (!isAtmImported) { return; }
+        sky.SetFloat("_ScaleHeight", atmScaleHeight);
+        sky.SetFloat("_PlanetRadius", atmPlanetRadius);
+        sky.SetVector("_ZenithOpticalDepth", new Vector4(atmZenithOpticalDepth.x, atmZenithOpticalDepth.y, atmZenithOpticalDepth.z, 0f));
+        sky.SetFloat("_MieRatio", atmMieRatio);
+        sky.SetFloat("_MieG", atmMieG);
+        if (atmLUT != null) { sky.SetTexture("_AtmLUT", atmLUT); }
+        //消散層の散乱光の明るさ(物理モードの LUT の明るさ × 倍率。大気の散乱と同じ尺度にする)
+        sky.SetFloat("_ScatterBrightness", atmLutBrightness * atmLayerScatterBrightness);
+    }
+
+    /// <summary>
     /// StEAtmosphere に吸収層を渡す。層ごとに個別のプロパティ(_AbsorbShell0〜3 / _AbsorbTau0〜3)に入れ、使わない層は 0 にする。
     /// 層の数は absorbBottom_layer / absorbTop_layer / absorbTau_layer の短い方(最大 MAX_ABSORB_LAYER)
     /// _AbsorbShell の zw には縁の幅(absorbSoftBottom_layer / absorbSoftTop_layer。足りない番号は0)を、層の厚さの半分までにクランプして入れる
@@ -3482,10 +4322,12 @@ public class StarSystemManager : UdonSharpBehaviour
         {
             skyProp_absorbShell = new string[MAX_ABSORB_LAYER];
             skyProp_absorbTau = new string[MAX_ABSORB_LAYER];
+            skyProp_absorbScatter = new string[MAX_ABSORB_LAYER];
             for (int j = 0; j < MAX_ABSORB_LAYER; j++)
             {
                 skyProp_absorbShell[j] = "_AbsorbShell" + j;
                 skyProp_absorbTau[j] = "_AbsorbTau" + j;
+                skyProp_absorbScatter[j] = "_AbsorbScatter" + j;
             }
         }
 
@@ -3509,11 +4351,15 @@ public class StarSystemManager : UdonSharpBehaviour
                 softTop = Mathf.Clamp(softTop, 0f, halfThick);
                 sky.SetVector(skyProp_absorbShell[j], new Vector4(bottom, top, softBottom, softTop));
                 sky.SetVector(skyProp_absorbTau[j], new Vector4(tau.x, tau.y, tau.z, 0f));
+                //消散層の散乱(rgb: 単一散乱アルベド ω、a: 非対称係数 g)。シェーダーのキーワード _LAYER_SCATTER が ON のときだけ使われる
+                Vector3 albedo = GetLayerAlbedo(j);
+                sky.SetVector(skyProp_absorbScatter[j], new Vector4(albedo.x, albedo.y, albedo.z, GetLayerG(j)));
             }
             else
             {
                 sky.SetVector(skyProp_absorbShell[j], Vector4.zero);
                 sky.SetVector(skyProp_absorbTau[j], Vector4.zero);
+                sky.SetVector(skyProp_absorbScatter[j], Vector4.zero);
             }
         }
         sky.SetFloat("_AbsorbLayerCount", n);
@@ -3533,14 +4379,17 @@ public class StarSystemManager : UdonSharpBehaviour
         float bNoAdapt = skyLightFluxAll > 0f ? LogScaling(skyLightFluxAll) * (totalFlux / skyLightFluxAll) : 0f;
         if (!atm_isValid || isSkyLightFluxOrder || skyAdaptStrength <= 0f || !(totalFlux > 0f)) { return bNoAdapt; }
 
-        float fAdapt = skyAdaptFlux;
+        //観測者の順応量(測光・順応の速さを含む。UpdateObserverAdapt)
+        float fAdapt = obs_adaptSkyFlux;
         if (!(fAdapt > MIN_F)) { return bNoAdapt; }
 
-        float bAdapt = totalFlux * LogScaling(fAdapt) / fAdapt;
+        //明順応限界より上は対数圧縮をやめて線形に明るくする(ObsToneScaling)
+        float bAdapt = totalFlux * ObsToneScaling(fAdapt) / fAdapt;
 
-        //見える照度の下限(thresholdLx)を下回ったら、地上のライト(GetBelow)と同じく照度に比例して暗くする
+        //見える照度の下限(暗所視境界 thresholdLx)を下回ったら、地上のライト(GetBelow)と同じく照度に比例して暗くする
         //(ゲインは空自身の明るさで正規化されるので、これがないとどんなに暗い薄明でも順応後の明るさまで持ち上がる)
-        if (thresholdLx > 0f && skyAdaptLx < thresholdLx) { bAdapt *= Mathf.Max(skyAdaptLx, 0f) / thresholdLx; }
+        float adaptLx = fAdapt * GetLxPerFlux(skyAdaptFlux, skyAdaptLx);
+        if (thresholdLx > 0f && adaptLx < thresholdLx) { bAdapt *= Mathf.Max(adaptLx, 0f) / thresholdLx; }
 
         if (!(bAdapt > 0f) || !(bNoAdapt > 0f)) { return bAdapt > 0f ? bAdapt : 0f; }
 
@@ -3561,8 +4410,8 @@ public class StarSystemManager : UdonSharpBehaviour
 
         Material sky = RenderSettings.skybox;
         bool isEstimate = isUseStEAtmosphere && atm_isValid && sky != null;
-        float mieRatio = isEstimate ? sky.GetFloat("_MieRatio") : 0f;
-        float mieG = isEstimate ? sky.GetFloat("_MieG") : 0f;
+        float mieRatio = isEstimate ? (isAtmImported ? atmMieRatio : sky.GetFloat("_MieRatio")) : 0f;
+        float mieG = isEstimate ? (isAtmImported ? atmMieG : sky.GetFloat("_MieG")) : 0f;
 
         skyLightFluxAll = 0f;
         skyLightEffMax = 0f;
@@ -3595,6 +4444,283 @@ public class StarSystemManager : UdonSharpBehaviour
         skyAdaptLx = fluxAllSurface_lx + skyDiffuseFlux * LX;
     }
 
+    //-------------------------------
+    //観測者の見え方(ObserverProfile)
+
+    /// <summary>
+    /// 今のプロファイル(currentPresetIndex)の見え方を profile_* の配列から読む。番号が変わったときだけ読み(force なら必ず)、
+    /// 変わったときは順応と残像をやり直す(新しい目は即座にその場の明るさに慣れているとみなす)。
+    /// 配列がない(再インポート前)ときは、暗所視境界などは今の値のまま、感度1・明順応限界なし・即座に順応・全体測光・プルキンエ現象と残像なし(従来と同じ動作)
+    /// </summary>
+    private void ApplyObserverProfile(bool force)
+    {
+        int p = currentPresetIndex;
+        if (!force && p == obs_profileIdxPrev) { return; }
+        if (p != obs_profileIdxPrev)
+        {
+            obs_isAdaptInit = false;
+            obs_saturationLoad = 0f;
+        }
+        obs_profileIdxPrev = p;
+
+        if (profile_sensitivity == null || profile_afterimageRecoveryTime == null || p < 0
+            || p >= profile_sensitivity.Length || p >= profile_afterimageRecoveryTime.Length)
+        {
+            if (!obs_isWarnedProfile)
+            {
+                obs_isWarnedProfile = true; //毎回出すとログが溢れるので最初の1回だけ
+                Debug.LogWarning("StE_Observer: 観測者プロファイルの見え方の配列がありません。StarSystemImporter で再インポートしてください(従来の動作になります)");
+            }
+            obs_isWhiteValid = false;
+            return;
+        }
+
+        obs_sensitivity = Mathf.Max(profile_sensitivity[p], 0f);
+        thresholdLx = Mathf.Max(profile_scotopicLx[p], 0f);
+        obs_photopicLx = Mathf.Max(profile_photopicLx[p], 0f);
+        dynamicRange = profile_dynamicRange[p];
+
+        spikeCount = Mathf.Max(profile_spikeCount[p], 0);
+        spikeAngle = profile_spikeAngle[p];
+        spikeWidthMin = profile_spikeWidthMin[p];
+        spikeWidthExponent = profile_spikeWidthExponent[p];
+        resolvingPower = Mathf.Max(profile_resolvingPower[p], 0.01f);
+        observerPSF = profile_psf[p];
+
+        obs_adaptBrightTime = Mathf.Max(profile_adaptBrightTime[p], 0f);
+        obs_adaptDarkTime = Mathf.Max(profile_adaptDarkTime[p], 0f);
+        obs_meteringMode = profile_meteringMode[p];
+        obs_meteringAngle = profile_meteringAngle[p];
+        obs_meteringSourceGain = Mathf.Max(profile_meteringSourceGain[p], 0f);
+
+        //暗所視の色は輝度を1に正規化する(輝度を保ったまま色だけを変える)
+        Color tint = profile_purkinjeTint[p];
+        float tintLum = 0.2126f * tint.r + 0.7152f * tint.g + 0.0722f * tint.b;
+        obs_purkinjeTint = tintLum > 0f ? new Color(tint.r / tintLum, tint.g / tintLum, tint.b / tintLum, 1f) : Color.white;
+        obs_purkinjeStrength = Mathf.Clamp01(profile_purkinjeStrength[p]);
+        obs_purkinjeRange = Mathf.Max(profile_purkinjeRange[p], 0.01f);
+
+        obs_afterimageDepth = Mathf.Clamp01(profile_afterimageDepth[p]);
+        obs_afterimageBuildTime = Mathf.Max(profile_afterimageBuildTime[p], 0.01f);
+        obs_afterimageRecoveryTime = Mathf.Max(profile_afterimageRecoveryTime[p], 0.01f);
+
+        //白の基準: その色温度の分光感度の色(最大成分1)。どれかの成分が0なら使わない
+        obs_isWhiteValid = false;
+        if (profile_whiteTeff != null && p < profile_whiteTeff.Length && profile_whiteTeff[p] > 0f
+            && profile_count != null && p < profile_count.Length && profile_count[p] > 0)
+        {
+            Color w = ColorScaling(TempToColor(profile_teff, profile_color, profile_count[p], profile_index[p], profile_whiteTeff[p], 1.0f));
+            if (w.r > 0f && w.g > 0f && w.b > 0f)
+            {
+                obs_whiteColor = w;
+                obs_isWhiteValid = true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 色温度を、今のプロファイルの分光感度の色に変換する。isUseWhiteReference が ON なら、白の基準の色温度の色で成分ごとに割り、
+    /// 元の色と同じ最大成分に揃える(白の基準の温度の光が白になる)
+    /// </summary>
+    private Color ObsTempToColor(float teff)
+    {
+        Color c = TempToColor(profile_teff, profile_color, profile_count[currentPresetIndex], profile_index[currentPresetIndex], teff, 1.0f);
+        if (!isUseWhiteReference || !obs_isWhiteValid) { return c; }
+
+        float m0 = Mathf.Max(c.r, Mathf.Max(c.g, c.b));
+        Color s = ColorScaling(new Color(c.r / obs_whiteColor.r, c.g / obs_whiteColor.g, c.b / obs_whiteColor.b, 1f));
+        return new Color(s.r * m0, s.g * m0, s.b * m0, 1f);
+    }
+
+    /// <summary>
+    /// 順応量の対数圧縮。明順応限界(obs_photopicLx)までは LogScaling、超えた分は対数圧縮が効かず線形に増える(限界で値と傾きを連続にする)
+    /// </summary>
+    private float ObsToneScaling(float f)
+    {
+        if (isUseLegacyRelativeLighting || !(obs_photopicLx > 0f)) { return LogScaling(f); } //旧相対ライティングは常に対数圧縮
+        float limit = obs_photopicLx / LX;
+        if (!(f > limit)) { return LogScaling(f); }
+        return LogScaling(limit) + LogScalingSlope(limit) * (f - limit);
+    }
+
+    //LogScaling の傾き(x > 0)。x ≥ 1 では log10(x) + 1、x < 1 では 1 / (1 - log10(x)) の微分
+    private float LogScalingSlope(float x)
+    {
+        float lg = Mathf.Log10(x);
+        if (lg > 0f) { return 1f / (x * LN10); }
+        float d = 1f - lg;
+        return 1f / (d * d * x * LN10);
+    }
+
+    //放射束から照度(lx)への換算の比(環境光は lx で足しているので、合計の比で換算する)
+    private float GetLxPerFlux(float flux, float lx)
+    {
+        return flux > MIN_F ? lx / flux : LX;
+    }
+
+    /// <summary>
+    /// 測光(中央重点・スポット)で順応量に足す、視野に入った光源の直接光(放射束)。頭の正面からの角度で重みを付ける。
+    /// 中央重点は exp(-(角度 / meteringAngle)²)、スポットは meteringAngle の円錐(縁の 20% でなめらかに0)。全体測光・プレイヤーがいないときは0
+    /// </summary>
+    private float CalcMeteringFlux()
+    {
+        if (obs_meteringMode <= 0 || !(obs_meteringSourceGain > 0f)) { return 0f; }
+        if (obs_isAdaptInstant) { return 0f; } //エディタのプレビュー(OnValidate)ではプレイヤーがいないので全体測光にする
+        VRCPlayerApi player = Networking.LocalPlayer;
+        if (!Utilities.IsValid(player)) { return 0f; }
+
+        Vector3 forward = player.GetTrackingData(VRCPlayerApi.TrackingDataType.Head).rotation * Vector3.forward;
+        float ang = Mathf.Max(obs_meteringAngle, 0.5f) * Mathf.Deg2Rad;
+        float sum = 0f;
+        for (int i = 0; i < L_lightObj.Length; i++)
+        {
+            float f = L_flux_surface[i] * L_exposureness[i]; //地平線の下に隠れた分は数えない
+            if (!(f > 0f) || L_lightVector[i] == Vector3.zero) { continue; }
+
+            float theta = Mathf.Acos(Mathf.Clamp(Vector3.Dot(forward, L_lightVector[i]), -1f, 1f));
+            float w;
+            if (obs_meteringMode == 1)
+            {
+                float x = theta / ang;
+                w = Mathf.Exp(-x * x);
+            }
+            else
+            {
+                float t = Mathf.Clamp01((ang - theta) / (ang * 0.2f));
+                w = t * t * (3f - 2f * t);
+            }
+            sum += w * f;
+        }
+        return sum * obs_meteringSourceGain;
+    }
+
+    //順応量を目標へ対数で近づける。明るくなるときは明順応、暗くなるときは暗順応の時定数(0なら即座)
+    private float AdaptStep(float current, float target, float dt)
+    {
+        if (!(target > MIN_F)) { target = MIN_F; }
+        if (!(current > MIN_F)) { return target; }
+        float tau = target > current ? obs_adaptBrightTime : obs_adaptDarkTime;
+        if (!(tau > 0f)) { return target; }
+        float k = 1f - Mathf.Exp(-dt / tau);
+        return Mathf.Exp(Mathf.Lerp(Mathf.Log(current), Mathf.Log(target), k));
+    }
+
+    /// <summary>
+    /// 観測者の順応(UpdateLight / UpdateSkyPreview で CalcSkyLightEff の後に呼ぶ)。
+    /// ① 測光：目標 = 全体の順応量(空 skyAdaptFlux、地上 groundAdaptFlux の元)+ CalcMeteringFlux
+    /// ② 順応の速さ：実時間(Time.time)で目標に近づける。初回・プロファイルを変えたとき・プレビュー(obs_isAdaptInstant)は即座
+    /// ③ 残像：目標が明順応限界を超えている間は飽和の時間を貯め(afterimageBuildTime まで)、超えていなければ afterimageRecoveryTime で減らす。
+    ///    感度は 1 − afterimageDepth × 貯めた割合 まで落ちる。obs_gain = 感度 × これ
+    /// ④ プルキンエ現象：順応量が暗所視境界を下回った桁数で強さを決める
+    /// ⑤ 露出の補正 obs_exposureCor：今の地上の光量に即座に順応したとき(LogScaling)に対する、実際の順応量でのゲイン(ObsToneScaling)の比。
+    ///    順応した値を直接使わない天体メッシュ・光点・塵円盤・雲に掛ける
+    /// isUseLegacyRelativeLighting が ON なら旧相対ライティング: 測光なし・即座に順応・残像なし・白への飽和なし(ObsToneScaling も LogScaling)で、
+    /// 順応量はその場の全光量と同じになり、露出の補正は1になる
+    /// </summary>
+    private void UpdateObserverAdapt()
+    {
+        bool isLegacy = isUseLegacyRelativeLighting;
+        float skyTarget = skyAdaptFlux;
+        float groundTarget = isUseSkyAdaptGround ? skyAdaptFlux : fluxAllSurface;
+        float groundTargetLx = isUseSkyAdaptGround ? skyAdaptLx : fluxAllSurface_lx;
+        float meter = isLegacy ? 0f : CalcMeteringFlux();
+
+        float now = Time.time;
+        float dt = now - obs_adaptTime;
+        obs_adaptTime = now;
+        bool isInstant = isLegacy || obs_isAdaptInstant || !obs_isAdaptInit || !(dt >= 0f);
+        if (isLegacy) { obs_saturationLoad = 0f; } //残像は使わない(戻したときに古い飽和が残らないよう消す)
+        obs_isAdaptInit = true;
+
+        if (isInstant)
+        {
+            obs_adaptSkyFlux = Mathf.Max(skyTarget + meter, 0f);
+            obs_adaptGroundFlux = Mathf.Max(groundTarget + meter, 0f);
+        }
+        else
+        {
+            obs_adaptSkyFlux = AdaptStep(obs_adaptSkyFlux, skyTarget + meter, dt);
+            obs_adaptGroundFlux = AdaptStep(obs_adaptGroundFlux, groundTarget + meter, dt);
+        }
+
+        float lxPerFlux = GetLxPerFlux(groundTarget, groundTargetLx);
+        groundAdaptFlux = obs_adaptGroundFlux;
+        groundAdaptLx = groundAdaptFlux * lxPerFlux;
+        obs_adaptLx = groundAdaptLx;
+
+        //残像(飽和は目に入っている光で判定する。プレビューでは貯めない)
+        if (!isInstant)
+        {
+            float targetLx = (groundTarget + meter) * lxPerFlux;
+            bool isSaturated = obs_photopicLx > 0f && targetLx > obs_photopicLx;
+            if (isSaturated) { obs_saturationLoad = Mathf.Min(obs_saturationLoad + dt, obs_afterimageBuildTime); }
+            else { obs_saturationLoad *= Mathf.Exp(-dt / obs_afterimageRecoveryTime); }
+        }
+        float afterimage = 1f - obs_afterimageDepth * Mathf.Clamp01(obs_saturationLoad / obs_afterimageBuildTime);
+        obs_gain = obs_sensitivity * afterimage;
+
+        //白への飽和: 順応量が明順応限界を超えた桁数(whiteOutRange 桁で最大)。限界の内側では白に寄せない
+        obs_whiteOut = 0f;
+        if (!isLegacy && obs_photopicLx > 0f && groundAdaptLx > obs_photopicLx)
+        {
+            obs_whiteOut = Mathf.Clamp01(Mathf.Log10(groundAdaptLx / obs_photopicLx) / Mathf.Max(whiteOutRange, 0.1f));
+        }
+
+        //プルキンエ現象
+        obs_scotopic = 0f;
+        if (obs_purkinjeStrength > 0f && thresholdLx > 0f && groundAdaptLx < thresholdLx)
+        {
+            float decades = Mathf.Log10(thresholdLx / Mathf.Max(groundAdaptLx, 1e-12f));
+            obs_scotopic = obs_purkinjeStrength * Mathf.Clamp01(decades / obs_purkinjeRange);
+        }
+
+        //露出の補正
+        obs_exposureCor = 1f;
+        if (groundTarget > MIN_F && groundAdaptFlux > MIN_F)
+        {
+            float cor = (ObsToneScaling(groundAdaptFlux) / groundAdaptFlux) / (LogScaling(groundTarget) / groundTarget);
+            if (cor - cor == 0f) { obs_exposureCor = Mathf.Clamp(cor, 1e-4f, 1e4f); } //NaN・無限大は1のまま
+        }
+    }
+
+    //暗所視境界の下で、輝度を保ったまま色を抜いて暗所視の色に寄せる(シェーダーの StE_Purkinje と同じ式)
+    private Color ObsPurkinje(Color c)
+    {
+        if (!(obs_scotopic > 0f)) { return c; }
+        float lum = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+        Color s = new Color(lum * obs_purkinjeTint.r, lum * obs_purkinjeTint.g, lum * obs_purkinjeTint.b, c.a);
+        return Color.Lerp(c, s, obs_scotopic);
+    }
+
+    /// <summary>
+    /// 観測者の見え方をシェーダーのグローバル変数に渡す(Shaders/StEObserver.cginc。Udon からは _Udon で始まる名前だけ設定できる)。
+    /// 感度 × 残像(_UdonStE_ObsGain)・プルキンエ現象・白に潰し始める明るさ・最終的な明るさの上限・にじみの上限
+    /// </summary>
+    private void UpdateObserverShaderGlobals()
+    {
+        if (!obs_isPropInit)
+        {
+            obsProp_enable = VRCShader.PropertyToID("_UdonStE_ObsEnable");
+            obsProp_gain = VRCShader.PropertyToID("_UdonStE_ObsGain");
+            obsProp_scotopic = VRCShader.PropertyToID("_UdonStE_Scotopic");
+            obsProp_scotopicTint = VRCShader.PropertyToID("_UdonStE_ScotopicTint");
+            obsProp_whiteKnee = VRCShader.PropertyToID("_UdonStE_WhiteKnee");
+            obsProp_outputMax = VRCShader.PropertyToID("_UdonStE_OutputMax");
+            obsProp_bloomMax = VRCShader.PropertyToID("_UdonStE_BloomMax");
+            obsProp_whiteOut = VRCShader.PropertyToID("_UdonStE_WhiteOut");
+            obs_isPropInit = true;
+        }
+
+        VRCShader.SetGlobalFloat(obsProp_enable, isUseObserverShader ? 1f : 0f);
+        VRCShader.SetGlobalFloat(obsProp_gain, obs_gain);
+        VRCShader.SetGlobalFloat(obsProp_scotopic, obs_scotopic);
+        VRCShader.SetGlobalVector(obsProp_scotopicTint, new Vector4(obs_purkinjeTint.r, obs_purkinjeTint.g, obs_purkinjeTint.b, 1f));
+        VRCShader.SetGlobalFloat(obsProp_whiteKnee, whiteKnee);
+        VRCShader.SetGlobalFloat(obsProp_outputMax, outputMax);
+        VRCShader.SetGlobalFloat(obsProp_bloomMax, bloomMax);
+        VRCShader.SetGlobalFloat(obsProp_whiteOut, obs_whiteOut);
+    }
+
     /// <summary>
     /// 光源1つ(大気上端の放射束を1とする)が照らす空の明るさの見積もり(輝度の重みの平均)。
     /// シェーダーの計算を代表点 = 観測者として簡略化したもの(LUT の形・密度の補正・吸収層は省く)。
@@ -3621,6 +4747,9 @@ public class StarSystemManager : UdonSharpBehaviour
         float zenith = SkyDirLuminance(ChapmanColumn(atm_X, atm_h0, 1f), cosSun, density, sunOptical, litRatio, mieRatio, mieG);
         float cosH = Mathf.Sqrt(Mathf.Clamp01(1f - cosSun * cosSun));
         float horizon = SkyDirLuminance(ChapmanColumn(atm_X, atm_h0, 0f), cosH, density, sunOptical, litRatio, mieRatio, mieG);
+
+        //消散層自身の散乱光(天頂方向)を足す(厚い層が光ったときに空が白く飛ばないように)
+        zenith += EstimateLayerScatter(cosSun, density);
 
         return Mathf.Max(zenith, horizon);
     }
@@ -3701,7 +4830,7 @@ public class StarSystemManager : UdonSharpBehaviour
     {
         var scaledFlux = LogScaling(fluxAllSurface);
         float belowCor = GetBelowT(fluxAllSurface_lx, thresholdLx * 15);
-        float cloudBrightness = scaledFlux * Mathf.Clamp01(belowCor);
+        float cloudBrightness = scaledFlux * Mathf.Clamp01(belowCor) * obs_exposureCor; //観測者の露出の補正(感度はシェーダーで掛ける)
         cloudMaterialBlock.SetFloat("_Brightness", cloudBrightness);
         cloudMaterialBlock.SetFloat("_Coverage", coverage);
         cloudMaterialBlock.SetColor("_Color", Color.Lerp(L_meanLightColor, Color.white, 0.78f));

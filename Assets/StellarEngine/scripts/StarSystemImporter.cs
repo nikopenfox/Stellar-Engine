@@ -20,9 +20,14 @@ public class StarSystemImporter : MonoBehaviour
     [Tooltip("光点・光芒のオブジェクト")][SerializeField] private GameObject pointObj;
     [Tooltip("回折スパイクのオブジェクト")][SerializeField] private GameObject spikeObj;
     [Tooltip("PSFを使わない天体の回折スパイクに割り当てるマテリアル(BodySpikeShader の UsePSF を OFF にしたもの)。未設定ならプレハブのまま")][SerializeField] private Material spikeMaterialNoPSF;
+    [Tooltip("塵円盤のマテリアル(StEDisk.shader)。未設定なら円盤を作らない")][SerializeField] private Material diskMaterial;
+    [Tooltip("塵円盤のメッシュの半分の厚さの下限(外側半径に対する比)。横から見たときに細すぎて画素に掛からず消えるのを防ぐ。マテリアルの Min Thickness (px) で厚く描ける上限にもなる(遠くて小さく見える円盤が指定の画素数まで太くならないときは上げる。大きいほど横から見たときに無駄な画素が増える)。変えたら isUpdate で作り直す"), Range(0.001f, 5.0f)][SerializeField] private float diskMeshMinHalfThick = 0.05f;
     [Tooltip("惑星のデフォルトテクスチャ")][SerializeField] private Texture2D celestialDefaultTex;
     [Tooltip("スケール")] [SerializeField]private double scale;
     [Tooltip("星をUnity上でどれくらいの距離に置くか")][SerializeField] private double distUnity;
+
+    [Header("大気(StEAtmosphere)")]
+    [Tooltip("設定すると、この大気の値を StarSystemManager に書き込む(将来の天体ごとの大気プリセットより優先する)。未設定なら Manager の今の値のまま")][SerializeField] private AtmosphereAsset atmosphereOverride;
 
     [Header("実行用中間ファイル")]
     public Star[] stars;
@@ -32,6 +37,7 @@ public class StarSystemImporter : MonoBehaviour
 
     [Header("更新")]
     [SerializeField] private bool isUpdate;
+    [SerializeField, Tooltip("大気(atmosphereOverride)だけを Manager に書き込む(天体は作り直さない)。isUpdate でも書き込む")] private bool isUpdateAtmosphere;
 
     private bool isQuitting;
 
@@ -85,6 +91,13 @@ public class StarSystemImporter : MonoBehaviour
 
         //スケーリング
         manager.scaledAU = AU * scale;
+
+        //大気だけを書き込む
+        if (isUpdateAtmosphere)
+        {
+            isUpdateAtmosphere = false;
+            ApplyAtmosphere();
+        }
 
         if (!isUpdate)
         {
@@ -610,6 +623,9 @@ public class StarSystemImporter : MonoBehaviour
         //公転の計算順(親が先)
         BuildOrbitOrder();
 
+        //塵円盤(天体の body の子として作るので、天体を作った後に行う)
+        ApplyDisks();
+
         isUpdate = false;
 
 
@@ -666,7 +682,238 @@ public class StarSystemImporter : MonoBehaviour
 
         }
 
+        //プロファイルごとの見え方(1プロファイル1要素の並列配列)
+        ApplyObserverProfiles();
+
         manager.skyMaterial = skyMaterial;
+
+        //大気
+        ApplyAtmosphere();
+    }
+
+    /// <summary>
+    /// 塵円盤(asset.diskDatas)のオブジェクトを中心天体の body の子として作り、Manager の *_disk 配列に書き込む。
+    /// 半径・厚さは中心天体の半径に対する倍率(R を 1)にする(スケーリングで変わらない)。メッシュは Unity の単位立方体(±0.5)で、
+    /// ローカルの大きさを (2 外側半径, 2 メッシュの半分の厚さ, 2 外側半径) にする(body の大きさが R なので、円盤の座標は R を 1 とした値になる)。
+    /// メッシュの半分の厚さは、円盤の半分の厚さと外側半径 × diskMeshMinHalfThick の大きい方
+    /// </summary>
+    private void ApplyDisks()
+    {
+        var datas = new List<DiskData>();
+        var hostTypes = new List<int>();
+        var hostIndexes = new List<int>();
+
+        if (diskMaterial == null)
+        {
+            if (asset.diskDatas != null && asset.diskDatas.Count > 0) { Debug.LogWarning("StarSystemImporter の「塵円盤のマテリアル」(diskMaterial)に、シェーダー StellarEngine/StEDisk の Material を設定してください(DiskAsset の材質 A / B に設定する DiskMaterialAsset とは別のものです)。円盤は作りません", this); }
+        }
+        else if (asset.diskDatas != null)
+        {
+            foreach (var dd in asset.diskDatas)
+            {
+                if (dd == null || dd.disk == null)
+                {
+                    Debug.LogWarning("塵円盤 " + (dd != null ? dd.name : "") + " の DiskAsset がないため、作りません");
+                    continue;
+                }
+                int si = System.Array.IndexOf(manager.name_star, dd.hostBody);
+                int pi = si >= 0 ? -1 : System.Array.IndexOf(manager.name_planet, dd.hostBody);
+                if (si < 0 && pi < 0)
+                {
+                    Debug.LogWarning("塵円盤 " + dd.name + " の中心天体 " + dd.hostBody + " が見つからないため、作りません");
+                    continue;
+                }
+                if (dd.disk.outerRadius <= dd.disk.innerRadius || dd.disk.outerRadius <= 0)
+                {
+                    Debug.LogWarning("塵円盤 " + dd.name + " の外側半径が内側半径以下のため、作りません");
+                    continue;
+                }
+                if (dd.disk.lut1 == null || dd.disk.bakedLUT == null)
+                {
+                    Debug.LogWarning("塵円盤 " + dd.name + " の LUT1 または焼き込んだ LUT がないため、作りません(DiskAsset のメニュー「LUT を焼き込む」)");
+                    continue;
+                }
+                if (!dd.disk.IsLUTUpToDate())
+                {
+                    Debug.LogWarning("塵円盤 " + dd.name + " の焼き込んだ LUT が LUT1・LUT2 と揃っていません。DiskAsset のメニュー「LUT を焼き込む」で焼き直してください");
+                }
+                datas.Add(dd);
+                hostTypes.Add(si >= 0 ? (int)PlanetParentTypes.Star : (int)PlanetParentTypes.Planet);
+                hostIndexes.Add(si >= 0 ? si : pi);
+            }
+        }
+
+        int n = datas.Count;
+        manager.name_disk = new string[n];
+        manager.mesh_disk = new MeshRenderer[n];
+        manager.hostType_disk = new int[n];
+        manager.hostIndex_disk = new int[n];
+        manager.tilt_disk = new Quaternion[n];
+        manager.shape_disk = new Vector4[n];
+        manager.tint_disk = new Color[n];
+        manager.tempRange_disk = new Vector2[n];
+        manager.lutProfile_disk = new Texture2D[n];
+        manager.lutBaked_disk = new Texture2D[n];
+        manager.matA0_disk = new Vector4[n];
+        manager.matA1_disk = new Vector4[n];
+        manager.matA2_disk = new Vector4[n];
+        manager.matB0_disk = new Vector4[n];
+        manager.matB1_disk = new Vector4[n];
+        manager.matB2_disk = new Vector4[n];
+
+        Mesh cube = Resources.GetBuiltinResource<Mesh>("Cube.fbx");
+
+        for (int d = 0; d < n; d++)
+        {
+            DiskData dd = datas[d];
+            DiskAsset disk = dd.disk;
+            bool isStar = hostTypes[d] == (int)PlanetParentTypes.Star;
+            int h = hostIndexes[d];
+            GameObject hostBody = isStar ? manager.body_star[h] : manager.body_planet[h];
+            double hostRad = isStar ? manager.rad_star[h] : manager.rad_planet[h]; //スケール済み km
+
+            //R(中心天体の半径)に対する倍率。厚さは表示の都合で外側半径の 1e-4 倍を下限にする(密度で割るので光学的厚さは変わらない)
+            float inner = (float)(disk.innerRadius * scale / hostRad);
+            float outer = (float)(disk.outerRadius * scale / hostRad);
+            float halfThick = Mathf.Max((float)(disk.thickness * 0.5 * scale / hostRad), outer * 1e-4f);
+
+            var obj = new GameObject(string.IsNullOrEmpty(dd.name) ? hostBody.name + "_disk" : dd.name);
+            obj.transform.SetParent(hostBody.transform, false);
+            obj.transform.localPosition = Vector3.zero;
+            obj.transform.localRotation = Quaternion.identity;
+            //メッシュは円盤より厚くする(横から見たときに細すぎて画素に掛からず消えるのを防ぐ。シェーダーは箱の縦横比を行列から読み、円盤の厚さは shape_disk で渡す)
+            float meshHalf = Mathf.Max(halfThick, outer * diskMeshMinHalfThick);
+            obj.transform.localScale = new Vector3(2f * outer, 2f * meshHalf, 2f * outer);
+            var mf = obj.AddComponent<MeshFilter>();
+            mf.sharedMesh = cube;
+            var mr = obj.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = diskMaterial;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+            mr.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
+            mr.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
+
+            manager.name_disk[d] = obj.name;
+            manager.mesh_disk[d] = mr;
+            manager.hostType_disk[d] = hostTypes[d];
+            manager.hostIndex_disk[d] = h;
+            manager.tilt_disk[d] = Quaternion.Euler(0f, dd.ascendingNode, 0f) * Quaternion.Euler(dd.inclination, 0f, 0f);
+            manager.shape_disk[d] = new Vector4(inner, outer, halfThick, disk.opticalDepthScale);
+            manager.tint_disk[d] = disk.tint;
+            manager.tempRange_disk[d] = new Vector2(disk.temperatureMin, disk.temperatureMax);
+            manager.lutProfile_disk[d] = disk.lut1;
+            manager.lutBaked_disk[d] = disk.bakedLUT;
+
+            Vector4 v0, v1, v2;
+            DiskMaterialVectors(disk.materialA, out v0, out v1, out v2);
+            manager.matA0_disk[d] = v0; manager.matA1_disk[d] = v1; manager.matA2_disk[d] = v2;
+            DiskMaterialVectors(disk.materialB, out v0, out v1, out v2);
+            manager.matB0_disk[d] = v0; manager.matB1_disk[d] = v1; manager.matB2_disk[d] = v2;
+        }
+    }
+
+    //塵円盤の材質を StEDisk.shader の _MatA0～2 / _MatB0～2 の形にする(未設定なら白・等方散乱・発光なし・昇華しない)
+    private void DiskMaterialVectors(DiskMaterialAsset m, out Vector4 v0, out Vector4 v1, out Vector4 v2)
+    {
+        if (m == null)
+        {
+            v0 = new Vector4(1f, 1f, 1f, 0f);
+            v1 = new Vector4(0f, 1f, 0f, 0f);
+            v2 = Vector4.zero;
+            return;
+        }
+        v0 = new Vector4(m.albedo.r, m.albedo.g, m.albedo.b, m.phaseG);
+        v1 = new Vector4(m.oppositionStrength, m.oppositionWidth * Mathf.Deg2Rad, m.emissivity, m.sublimationTemperature);
+        v2 = new Vector4(m.emissionColor.r, m.emissionColor.g, m.emissionColor.b, m.sublimationFade);
+    }
+
+    /// <summary>
+    /// 大気(AtmosphereAsset)の値を StarSystemManager に書き込む。
+    /// 優先順位：atmosphereOverride → (将来)天体ごとの大気プリセット。どれもなければ Manager の今の値のまま
+    /// 吸収層は空の要素を除いて最大 MAX_ABSORB_LAYER(4)層を、Manager の absorb*_layer 配列に展開する
+    /// </summary>
+    private void ApplyAtmosphere()
+    {
+        const int MAX_ABSORB_LAYER = 4; //StarSystemManager.MAX_ABSORB_LAYER・シェーダーの #define と揃える
+
+        AtmosphereAsset atm = atmosphereOverride;
+        if (atm == null) { return; }
+        if (manager == null) { return; }
+
+        if (atm.lut == null)
+        {
+            Debug.LogWarning("StE_Importer: 大気 " + atm.name + " の LUT がありません。Asset のメニュー「LUT を焼き込む」で作ってください(空のマテリアルの LUT のまま使います)");
+        }
+        else if (!atm.IsLUTUpToDate())
+        {
+            Debug.LogWarning("StE_Importer: 大気 " + atm.name + " の LUT が今の値で焼き込まれていません。Asset のメニュー「LUT を焼き込む」で焼き直してください");
+        }
+
+        Undo.RecordObject(manager, "Apply Atmosphere");
+
+        manager.isAtmImported = true;
+        manager.atmScaleHeight = atm.scaleHeight;
+        manager.atmPlanetRadius = atm.planetRadius;
+        manager.atmZenithOpticalDepth = atm.zenithOpticalDepth;
+        manager.atmMieRatio = atm.mieRatio;
+        manager.atmMieG = atm.mieG;
+        manager.atmLUT = atm.lut;
+        manager.atmOpacity = atm.density;
+        manager.atmLutBrightness = atm.lutBrightness;
+        manager.atmLayerScatterBrightness = atm.layerScatterBrightness;
+        manager.isUseLayerScatter = atm.isUseLayerScatter;
+
+        //消散層の散乱のキーワードを空のマテリアルに設定する(Manager の isUseLayerScatter と揃える)
+        Material sky = skyMaterial != null ? skyMaterial : RenderSettings.skybox;
+        if (sky != null)
+        {
+            Undo.RecordObject(sky, "Apply Atmosphere");
+            sky.SetFloat("_LayerScatter", atm.isUseLayerScatter ? 1f : 0f);
+            if (atm.isUseLayerScatter) { sky.EnableKeyword("_LAYER_SCATTER"); }
+            else { sky.DisableKeyword("_LAYER_SCATTER"); }
+            EditorUtility.SetDirty(sky);
+        }
+        else if (atm.isUseLayerScatter)
+        {
+            Debug.LogWarning("StE_Importer: 空のマテリアルが見つからないため、Layer Scatter のキーワードを設定できませんでした。マテリアルの Layer Scatter を ON にしてください");
+        }
+
+        //吸収層(空の要素は除く)
+        List<AbsorbLayerAsset> layers = new List<AbsorbLayerAsset>();
+        if (atm.absorbLayers != null)
+        {
+            foreach (AbsorbLayerAsset layer in atm.absorbLayers)
+            {
+                if (layer != null) { layers.Add(layer); }
+            }
+        }
+        if (layers.Count > MAX_ABSORB_LAYER)
+        {
+            Debug.LogWarning("StE_Importer: 大気 " + atm.name + " の吸収層が " + MAX_ABSORB_LAYER + " 層を超えています。先頭の " + MAX_ABSORB_LAYER + " 層だけを使います");
+            layers.RemoveRange(MAX_ABSORB_LAYER, layers.Count - MAX_ABSORB_LAYER);
+        }
+
+        int n = layers.Count;
+        manager.absorbBottom_layer = new float[n];
+        manager.absorbTop_layer = new float[n];
+        manager.absorbTau_layer = new Vector3[n];
+        manager.absorbSoftBottom_layer = new float[n];
+        manager.absorbSoftTop_layer = new float[n];
+        manager.absorbAlbedo_layer = new Vector3[n];
+        manager.absorbG_layer = new float[n];
+        for (int i = 0; i < n; i++)
+        {
+            manager.absorbBottom_layer[i] = layers[i].bottom;
+            manager.absorbTop_layer[i] = layers[i].top;
+            manager.absorbTau_layer[i] = layers[i].tau;
+            manager.absorbSoftBottom_layer[i] = layers[i].softBottom;
+            manager.absorbSoftTop_layer[i] = layers[i].softTop;
+            manager.absorbAlbedo_layer[i] = layers[i].albedo;
+            manager.absorbG_layer[i] = layers[i].phaseG;
+        }
+
+        EditorUtility.SetDirty(manager);
+        Debug.Log("StE_Importer: 大気 " + atm.name + " を書き込みました(吸収層 " + n + " 層)");
     }
 
     /// <summary>
@@ -1287,6 +1534,84 @@ public class StarSystemImporter : MonoBehaviour
 
         types.Add((int)type);
         indexes.Add(index);
+    }
+
+    /// <summary>
+    /// 観測者プロファイルの見え方(白の基準・感度・暗所視境界・明順応限界・ダイナミックレンジ・瞳孔・順応・測光・プルキンエ現象・残像)を、
+    /// Manager の profile_* の並列配列(プロファイルごとに1要素。番号は currentPresetIndex)に書き込む。
+    /// 瞳孔の形は ObserverProfile.GetSpikeShape で回折スパイクの本数と回転角に変換する(本数0は光条なし)
+    /// </summary>
+    private void ApplyObserverProfiles()
+    {
+        int n = profiles.Length;
+
+        manager.profile_whiteTeff = new float[n];
+        manager.profile_sensitivity = new float[n];
+        manager.profile_scotopicLx = new float[n];
+        manager.profile_photopicLx = new float[n];
+        manager.profile_dynamicRange = new float[n];
+        manager.profile_spikeCount = new int[n];
+        manager.profile_spikeAngle = new float[n];
+        manager.profile_spikeWidthMin = new float[n];
+        manager.profile_spikeWidthExponent = new float[n];
+        manager.profile_resolvingPower = new float[n];
+        manager.profile_psf = new Texture2D[n];
+        manager.profile_adaptBrightTime = new float[n];
+        manager.profile_adaptDarkTime = new float[n];
+        manager.profile_meteringMode = new int[n];
+        manager.profile_meteringAngle = new float[n];
+        manager.profile_meteringSourceGain = new float[n];
+        manager.profile_purkinjeStrength = new float[n];
+        manager.profile_purkinjeTint = new Color[n];
+        manager.profile_purkinjeRange = new float[n];
+        manager.profile_afterimageDepth = new float[n];
+        manager.profile_afterimageBuildTime = new float[n];
+        manager.profile_afterimageRecoveryTime = new float[n];
+
+        for (int i = 0; i < n; i++)
+        {
+            ObserverProfile p = profiles[i];
+            if (p == null)
+            {
+                Debug.LogWarning("StarSystemImporter: 観測者プロファイル " + i + " 番が未設定です。既定の値を使います");
+                p = ScriptableObject.CreateInstance<ObserverProfile>();
+            }
+
+            manager.profile_whiteTeff[i] = p.whiteTeff;
+            manager.profile_sensitivity[i] = p.sensitivity;
+            manager.profile_scotopicLx[i] = p.scotopicLx;
+            manager.profile_photopicLx[i] = p.photopicLx;
+            manager.profile_dynamicRange[i] = p.dynamicRange;
+
+            int spikeCount;
+            float spikeAngle;
+            p.GetSpikeShape(out spikeCount, out spikeAngle);
+            manager.profile_spikeCount[i] = spikeCount;
+            manager.profile_spikeAngle[i] = spikeAngle;
+            manager.profile_spikeWidthMin[i] = p.spikeWidthMin;
+            manager.profile_spikeWidthExponent[i] = p.spikeWidthExponent;
+            manager.profile_resolvingPower[i] = p.resolvingPower;
+            manager.profile_psf[i] = p.psfTexture;
+
+            manager.profile_adaptBrightTime[i] = p.adaptBrightTime;
+            manager.profile_adaptDarkTime[i] = p.adaptDarkTime;
+            manager.profile_meteringMode[i] = (int)p.meteringMode;
+            manager.profile_meteringAngle[i] = p.meteringAngle;
+            manager.profile_meteringSourceGain[i] = p.meteringSourceGain;
+
+            //暗所視の色は最大成分を1に正規化する(輝度を掛けて使うので、明るさは変えない)
+            Color tint = p.purkinjeTint;
+            float tintMax = Mathf.Max(tint.r, Mathf.Max(tint.g, tint.b));
+            manager.profile_purkinjeTint[i] = tintMax > 0f ? new Color(tint.r / tintMax, tint.g / tintMax, tint.b / tintMax, 1f) : Color.white;
+            manager.profile_purkinjeStrength[i] = p.purkinjeStrength;
+            manager.profile_purkinjeRange[i] = p.purkinjeRange;
+
+            manager.profile_afterimageDepth[i] = p.afterimageDepth;
+            manager.profile_afterimageBuildTime[i] = p.afterimageBuildTime;
+            manager.profile_afterimageRecoveryTime[i] = p.afterimageRecoveryTime;
+
+            if (profiles[i] == null) { DestroyImmediate(p); }
+        }
     }
 
 #endif

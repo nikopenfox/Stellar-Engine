@@ -36,6 +36,7 @@
         CGINCLUDE
         #include "UnityCG.cginc"
         #include "StEBillboard.cginc"
+        #include "../Shaders/StEObserver.cginc" //観測者の見え方(光点は天体と同じ出力、光芒はにじみの上限でクリップ)
 
         #define MAX_ANGULAR_RADIUS 1.4 //tanが発散しないよう角半径(rad)を抑える
         #define REF_SCREEN_HEIGHT 1080.0 //大きさ(px)の基準にする画面の高さ。実際の解像度によらず、画面の高さに対する割合(px / 1080)で描く
@@ -132,7 +133,7 @@
                 float pointLight = (core + brightPoint) * saturate(1.0 - pr2) * _pointIntensity; //縁で0にする(四角く切れるのを防ぐ)
 
                 outDepth = OrderedDepth(i.vertex);
-                return float4(_Color.rgb * pointLight, 1.0);
+                return float4(StE_ObserverOutput(_Color.rgb * pointLight), 1.0);
             }
             ENDCG
         }
@@ -157,11 +158,13 @@
 
             float4 frag (v2f i, out float outDepth : SV_Depth) : SV_Target
             {
-                float x = saturate(length(i.q));
+                //天体と重なる所(中心から天体の角半径の内側)は、天体の縁と同じ一定の明るさにする(天体の上に明るいスポットが出ないように)
+                float xBody = tan(min(_bodyAngularRadius, MAX_ANGULAR_RADIUS)) / max(tan(min(_glareAngularRadius, MAX_ANGULAR_RADIUS)), 1e-9);
+                float x = saturate(max(length(i.q), xBody));
                 float glare = exp(-x / max(_glareFalloff, 1e-3)) * (1.0 - x) * (1.0 - x) * _glareIntensity;
 
                 outDepth = OrderedDepth(i.vertex);
-                return float4(_Color.rgb * glare, 1.0);
+                return float4(StE_ObserverBloom(_Color.rgb * glare), 1.0);
             }
             ENDCG
         }

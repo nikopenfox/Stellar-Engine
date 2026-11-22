@@ -21,8 +21,11 @@
     //  縁：1つの層を、上下の境界を縁の幅だけ少しずつ内側にずらした ABSORB_SUBSHELL 枚の入れ子の殻に分ける(密度は縁が台形に立ち上がる)
     //  視線側：視線上の各点で散乱光が空気の量に比例して生まれるとみなし、層の手前(吸収なし)・層の中((1 - e^(-τ)) / τ)・
     //          層の奥(e^(-τ))の区間ごとに、空気の量で重み付けして透過率を平均する。複数の層は掛け合わせる
-    //  太陽側：代表点から光源方向に通る全層の τ の合計(地平線の下では、地表で水平な視線の片側の長さ × 2 で近似)
+    //  太陽側：影の境目の高さ(影に入らなければ代表点)から光源方向に通る全層の τ の合計(光源の高度に対して連続)
     //  _AbsorbLayerCount = 0 なら吸収層なしと同じ出力
+    //・消散層の散乱(キーワード _LAYER_SCATTER。負荷が増えるので選べる)：層の τ を消散(吸収 + 散乱)の光学的厚さとし、
+    //  単一散乱アルベド ω・非対称係数 g(_AbsorbScatter)で層自身の散乱光を足す(大気より光学的に厚い明るい層を表せる)。
+    //  透過率には τ' = (1 - ω g) τ を使う(多重散乱の近似。厚い層の下が真っ暗にならない)。OFF なら従来どおり吸収だけ
     Properties
     {
         _AtmLUT ("AtmosphereLUT", 2D) = "black" {} //AtmosphereLUTBaker で作る
@@ -66,6 +69,16 @@
         _AbsorbTau1 ("Absorb Tau 1", Vector) = (0,0,0,0)
         _AbsorbTau2 ("Absorb Tau 2", Vector) = (0,0,0,0)
         _AbsorbTau3 ("Absorb Tau 3", Vector) = (0,0,0,0)
+
+        //消散層の散乱(ON のときだけ計算する。負荷が増えるので選べる。StarSystemManager.isUseLayerScatter と揃える)
+        //Scatter：rgb 単一散乱アルベド ω(τ のうち散乱に回る割合)、a 位相関数の非対称係数 g
+        //ON では、透過率に使う τ を τ' = (1 - ω g) τ に縮め(多重散乱の近似)、層自身の散乱光を足す。ω = 0 なら吸収だけの層と同じ
+        [Toggle(_LAYER_SCATTER)] _LayerScatter ("Layer Scatter", Float) = 0
+        _ScatterBrightness ("Scatter Brightness", Float) = 1 //層の散乱光の明るさ(物理モードの LUT の明るさに揃える)
+        _AbsorbScatter0 ("Absorb Scatter 0", Vector) = (0,0,0,0)
+        _AbsorbScatter1 ("Absorb Scatter 1", Vector) = (0,0,0,0)
+        _AbsorbScatter2 ("Absorb Scatter 2", Vector) = (0,0,0,0)
+        _AbsorbScatter3 ("Absorb Scatter 3", Vector) = (0,0,0,0)
     }
     SubShader
     {
@@ -79,8 +92,10 @@
             #pragma vertex vert
             #pragma fragment frag
             #pragma target 3.0
+            #pragma shader_feature_local _LAYER_SCATTER
 
             #include "UnityCG.cginc"
+            #include "../Shaders/StEObserver.cginc" //観測者の見え方(感度・プルキンエ現象・白への飽和・明るさの上限)
 
             #define MAX_LIGHT_SOURCE 4
             #define MAX_ABSORB_LAYER 4
@@ -122,6 +137,19 @@
             float _AbsorbLayerCount;
             float4 _AbsorbShell0, _AbsorbShell1, _AbsorbShell2, _AbsorbShell3;
             float4 _AbsorbTau0, _AbsorbTau1, _AbsorbTau2, _AbsorbTau3;
+            float _ScatterBrightness;
+            float4 _AbsorbScatter0, _AbsorbScatter1, _AbsorbScatter2, _AbsorbScatter3;
+
+            //j番目の層の単一散乱アルベド ω(rgb、0〜1)と非対称係数 g
+            void GetAbsorbScatter(int j, out float3 albedo, out float g)
+            {
+                float4 s = _AbsorbScatter0;
+                if (j == 1) { s = _AbsorbScatter1; }
+                else if (j == 2) { s = _AbsorbScatter2; }
+                else if (j == 3) { s = _AbsorbScatter3; }
+                albedo = saturate(s.rgb);
+                g = clamp(s.a, -0.99, 0.99);
+            }
 
             //j番目の吸収層の外枠の半径 r1・r2、下側・上側の縁の幅 soft1・soft2(すべてH単位)と、鉛直方向の光学的厚さを取得する。使わない層ならfalse
             //縁の幅は層の厚さの半分までにクランプする
@@ -141,6 +169,13 @@
                 soft1 = clamp(shell.z, 0.0, halfThick) / H;
                 soft2 = clamp(shell.w, 0.0, halfThick) / H;
                 tau = max(tau, 0.0);
+            #ifdef _LAYER_SCATTER
+                //消散層：透過率に使う τ を τ' = (1 - ω g) τ に縮める(前方に散乱した光が抜けてくる多重散乱の近似)
+                float3 albedo;
+                float g;
+                GetAbsorbScatter(j, albedo, g);
+                tau *= saturate(1.0 - albedo * g);
+            #endif
                 return j < _AbsorbLayerCount;
             }
 
@@ -294,22 +329,23 @@
             //層の手前(吸収なし)・層の中(平均の透過率)・層の奥(それまでに通った層の全量)の区間ごとに、空気の量で重み付けして平均する
             //区間の境界は層の外枠(下端・上端の球)との交差で決める。層を2回通る(リムを見る)ときは層の区間が2つになる
             //空気の量の分母は区間の量の合計を使う(比が1を超えないように)。幾何から連続的に決まるので、地平線をまたいでも段差が出ない
-            float3 LayerViewTransmittance(float r1, float r2, float soft1, float soft2, float3 tau,
-                float r0, float mu, float tViewMax, bool isGroundHit, float X, float density)
+            //視線が層の外枠を通る区間。層1 [a1, i1]・層2 [i2, a2](層を2回通る(リムを見る)ときだけ両方が空でない)。通らなければ false
+            //外側の球(上端)との交差区間 [a1, a2] を [0, tViewMax] にクリップし、内側の球(下端)との交差区間 [i1, i2] を除く
+            //下端が地表で地面に当たる視線は、i1 が地面(≒ tViewMax)になり2つ目の区間は空になる
+            bool LayerViewSegments(float r1, float r2, float r0, float mu, float tViewMax,
+                out float a1, out float i1, out float i2, out float a2)
             {
-                //外側の球(上端)との交差区間 [a1, a2]。[0, tViewMax] にクリップする
+                a1 = 0.0; i1 = 0.0; i2 = 0.0; a2 = 0.0;
                 float b = r0 * mu;
                 float D2 = b * b - (r0 - r2) * (r0 + r2);
-                if (D2 <= 0) { return 1.0; }
+                if (D2 <= 0) { return false; }
                 float s2 = sqrt(D2);
-                float a1 = max(-b - s2, 0.0);
-                float a2 = min(-b + s2, tViewMax);
-                if (a2 <= a1) { return 1.0; }
+                a1 = max(-b - s2, 0.0);
+                a2 = min(-b + s2, tViewMax);
+                if (a2 <= a1) { return false; }
 
-                //内側の球(下端)との交差区間 [i1, i2] を除く。交差しなければ層の区間は [a1, a2] の1つ
-                //下端が地表で地面に当たる視線は、i1 が地面(≒ tViewMax)になり2つ目の区間は空になる
-                float i1 = a2;
-                float i2 = a2;
+                i1 = a2;
+                i2 = a2;
                 float D1 = b * b - (r0 - r1) * (r0 + r1);
                 if (D1 > 0)
                 {
@@ -317,6 +353,14 @@
                     i1 = clamp(-b - s1, a1, a2);
                     i2 = clamp(-b + s1, a1, a2);
                 }
+                return true;
+            }
+
+            float3 LayerViewTransmittance(float r1, float r2, float soft1, float soft2, float3 tau,
+                float r0, float mu, float tViewMax, bool isGroundHit, float X, float density)
+            {
+                float a1, i1, i2, a2;
+                if (!LayerViewSegments(r1, r2, r0, mu, tViewMax, a1, i1, i2, a2)) { return 1.0; }
 
                 //区間：手前の隙間 [0, a1]・層1 [a1, i1]・隙間 [i1, i2]・層2 [i2, a2]・奥の隙間 [a2, tViewMax](空の区間は量が0)
                 float A0 = ViewColumnFunc(X, r0, mu, 0.0, isGroundHit);
@@ -345,6 +389,95 @@
                 float den = cGap0 + cSeg1 + cGap1 + cSeg2 + cGap2;
                 return (den > 1e-8) ? num / den : 1.0;
             }
+
+        #ifdef _LAYER_SCATTER
+            //Henyey-Greenstein の位相関数(等方散乱を1とした値)
+            float PhaseHG(float g, float cosTheta)
+            {
+                return (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosTheta, 1e-4), 1.5);
+            }
+
+            //消散層自身の散乱光(全層・全光源の合計。_Exposure・_Brightness は掛けない)
+            //層ごと：ω × (1 - e^(-視線が層を通る τ')) × 手前の透過率 × Σ光源 色 × 強さ × HG(g) × 太陽側の透過率 × 影 × _ScatterBrightness
+            //  代表点：視線が層を通る区間(2つあれば長い方)の中点。太陽の向き・影・太陽側の透過率はこの点で判定する
+            //  手前の透過率：観測者から区間の入口までの大気(_ZenithOpticalDepth × _Density)と全層の τ'
+            //  太陽側：影の境目の高さ(影に入らなければ代表点)から光源方向の大気(Chapman)と全層の τ'(層自身の残りの部分も含む)
+            //  τ は GetAbsorbLayer が返す τ' = (1 - ω g) τ
+            float3 LayerScatterRadiance(float3 dir, float rObs, float X, float H, float3 tauZ, float density, float tViewMax, bool isGroundHit)
+            {
+                float mu = dir.y;
+                float3 total = 0.0;
+                [unroll]
+                for (int j = 0; j < MAX_ABSORB_LAYER; j++)
+                {
+                    float r1, r2, soft1, soft2;
+                    float3 layerTau;
+                    if (!GetAbsorbLayer(j, X, H, r1, r2, soft1, soft2, layerTau)) { continue; }
+                    float3 albedo;
+                    float g;
+                    GetAbsorbScatter(j, albedo, g);
+                    if (dot(albedo, 1.0) <= 0) { continue; } //吸収だけの層
+
+                    float a1, i1, i2, a2;
+                    if (!LayerViewSegments(r1, r2, rObs, mu, tViewMax, a1, i1, i2, a2)) { continue; }
+
+                    //視線が層を通る τ'(2つの区間の合計)と散乱の量
+                    float3 tauV = (LayerTau(r1, r2, soft1, soft2, layerTau, rObs, mu, a1, i1)
+                                 + LayerTau(r1, r2, soft1, soft2, layerTau, rObs, mu, i2, a2)) * density;
+                    float3 amount = albedo * (1.0 - exp(-min(tauV, MAX_EXPONENT)));
+
+                    //代表点(長い方の区間の中点)と、その区間の入口
+                    bool isFirst = (i1 - a1) >= (a2 - i2);
+                    float tStart = isFirst ? a1 : i2;
+                    float tMid = isFirst ? 0.5 * (a1 + i1) : 0.5 * (i2 + a2);
+                    float3 p = float3(0, rObs, 0) + dir * tMid;
+                    float rP = max(length(p), 1e-3);
+                    float3 upP = p / rP;
+                    float hP = max(rP - X, 0.0);
+
+                    //手前の透過率(大気 + 全層。区間を2つ通るときは1つ目の区間の層自身も入る)
+                    float viewColFront = max(ViewColumnFunc(X, rObs, mu, 0.0, isGroundHit) - ViewColumnFunc(X, rObs, mu, tStart, isGroundHit), 0.0);
+                    float3 frontTau = tauZ * density * viewColFront;
+                    [unroll]
+                    for (int k2 = 0; k2 < MAX_ABSORB_LAYER; k2++)
+                    {
+                        float q1, q2, qs1, qs2;
+                        float3 qTau;
+                        if (!GetAbsorbLayer(k2, X, H, q1, q2, qs1, qs2, qTau)) { continue; }
+                        frontTau += LayerTau(q1, q2, qs1, qs2, qTau, rObs, mu, 0.0, tStart) * density;
+                    }
+
+                    float3 lightSum = 0.0;
+                    [unroll]
+                    for (int k = 0; k < MAX_LIGHT_SOURCE; k++)
+                    {
+                        float3 lightDir;
+                        float3 lightCol;
+                        float intensity;
+                        if (!GetLightSource(k, lightDir, lightCol, intensity)) { continue; }
+
+                        float cosSun = dot(upP, lightDir);
+                        float hs = max(hP, ShadowHeight(X, cosSun));
+                        float lit = exp(-min(hs - hP, MAX_EXPONENT));
+
+                        float3 sunTau = tauZ * density * ChapmanColumn(X, hs, cosSun);
+                        [unroll]
+                        for (int m = 0; m < MAX_ABSORB_LAYER; m++)
+                        {
+                            float q1, q2, qs1, qs2;
+                            float3 qTau;
+                            if (!GetAbsorbLayer(m, X, H, q1, q2, qs1, qs2, qTau)) { continue; }
+                            sunTau += LayerTau(q1, q2, qs1, qs2, qTau, X + hs, cosSun, 0.0, FAR_DISTANCE) * density;
+                        }
+
+                        lightSum += lightCol * intensity * PhaseHG(g, dot(dir, lightDir)) * exp(-min(sunTau, MAX_EXPONENT)) * lit;
+                    }
+
+                    total += amount * exp(-min(frontTau, MAX_EXPONENT)) * lightSum;
+                }
+                return total * _ScatterBrightness;
+            }
+        #endif
 
             v2f vert (appdata v)
             {
@@ -458,8 +591,10 @@
                     float3 scatter = (1.0 - _MieRatio) * PhaseRayleigh(cosTheta) * transR + _MieRatio * PhaseMie(cosTheta) * transM;
 
                     //太陽側の吸収。太陽光は大気の外から層を順に通ってくるだけなので、全層の τ の合計(透過率の積は順番によらない)
-                    //光源が地平線より上：代表点から光源方向へ
-                    //光源が地平線より下：影の境目の高さでの光は地表に接する接線に沿って層を通るので、地表で水平な視線の片側の長さ × 2 で近似
+                    //影の境目の高さ hs(光が地面に当たらずに届くなら代表点の高さ)の点から、光源方向へ層を通る長さで求める
+                    //  光源が地平線より下でも影に入らない間は、代表点からの実際の経路(層を下りて近地点を過ぎ、また上る)
+                    //  影に入ると、地表に接する接線(影の境目を通る光)の経路
+                    //  光源の高度に対して連続に変わる(地平線で 0 → 最大と切り替わらない。Rayleigh の sunOpticalLit と同じ点)
                     float3 sunAbsorbTau = 0.0;
                     [unroll]
                     for (int j2 = 0; j2 < MAX_ABSORB_LAYER; j2++)
@@ -468,17 +603,18 @@
                         float3 layerTau;
                         if (!GetAbsorbLayer(j2, X, H, r1, r2, soft1, soft2, layerTau)) { continue; }
 
-                        float3 layerOptical = (cosSun >= 0)
-                            ? LayerTau(r1, r2, soft1, soft2, layerTau, rRep, cosSun, 0.0, FAR_DISTANCE)
-                            : 2.0 * LayerTau(r1, r2, soft1, soft2, layerTau, X, 0.0, 0.0, FAR_DISTANCE);
-                        sunAbsorbTau += layerOptical * density;
+                        sunAbsorbTau += LayerTau(r1, r2, soft1, soft2, layerTau, X + hs, cosSun, 0.0, FAR_DISTANCE) * density;
                     }
                     scatter *= exp(-min(sunAbsorbTau, MAX_EXPONENT));
 
                     radiance += lightCol * intensity * scatter;
                 }
 
-                return float4(sky * radiance * _Exposure * _Brightness, 1.0);
+                float3 col = sky * radiance;
+            #ifdef _LAYER_SCATTER
+                col += LayerScatterRadiance(dir, rObs, X, H, tauZ, density, tViewMax, isGroundHit); //消散層自身の散乱光
+            #endif
+                return float4(StE_ObserverSky(col * _Exposure * _Brightness), 1.0); //空は WhiteKnee の圧縮をしない
             }
             ENDCG
         }

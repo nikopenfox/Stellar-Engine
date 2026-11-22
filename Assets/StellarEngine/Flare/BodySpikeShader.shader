@@ -4,6 +4,7 @@
     //・回折スパイク：表面輝度が非常に高い天体に、光点とは関係なく描く光条。本数・角度・長さ(px)・太さ(px)を計算で描く
     //・PSF：観測者の光学系の細かな特性を表すテクスチャ(_observerPSF)。強さと大きさ(px)は点光源とみなしたときの相対輝度(等級)から決める
     //  PSFはキーワード _USE_PSF のバリアントだけで描く。キーワードなしのバリアントはテクスチャを宣言も参照もしない(PSFを使わない天体にImporterが割り当てる)
+    //  明るさの上限を超えるPSFは平らにクリップせず、RGBの成分ごとに上限へなめらかに飽和させる(明るい中心ほど白に近づく)
     //回折スパイクとPSFは別のパスで描き、Quadの大きさも計算も互いに影響させない(使わない側のパスは頂点を1点にまとめて描かない)
     //地表のオブジェクトに描画で隠されないよう、Overlay直前のキューで深度テストなしに描く
     //遮蔽は発光中心(位相角でずらした中心)の _CameraDepthTexture を頂点シェーダーで1点だけ読んで判定する
@@ -40,6 +41,7 @@
         #pragma target 3.0
         #include "UnityCG.cginc"
         #include "StEBillboard.cginc"
+        #include "../Shaders/StEObserver.cginc" //観測者の見え方(回折スパイクはにじみの上限でクリップ、PSFは飽和)
 
         #define MAX_ANGULAR_RADIUS 1.4 //tanが発散しないよう角半径(rad)を抑える
         #define REF_SCREEN_HEIGHT 1080.0 //大きさ(px)の基準にする画面の高さ。実際の解像度によらず、画面の高さに対する割合(px / 1080)で描く
@@ -145,7 +147,7 @@
                 float fade = saturate(1.0 - along / max(_spikeLength, 1e-3));
                 float spike = exp(-(across * across) / (w * w)) * fade * fade * step(0.0, along) * _spikeIntensity;
 
-                return float4(_Color.rgb * spike, 1.0);
+                return float4(StE_ObserverBloom(_Color.rgb * spike), 1.0);
             }
             ENDCG
         }
@@ -161,6 +163,27 @@
 
             #ifdef _USE_PSF
             sampler2D _observerPSF;
+
+            #define PSF_SATURATION_KNEE 0.5 //飽和し始める明るさ(上限に対する割合)。これ以下は線形のまま
+
+            //PSFの出力。上限(にじみの上限と最終的な上限の低い方。観測者の見え方が無効なら1)へ成分ごとに飽和させる
+            //StE_ObserverBloomと違い平らにクリップしない。明順応限界(_UdonStE_WhiteOut)によらず、明るい中心ほど白に近づく
+            float3 SaturatePSF(float3 c)
+            {
+                float limit = 1.0;
+                if (_UdonStE_ObsEnable >= 0.5)
+                {
+                    //0以下の上限は未設定として使わない
+                    float bloomMax = _UdonStE_BloomMax > 0 ? _UdonStE_BloomMax : 1.0;
+                    float outputMax = _UdonStE_OutputMax > 0 ? _UdonStE_OutputMax : bloomMax;
+                    limit = min(bloomMax, outputMax);
+                }
+                c = max(StE_ObserverColor(c), 0);
+
+                float knee = limit * PSF_SATURATION_KNEE;
+                float range = limit - knee;
+                return min(c, knee) + range * (1.0 - exp(-max(c - knee, 0) / range)); //kneeで値と傾きが連続
+            }
             #endif
 
             v2f vert (appdata v)
@@ -178,7 +201,7 @@
             #ifdef _USE_PSF
                 float2 q = i.px / max(_psfSize, 1e-3); //PSFの半径を1とした座標
                 float3 psf = tex2D(_observerPSF, q * 0.5 + 0.5).rgb * _psfIntensity;
-                return float4(_Color.rgb * psf, 1.0);
+                return float4(SaturatePSF(_Color.rgb * psf), 1.0);
             #else
                 return float4(0, 0, 0, 1);
             #endif

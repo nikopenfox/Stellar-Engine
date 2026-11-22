@@ -28,6 +28,7 @@ Shader "StellarEngine/StEStarMap"
             #pragma multi_compile_fog
 
             #include "UnityCG.cginc"
+            #include "../Shaders/StEObserver.cginc" // observer: gain, Purkinje, white clip, output limit
 
             fixed _brightness;
 
@@ -116,7 +117,8 @@ Shader "StellarEngine/StEStarMap"
                 fixed4 tex3 = saturate(fixed4(starD.rgb * _colorVary.rgb, starD.a * t3b * t3b));
 
                 outDepth = 0;
-                return (tex1 + tex2 + tex3) * saturate(dotHorizon + 1) * lerp(fixed4(1,0.2,0,1), fixed4(1,1,1,1), dotHorizon);
+                float4 res = (tex1 + tex2 + tex3) * saturate(dotHorizon + 1) * lerp(fixed4(1,0.2,0,1), fixed4(1,1,1,1), dotHorizon);
+                return float4(StE_ObserverOutput(res.rgb), res.a);
             }
 
             

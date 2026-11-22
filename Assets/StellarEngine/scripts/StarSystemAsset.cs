@@ -10,6 +10,7 @@ public class StarSystemAsset : ScriptableObject
     public List<StarData> starDatas = new List<StarData>();
     public List<PlanetData> planetDatas = new List<PlanetData>();
     [Tooltip("共通重心(連星)。天体A・Bはこの重心の周りを回り、元の parentBody と軌道要素は無視される")] public List<BaryCenterData> baryCenterDatas = new List<BaryCenterData>();
+    [Tooltip("塵円盤(惑星の環・星周円盤・降着円盤など)。中心天体に紐付けて描く")] public List<DiskData> diskDatas = new List<DiskData>();
 
     //質量の定数(kg)。名前から質量を求めるときに使う(StarSystemImporter と同じ値)
     public const double MASS_SOLAR = 1.9884E+30d;
@@ -100,6 +101,20 @@ public class StarSystemAsset : ScriptableObject
         [Tooltip("近点引数"), Range(0, 360)] public double parentArgOfPeri;
         [Tooltip("公転周期の入力タイプ")] public PeriodType parentPeriodInputType = PeriodType.day;
         [Tooltip("公転周期 (0なら軌道長半径と質量から計算)")] public double parentOrbitalPeriod;
+    }
+
+    /// <summary>
+    /// 塵円盤を中心天体(恒星・惑星)に紐付ける。円盤の中身は DiskAsset(複数の天体で使い回せる)。
+    /// 円盤の面は、惑星なら赤道面(自転軸の傾きに合わせる)、恒星なら星系の軌道面を基準に、傾斜角・昇交点で傾ける
+    /// </summary>
+    [System.Serializable]
+    public class DiskData
+    {
+        [Tooltip("名前(オブジェクト名・ログ用)")] public string name;
+        [Tooltip("中心天体の名前(恒星・惑星)")] public string hostBody;
+        [Tooltip("円盤の定義")] public DiskAsset disk;
+        [Tooltip("傾斜角(度)。惑星は赤道面、恒星は星系の軌道面に対する傾き"), Range(-180, 180)] public float inclination;
+        [Tooltip("昇交点の向き(度)。傾ける軸の向き"), Range(0, 360)] public float ascendingNode;
     }
 
     [System.Serializable]

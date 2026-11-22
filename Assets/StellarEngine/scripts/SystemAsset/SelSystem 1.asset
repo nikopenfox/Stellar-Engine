@@ -21,6 +21,8 @@ MonoBehaviour:
     teff: 3400
     lum: 0.005
     isUseSolarUnit: 0
+    isUseSpike: 1
+    isUsePSF: 1
   planetDatas:
   - name: Cuabowvyu
     nameJP: "\u30C4\u30A1\u30DC\u30A6\u30F4\u30E5"
@@ -29,16 +31,26 @@ MonoBehaviour:
     smaInputType: 0
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: Sel
     lightReferenceBodys: []
+    isUseOcclusion: 1
+    occluderBodys: []
     semiMajorAxis: 0.0378
     eccentricity: 0
     inclination: 0
     argOfPeri: 31
+    periodInputType: 1
+    orbitalPeriod: 0
     mass: 1.86e+27
     rad: 108971
     albedoGeom: 0.6919999718666077
     albedoBond: 0.6970000267028809
+    rotationPeriodInputType: 0
+    rotationPeriod: 0
+    isTidalLock: 0
+    obliquity: 0
     hapke: 0
     atmPreset: 0
     atmPressure: 0
@@ -58,19 +70,29 @@ MonoBehaviour:
     smaInputType: 0
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: Wawfiw
     lightReferenceBodys:
     - Sel
     - Cuabowvyu
     - Wawfiw
+    isUseOcclusion: 1
+    occluderBodys: []
     semiMajorAxis: 0.005
     eccentricity: 0
     inclination: 0
     argOfPeri: 0
+    periodInputType: 1
+    orbitalPeriod: 0
     mass: 5.2e+24
     rad: 6371
     albedoGeom: 0.3930000066757202
     albedoBond: 0.35199999809265137
+    rotationPeriodInputType: 0
+    rotationPeriod: 0
+    isTidalLock: 0
+    obliquity: 0
     hapke: 0.33399999141693115
     atmPreset: 0
     atmPressure: 0
@@ -90,16 +112,26 @@ MonoBehaviour:
     smaInputType: 0
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: Sel
     lightReferenceBodys: []
+    isUseOcclusion: 1
+    occluderBodys: []
     semiMajorAxis: 0.1151
     eccentricity: 0
     inclination: 0
     argOfPeri: 333
+    periodInputType: 1
+    orbitalPeriod: 0
     mass: 1.42e+27
     rad: 88255
     albedoGeom: 0.8360000252723694
     albedoBond: 0.8510000109672546
+    rotationPeriodInputType: 0
+    rotationPeriod: 0
+    isTidalLock: 0
+    obliquity: 0
     hapke: 0
     atmPreset: 0
     atmPressure: 0
@@ -119,16 +151,26 @@ MonoBehaviour:
     smaInputType: 0
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: Sel
     lightReferenceBodys: []
+    isUseOcclusion: 1
+    occluderBodys: []
     semiMajorAxis: 0.1908
     eccentricity: 0
     inclination: 0
     argOfPeri: 261
+    periodInputType: 1
+    orbitalPeriod: 0
     mass: 2.34e+25
     rad: 8814
     albedoGeom: 0.6290000081062317
     albedoBond: 0.6399999856948853
+    rotationPeriodInputType: 0
+    rotationPeriod: 0
+    isTidalLock: 0
+    obliquity: 0
     hapke: 0.5590000152587891
     atmPreset: 0
     atmPressure: 0
@@ -141,4 +183,6 @@ MonoBehaviour:
       reyleighR: 0
       reyleighG: 0
       reyleighB: 0
+  baryCenterDatas: []
+  diskDatas: []
   testFloat: 0
