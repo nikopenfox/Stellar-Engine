@@ -345,6 +345,7 @@ public class StarSystemImporter : MonoBehaviour
 
             pl.mass = mass * (scale * scale * scale);
             pl.rad = rad * scale;
+            pl.surfaceGravity = CalcSurfaceGravity(mass, rad); //スケーリング前の値で求める(スケール後だと scale 倍になる)
 
             pl.albedoBond = planetData.albedoBond;
             pl.albedoGeom = planetData.albedoGeom;
@@ -514,6 +515,7 @@ public class StarSystemImporter : MonoBehaviour
 
         manager.mass_planet = new double[planets.Length];
         manager.rad_planet = new double[planets.Length];
+        manager.surfaceGravity_planet = new double[planets.Length];
         manager.teff_planet = new double[planets.Length];
         manager.albedoBond = new double[planets.Length];
         manager.flux_planet = new double[planets.Length];
@@ -589,6 +591,7 @@ public class StarSystemImporter : MonoBehaviour
             manager.mass_planet[i] = planet.mass;
             manager.hapke[i] = (float)planet.hapke;
             manager.rad_planet[i] = planet.rad;
+            manager.surfaceGravity_planet[i] = planet.surfaceGravity;
             manager.albedoGeom[i] = planet.albedoGeom;
             manager.albedoBond[i] = planet.albedoBond;
 
@@ -937,6 +940,13 @@ public class StarSystemImporter : MonoBehaviour
     }
 
     //ケプラーの第3法則 T = 2π√(a^3 / G(M+m)) で公転周期(秒)を求める
+    //表面重力(m/s^2)。質量 kg・半径 km はスケーリング前の値を渡す
+    private double CalcSurfaceGravity(double mass, double rad)
+    {
+        if (rad <= 0) { return 0; }
+        return GRAVITY * mass / (rad * rad) * 1000d; //km/s^2 → m/s^2
+    }
+
     //軌道長半径はscale倍、質量はscale^3倍されているので、スケーリング後の値のまま計算しても周期は変わらない
     private double CalcOrbitalPeriod(Planet planet)
     {

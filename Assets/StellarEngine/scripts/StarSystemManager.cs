@@ -159,7 +159,14 @@ public class StarSystemManager : UdonSharpBehaviour
     private int obs_body_index = -1;
     public Vector3 obs_position;
     [SerializeField] private float altitude = 0f;
-    
+
+    [Header("重力")]
+    [SerializeField, Tooltip("観測者のいる惑星の重力をプレイヤーに適用する(OFF なら変えない)")] private bool isUseGravity = true;
+    [SerializeField, Tooltip("フリーモード(惑星にいないとき)の重力の倍率(1 で地球の標準重力)"), Range(0f, 10f)] private float gravityFree = 1f;
+    [SerializeField, Tooltip("今の重力(m/s²。確認用)")] private double obs_gravity;
+    private float obs_gravityStrength = -1f; //前回プレイヤーに設定した重力の倍率(-1 は未設定)
+    private const double STANDARD_GRAVITY = 9.80665; //m/s²。VRChat の重力の倍率 1 に対応させる
+
 
 
     [Header("観測者の回転"),Space(10)]
@@ -398,6 +405,7 @@ public class StarSystemManager : UdonSharpBehaviour
     [Header("物理特性")]
     [HideInInspector] public double[] mass_planet; //kg
     [HideInInspector] public double[] rad_planet; //km
+    [HideInInspector] public double[] surfaceGravity_planet; //表面重力(m/s²、スケーリング前の質量・半径から Importer が求める)
     [HideInInspector] public double[] teff_planet; //温度
     [HideInInspector] public double[] albedoBond;
     [HideInInspector] public double[] flux_planet; //放射束(地球比)
@@ -443,6 +451,10 @@ public class StarSystemManager : UdonSharpBehaviour
 
     void OnValidate()
     {
+        //スクリプトの再コンパイル(ドメインのリロード)では private の値は引き継がれるが、VRCShader の許可リストは消えるので、
+        //プロパティIDを取り直す(取り直さないと SetGlobal* が「Cannot set a global property」で失敗する)
+        obs_isPropInit = false;
+
         //光源リストの確認用ログ
         if (lightSourceType_planet == null || lightSourceIndex_planet == null)
         {
@@ -696,6 +708,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
 
         UpdateYawing(obs_body_index);
+        UpdateGravity();
 
         RotationSet();
 
@@ -1243,6 +1256,46 @@ public class StarSystemManager : UdonSharpBehaviour
         double phase = GetSimSeconds() / period;
         phase -= Math.Floor(phase); //周回数を除いて精度を保つ
         yawing = (float)(phase * 360.0);
+    }
+
+    //観測者のいる惑星の重力をローカルプレイヤーに設定する
+    //表面重力(Importer が求めた値)を、高度に応じて逆二乗で減らす: g = g0 × (R / (R + h))²
+    //高度は空の大気(StEAtmosphere)と同じく、プレイヤーの足元の y と空のマテリアルの _SeaLevelY・_AltitudeScale から求める
+    //フリーモード・再インポート前(配列がない)は gravityFree を使う
+    private void UpdateGravity()
+    {
+        if (!isUseGravity) { return; }
+        VRCPlayerApi player = Networking.LocalPlayer;
+        if (!Utilities.IsValid(player)) { return; }
+
+        int b = obs_body_index;
+        float strength = gravityFree;
+        if (b >= 0 && surfaceGravity_planet != null && b < surfaceGravity_planet.Length && rad_planet != null && b < rad_planet.Length)
+        {
+            double g0 = surfaceGravity_planet[b]; //m/s²
+            double R = scale > 0 ? rad_planet[b] / scale : rad_planet[b]; //スケーリング前の半径(km)
+
+            //高度(km)。空のマテリアルに値がなければ(_AltitudeScale が 0)海抜0とみなす
+            double h = 0;
+            Material sky = RenderSettings.skybox;
+            if (sky != null)
+            {
+                h = Math.Max(0.0, (player.GetPosition().y - sky.GetFloat("_SeaLevelY")) * sky.GetFloat("_AltitudeScale") * 0.001);
+            }
+
+            double ratio = R > 0 ? R / (R + h) : 1.0;
+            obs_gravity = g0 * ratio * ratio;
+            strength = (float)(obs_gravity / STANDARD_GRAVITY);
+        }
+        else
+        {
+            obs_gravity = gravityFree * STANDARD_GRAVITY;
+        }
+
+        //変わったときだけ設定する
+        if (strength == obs_gravityStrength) { return; }
+        obs_gravityStrength = strength;
+        player.SetGravityStrength(strength);
     }
 
     public void RotationSet()
@@ -5033,6 +5086,7 @@ namespace StellarEngine_Bodys
         [Header("物理特性")]
         public double mass; //kg
         public double rad; //km
+        public double surfaceGravity; //表面重力(m/s²、スケーリング前の質量・半径から求める)
         public double teff; //温度
         public double albedoBond;
         [SerializeField] private double flux; //放射束(地球比)
