@@ -175,11 +175,7 @@ public class StarSystemAsset : ScriptableObject
         [Tooltip("塵の量"), Range(0,1)] public double hapke;
 
         [Header("大気")]
-        [Tooltip("プリセット")] public AtmPresets atmPreset;
-        [Tooltip("大気圧")] public double atmPressure;
-        [Tooltip("大気の高さ(km)")] public double atmHeight;
-        [Tooltip("大気の明るさ")] public double atmBrightness = 1;
-        [Tooltip("高度な設定"), InspectorName("高度な設定")] public AtmAdvParameters atmAdv;
+        [Tooltip("この天体の地上から見た大気(StEAtmosphere)。未設定なら StarSystemImporter の atmosphereOverride を使う。観測者がこの天体にいるときに使われる")] public AtmosphereAsset atmosphere;
 
 
 
@@ -209,25 +205,4 @@ public class StarSystemAsset : ScriptableObject
         [InspectorName("月比:☾")] moon,
     }
 
-    public enum AtmPresets
-    {
-        [InspectorName("地球")] earth,
-        [InspectorName("火星")] mars,
-        [InspectorName("金星")] venus,
-        [InspectorName("木星")] jupiter,
-        [InspectorName("タイタン")] titan,
-        [InspectorName("冥王星")] pluto,
-        [InspectorName("カスタム")] custom,
-    }
-
-    [System.Serializable]
-    public class AtmAdvParameters
-    {
-        public double forward;
-        public double opacity;
-        public double reyleigh;
-        public double reyleighR;
-        public double reyleighG;
-        public double reyleighB;
-    }
 }

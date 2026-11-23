@@ -27,7 +27,7 @@ public class StarSystemImporter : MonoBehaviour
     [Tooltip("星をUnity上でどれくらいの距離に置くか")][SerializeField] private double distUnity;
 
     [Header("大気(StEAtmosphere)")]
-    [Tooltip("設定すると、この大気の値を StarSystemManager に書き込む(将来の天体ごとの大気プリセットより優先する)。未設定なら Manager の今の値のまま")][SerializeField] private AtmosphereAsset atmosphereOverride;
+    [Tooltip("大気(PlanetData.atmosphere)が未設定の天体と、フリーモードで使う大気。天体の大気も、これも未設定なら Manager の今の値のまま")][SerializeField] private AtmosphereAsset atmosphereOverride;
 
     [Header("実行用中間ファイル")]
     public Star[] stars;
@@ -37,7 +37,7 @@ public class StarSystemImporter : MonoBehaviour
 
     [Header("更新")]
     [SerializeField] private bool isUpdate;
-    [SerializeField, Tooltip("大気(atmosphereOverride)だけを Manager に書き込む(天体は作り直さない)。isUpdate でも書き込む")] private bool isUpdateAtmosphere;
+    [SerializeField, Tooltip("大気(天体ごとの大気と atmosphereOverride)だけを Manager に書き込む(天体は作り直さない)。isUpdate でも書き込む")] private bool isUpdateAtmosphere;
 
     private bool isQuitting;
 
@@ -832,17 +832,119 @@ public class StarSystemImporter : MonoBehaviour
 
     /// <summary>
     /// 大気(AtmosphereAsset)の値を StarSystemManager に書き込む。
-    /// 優先順位：atmosphereOverride → (将来)天体ごとの大気プリセット。どれもなければ Manager の今の値のまま
-    /// 吸収層は空の要素を除いて最大 MAX_ABSORB_LAYER(4)層を、Manager の absorb*_layer 配列に展開する
+    /// 天体ごとの大気：惑星の PlanetData.atmosphere、未設定なら atmosphereOverride。同じ Asset を使う天体は 1 つの大気の番号を共有し、
+    /// Manager の *_atm 配列(吸収層は *_atmLayer に平坦化し、layerIndex_atm・layerCount_atm で区切る)と atmIndex_planet に展開する。
+    /// 実行中は、観測者の天体が変わると Manager の ApplyObsAtmosphere が今の大気を切り替える。
+    /// 今の大気(atm*・absorb*_layer)には、観測者の天体の大気(なければ atmosphereOverride)を書き込む。どれもなければ Manager の今の値のまま。
+    /// 吸収層は空の要素を除いて最大 MAX_ABSORB_LAYER(4)層
     /// </summary>
     private void ApplyAtmosphere()
     {
-        const int MAX_ABSORB_LAYER = 4; //StarSystemManager.MAX_ABSORB_LAYER・シェーダーの #define と揃える
-
-        AtmosphereAsset atm = atmosphereOverride;
-        if (atm == null) { return; }
         if (manager == null) { return; }
 
+        Undo.RecordObject(manager, "Apply Atmosphere");
+
+        //惑星ごとの大気を決め、使う Asset を重複なしで並べる
+        int planetCount = manager.name_planet != null ? manager.name_planet.Length : 0;
+        List<AtmosphereAsset> atms = new List<AtmosphereAsset>();
+        manager.atmIndex_planet = new int[planetCount];
+        for (int i = 0; i < planetCount; i++)
+        {
+            AtmosphereAsset atm = GetPlanetAtmosphere(manager.name_planet[i]);
+            if (atm == null) { manager.atmIndex_planet[i] = -1; continue; }
+            int a = atms.IndexOf(atm);
+            if (a < 0) { a = atms.Count; atms.Add(atm); }
+            manager.atmIndex_planet[i] = a;
+        }
+
+        int atmCount = atms.Count;
+        manager.name_atm = new string[atmCount];
+        manager.scaleHeight_atm = new float[atmCount];
+        manager.planetRadius_atm = new float[atmCount];
+        manager.zenithOpticalDepth_atm = new Vector3[atmCount];
+        manager.mieRatio_atm = new float[atmCount];
+        manager.mieG_atm = new float[atmCount];
+        manager.lut_atm = new Texture2D[atmCount];
+        manager.density_atm = new float[atmCount];
+        manager.lutBrightness_atm = new float[atmCount];
+        manager.layerScatterBrightness_atm = new float[atmCount];
+        manager.isUseLayerScatter_atm = new bool[atmCount];
+        manager.layerIndex_atm = new int[atmCount];
+        manager.layerCount_atm = new int[atmCount];
+
+        List<AbsorbLayerAsset> allLayers = new List<AbsorbLayerAsset>();
+        for (int a = 0; a < atmCount; a++)
+        {
+            AtmosphereAsset atm = atms[a];
+            WarnAtmosphereLUT(atm);
+
+            manager.name_atm[a] = atm.name;
+            manager.scaleHeight_atm[a] = atm.scaleHeight;
+            manager.planetRadius_atm[a] = atm.planetRadius;
+            manager.zenithOpticalDepth_atm[a] = atm.zenithOpticalDepth;
+            manager.mieRatio_atm[a] = atm.mieRatio;
+            manager.mieG_atm[a] = atm.mieG;
+            manager.lut_atm[a] = atm.lut;
+            manager.density_atm[a] = atm.density;
+            manager.lutBrightness_atm[a] = atm.lutBrightness;
+            manager.layerScatterBrightness_atm[a] = atm.layerScatterBrightness;
+            manager.isUseLayerScatter_atm[a] = atm.isUseLayerScatter;
+
+            List<AbsorbLayerAsset> layers = GetAbsorbLayers(atm);
+            manager.layerIndex_atm[a] = allLayers.Count;
+            manager.layerCount_atm[a] = layers.Count;
+            allLayers.AddRange(layers);
+        }
+
+        int layerTotal = allLayers.Count;
+        manager.absorbBottom_atmLayer = new float[layerTotal];
+        manager.absorbTop_atmLayer = new float[layerTotal];
+        manager.absorbTau_atmLayer = new Vector3[layerTotal];
+        manager.absorbSoftBottom_atmLayer = new float[layerTotal];
+        manager.absorbSoftTop_atmLayer = new float[layerTotal];
+        manager.absorbAlbedo_atmLayer = new Vector3[layerTotal];
+        manager.absorbG_atmLayer = new float[layerTotal];
+        for (int k = 0; k < layerTotal; k++)
+        {
+            manager.absorbBottom_atmLayer[k] = allLayers[k].bottom;
+            manager.absorbTop_atmLayer[k] = allLayers[k].top;
+            manager.absorbTau_atmLayer[k] = allLayers[k].tau;
+            manager.absorbSoftBottom_atmLayer[k] = allLayers[k].softBottom;
+            manager.absorbSoftTop_atmLayer[k] = allLayers[k].softTop;
+            manager.absorbAlbedo_atmLayer[k] = allLayers[k].albedo;
+            manager.absorbG_atmLayer[k] = allLayers[k].phaseG;
+        }
+
+        //今の大気(観測者の天体の大気。フリーモードなどでは atmosphereOverride)
+        AtmosphereAsset current = GetPlanetAtmosphere(manager.GetObsBodyName());
+        if (current != null)
+        {
+            if (!atms.Contains(current)) { WarnAtmosphereLUT(current); }
+            WriteCurrentAtmosphere(current);
+        }
+        manager.SetAtmCurrentIndex(current != null ? atms.IndexOf(current) : -1);
+
+        EditorUtility.SetDirty(manager);
+        Debug.Log("StE_Importer: 天体ごとの大気を書き込みました(大気 " + atmCount + " 種類、吸収層 計 " + layerTotal + " 層)"
+            + (current != null ? "。今の大気: " + current.name : "。今の大気は Manager の値のまま"));
+    }
+
+    //惑星の大気。PlanetData.atmosphere、未設定(または惑星が見つからない)なら atmosphereOverride
+    private AtmosphereAsset GetPlanetAtmosphere(string planetName)
+    {
+        if (!string.IsNullOrEmpty(planetName) && asset != null && asset.planetDatas != null)
+        {
+            foreach (var pd in asset.planetDatas)
+            {
+                if (pd != null && pd.name == planetName && pd.atmosphere != null) { return pd.atmosphere; }
+            }
+        }
+        return atmosphereOverride;
+    }
+
+    //LUT がない・古いときに警告する
+    private void WarnAtmosphereLUT(AtmosphereAsset atm)
+    {
         if (atm.lut == null)
         {
             Debug.LogWarning("StE_Importer: 大気 " + atm.name + " の LUT がありません。Asset のメニュー「LUT を焼き込む」で作ってください(空のマテリアルの LUT のまま使います)");
@@ -851,9 +953,32 @@ public class StarSystemImporter : MonoBehaviour
         {
             Debug.LogWarning("StE_Importer: 大気 " + atm.name + " の LUT が今の値で焼き込まれていません。Asset のメニュー「LUT を焼き込む」で焼き直してください");
         }
+    }
 
-        Undo.RecordObject(manager, "Apply Atmosphere");
+    //吸収層(空の要素は除き、最大 MAX_ABSORB_LAYER 層)
+    private List<AbsorbLayerAsset> GetAbsorbLayers(AtmosphereAsset atm)
+    {
+        const int MAX_ABSORB_LAYER = 4; //StarSystemManager.MAX_ABSORB_LAYER・シェーダーの #define と揃える
 
+        List<AbsorbLayerAsset> layers = new List<AbsorbLayerAsset>();
+        if (atm.absorbLayers != null)
+        {
+            foreach (AbsorbLayerAsset layer in atm.absorbLayers)
+            {
+                if (layer != null) { layers.Add(layer); }
+            }
+        }
+        if (layers.Count > MAX_ABSORB_LAYER)
+        {
+            Debug.LogWarning("StE_Importer: 大気 " + atm.name + " の吸収層が " + MAX_ABSORB_LAYER + " 層を超えています。先頭の " + MAX_ABSORB_LAYER + " 層だけを使います");
+            layers.RemoveRange(MAX_ABSORB_LAYER, layers.Count - MAX_ABSORB_LAYER);
+        }
+        return layers;
+    }
+
+    //今の大気(Manager の atm*・absorb*_layer)と、空のマテリアルの _LAYER_SCATTER を書き込む
+    private void WriteCurrentAtmosphere(AtmosphereAsset atm)
+    {
         manager.isAtmImported = true;
         manager.atmScaleHeight = atm.scaleHeight;
         manager.atmPlanetRadius = atm.planetRadius;
@@ -881,21 +1006,7 @@ public class StarSystemImporter : MonoBehaviour
             Debug.LogWarning("StE_Importer: 空のマテリアルが見つからないため、Layer Scatter のキーワードを設定できませんでした。マテリアルの Layer Scatter を ON にしてください");
         }
 
-        //吸収層(空の要素は除く)
-        List<AbsorbLayerAsset> layers = new List<AbsorbLayerAsset>();
-        if (atm.absorbLayers != null)
-        {
-            foreach (AbsorbLayerAsset layer in atm.absorbLayers)
-            {
-                if (layer != null) { layers.Add(layer); }
-            }
-        }
-        if (layers.Count > MAX_ABSORB_LAYER)
-        {
-            Debug.LogWarning("StE_Importer: 大気 " + atm.name + " の吸収層が " + MAX_ABSORB_LAYER + " 層を超えています。先頭の " + MAX_ABSORB_LAYER + " 層だけを使います");
-            layers.RemoveRange(MAX_ABSORB_LAYER, layers.Count - MAX_ABSORB_LAYER);
-        }
-
+        List<AbsorbLayerAsset> layers = GetAbsorbLayers(atm);
         int n = layers.Count;
         manager.absorbBottom_layer = new float[n];
         manager.absorbTop_layer = new float[n];
@@ -914,9 +1025,6 @@ public class StarSystemImporter : MonoBehaviour
             manager.absorbAlbedo_layer[i] = layers[i].albedo;
             manager.absorbG_layer[i] = layers[i].phaseG;
         }
-
-        EditorUtility.SetDirty(manager);
-        Debug.Log("StE_Importer: 大気 " + atm.name + " を書き込みました(吸収層 " + n + " 層)");
     }
 
     /// <summary>
@@ -939,7 +1047,6 @@ public class StarSystemImporter : MonoBehaviour
         }
     }
 
-    //ケプラーの第3法則 T = 2π√(a^3 / G(M+m)) で公転周期(秒)を求める
     //表面重力(m/s^2)。質量 kg・半径 km はスケーリング前の値を渡す
     private double CalcSurfaceGravity(double mass, double rad)
     {
@@ -947,6 +1054,7 @@ public class StarSystemImporter : MonoBehaviour
         return GRAVITY * mass / (rad * rad) * 1000d; //km/s^2 → m/s^2
     }
 
+    //ケプラーの第3法則 T = 2π√(a^3 / G(M+m)) で公転周期(秒)を求める
     //軌道長半径はscale倍、質量はscale^3倍されているので、スケーリング後の値のまま計算しても周期は変わらない
     private double CalcOrbitalPeriod(Planet planet)
     {

@@ -102,10 +102,10 @@ Material:
     - _AltitudeScale: 20000
     - _AtmosphereThickness: 1.03
     - _Blend: 0
-    - _Brightness: 3.34225
+    - _Brightness: 3.8248622
     - _BumpScale: 1
     - _Cutoff: 0.5
-    - _Density: 1
+    - _Density: 1.2
     - _DetailNormalMapScale: 1
     - _DstBlend: 0
     - _Exposure: 1
@@ -114,9 +114,9 @@ Material:
     - _GlossyReflections: 1
     - _LayerScatter: 0
     - _LightColAffect: 0.82
-    - _LightCount: 1
-    - _LightIntensity0: 1
-    - _LightIntensity1: 0
+    - _LightCount: 2
+    - _LightIntensity0: 0.99996406
+    - _LightIntensity1: 0.000035905967
     - _LightIntensity2: 0
     - _LightIntensity3: 0
     - _LightWeight0: 0.9997821
@@ -124,14 +124,14 @@ Material:
     - _LightWeight2: 0.00008873302
     - _LightWeight3: 0.0000001821695
     - _Metallic: 0
-    - _MieG: 0.76
-    - _MieRatio: 0.1
+    - _MieG: 0.471
+    - _MieRatio: 0.149
     - _Mode: 0
     - _MultiScatter: 0.5
     - _OcclusionStrength: 1
     - _Parallax: 0.02
-    - _PlanetRadius: 6371
-    - _ScaleHeight: 8
+    - _PlanetRadius: 7030
+    - _ScaleHeight: 12
     - _ScatterBrightness: 1
     - _SeaLevelY: 1
     - _SmoothnessTextureChannel: 0
@@ -157,11 +157,11 @@ Material:
     - _AbsorbScatter1: {r: 0, g: 0, b: 0, a: 0}
     - _AbsorbScatter2: {r: 0, g: 0, b: 0, a: 0}
     - _AbsorbScatter3: {r: 0, g: 0, b: 0, a: 0}
-    - _AbsorbShell0: {r: 25, g: 60, b: 5, a: 10}
+    - _AbsorbShell0: {r: 0, g: 60, b: 1.5, a: 8}
     - _AbsorbShell1: {r: 0, g: 0, b: 0, a: 0}
     - _AbsorbShell2: {r: 0, g: 0, b: 0, a: 0}
     - _AbsorbShell3: {r: 0, g: 0, b: 0, a: 0}
-    - _AbsorbTau0: {r: 0.055, g: 0.062, b: 0.01, a: 0}
+    - _AbsorbTau0: {r: 0.004, g: 0.075, b: 0.005, a: 0}
     - _AbsorbTau1: {r: 0, g: 0, b: 0, a: 0}
     - _AbsorbTau2: {r: 0, g: 0, b: 0, a: 0}
     - _AbsorbTau3: {r: 0, g: 0, b: 0, a: 0}
@@ -174,14 +174,14 @@ Material:
     - _LightColor2: {r: 1, g: 0.49371064, b: 0.5546473, a: 0}
     - _LightColor3: {r: 1, g: 1, b: 1, a: 0}
     - _LightVector: {r: 0.9979866, g: 0.06342485, b: 0, a: 0}
-    - _LightVector0: {r: 0.981639, g: 0.19074793, b: 3.8317316e-10, a: 0}
-    - _LightVector1: {r: -0.98090583, g: 0.19448332, b: -0.00000008893641, a: 0}
-    - _LightVector2: {r: -0.9956295, g: -0.09339097, b: 0.000000029645468, a: 0}
-    - _LightVector3: {r: -0.38877612, g: 0.92133224, b: -0.00000003726859, a: 0}
-    - _SkyLightColor0: {r: 1, g: 0.99068177, b: 0.97462845, a: 1}
-    - _SkyLightColor1: {r: 1, g: 1, b: 1, a: 0}
+    - _LightVector0: {r: 0.99999416, g: 0.0034285753, b: 2.0435903e-10, a: 0}
+    - _LightVector1: {r: 0.9145105, g: 0.4045622, b: 0.000000024113788, a: 0}
+    - _LightVector2: {r: 0.6883387, g: 0.7253894, b: -0.000000024281054, a: 0}
+    - _LightVector3: {r: 0.9789451, g: -0.20412384, b: 0.00000005899684, a: 0}
+    - _SkyLightColor0: {r: 0.9995807, g: 0.76840377, b: 0.5560275, a: 1}
+    - _SkyLightColor1: {r: 0.9025157, g: 0.9586728, b: 1, a: 0}
     - _SkyLightColor2: {r: 1, g: 1, b: 1, a: 0}
-    - _SkyLightColor3: {r: 1, g: 1, b: 1, a: 0}
+    - _SkyLightColor3: {r: 0.9995807, g: 0.76840377, b: 0.5560275, a: 1}
     - _SkyTint: {r: 0.63522005, g: 0.63522005, b: 0.63522005, a: 1}
     - _Tint: {r: 1, g: 1, b: 1, a: 1}
     - _ZenithOpticalDepth: {r: 0.06, g: 0.12, b: 0.25, a: 0}

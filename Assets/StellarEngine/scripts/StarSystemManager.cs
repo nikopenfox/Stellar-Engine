@@ -780,6 +780,9 @@ public class StarSystemManager : UdonSharpBehaviour
             //観測者の天体・その親・遮蔽天体は常にフル更新にする
             EnsureTierArrays();
             RebuildForceFull();
+
+            //観測者の天体の大気に切り替える(大気密度も大気の初期値に戻す)
+            ApplyObsAtmosphere(obs_body_index, true);
         }
 
         if (obs_body_index != -1)
@@ -1145,6 +1148,8 @@ public class StarSystemManager : UdonSharpBehaviour
         rotationAxis = onr_rotationAxis;
         latitude = onr_latitude;
         longitude = onr_longitude;
+        //大気を先に切り替えてから、オーナーの大気密度を使う(後で天体の変化を検出したときに初期値へ戻さないように)
+        ApplyObsAtmosphere(obs_body_index, false);
         atmOpacity = onr_atmOpacity;
 
         //デバッグUIのスライダーも合わせる(スライダーから値を読み直しても同じ値になるように)
@@ -3576,6 +3581,31 @@ public class StarSystemManager : UdonSharpBehaviour
     [Tooltip("LUT の明るさ(AtmosphereAsset の lutBrightness)。消散層の散乱光の明るさの基準")] public float atmLutBrightness = 1f;
     [Tooltip("消散層の散乱光の明るさ(LUT の明るさに対する倍率)")] public float atmLayerScatterBrightness = 1f;
 
+    //天体ごとの大気(Importer が書き込む)。観測者の天体が変わったら ApplyObsAtmosphere が上の atm* と absorb*_layer に写す
+    //同じ AtmosphereAsset を使う天体は 1 つの大気の番号を共有する。吸収層は平坦化して layerIndex_atm(開始位置)・layerCount_atm(件数)で区切る
+    [HideInInspector] public int[] atmIndex_planet; //惑星番号 → 大気の番号(-1 は大気なし。今の大気のまま)
+    [HideInInspector] public string[] name_atm; //AtmosphereAsset の名前(ログ用)
+    [HideInInspector] public float[] scaleHeight_atm; //km
+    [HideInInspector] public float[] planetRadius_atm; //km
+    [HideInInspector] public Vector3[] zenithOpticalDepth_atm;
+    [HideInInspector] public float[] mieRatio_atm;
+    [HideInInspector] public float[] mieG_atm;
+    [HideInInspector] public Texture2D[] lut_atm;
+    [HideInInspector] public float[] density_atm; //atmOpacity の初期値
+    [HideInInspector] public float[] lutBrightness_atm;
+    [HideInInspector] public float[] layerScatterBrightness_atm;
+    [HideInInspector] public bool[] isUseLayerScatter_atm;
+    [HideInInspector] public int[] layerIndex_atm;
+    [HideInInspector] public int[] layerCount_atm;
+    [HideInInspector] public float[] absorbBottom_atmLayer; //km
+    [HideInInspector] public float[] absorbTop_atmLayer; //km
+    [HideInInspector] public Vector3[] absorbTau_atmLayer;
+    [HideInInspector] public float[] absorbSoftBottom_atmLayer; //km
+    [HideInInspector] public float[] absorbSoftTop_atmLayer; //km
+    [HideInInspector] public Vector3[] absorbAlbedo_atmLayer;
+    [HideInInspector] public float[] absorbG_atmLayer;
+    private int atm_currentIndex = -1; //今使っている大気の番号(-1 は未適用。Importer が書き込んだ値のまま)
+
     [Header("大気")]
     [SerializeField, Tooltip("大気機能を使う？")] private bool isUseAtmosphere;
     [SerializeField] private float ambLightBrightness;
@@ -4347,8 +4377,77 @@ public class StarSystemManager : UdonSharpBehaviour
     }
 
     /// <summary>
+    /// 観測者のいる天体の大気(Importer が書き込んだ天体ごとの大気)を、今の大気の値(atm*・absorb*_layer)に写す。
+    /// 大気の番号が変わったときだけ写す。フリーモード・大気のない天体・再インポート前(配列がない)は今の大気のまま。
+    /// isResetDensity なら大気密度 atmOpacity を大気の初期値にする(最初に写すときは、インスペクタ・同期の値を保つため変えない)。
+    /// 空のマテリアルのキーワード _LAYER_SCATTER も isUseLayerScatter に合わせる
+    /// </summary>
+    private void ApplyObsAtmosphere(int bodyIndex, bool isResetDensity)
+    {
+        if (atmIndex_planet == null || bodyIndex < 0 || bodyIndex >= atmIndex_planet.Length) { return; }
+        int a = atmIndex_planet[bodyIndex];
+        if (a < 0 || scaleHeight_atm == null || a >= scaleHeight_atm.Length) { return; }
+        if (a == atm_currentIndex) { return; }
+
+        bool isFirst = atm_currentIndex == -1;
+        atm_currentIndex = a;
+
+        isAtmImported = true;
+        atmScaleHeight = scaleHeight_atm[a];
+        atmPlanetRadius = planetRadius_atm[a];
+        atmZenithOpticalDepth = zenithOpticalDepth_atm[a];
+        atmMieRatio = mieRatio_atm[a];
+        atmMieG = mieG_atm[a];
+        atmLUT = lut_atm[a];
+        atmLutBrightness = lutBrightness_atm[a];
+        atmLayerScatterBrightness = layerScatterBrightness_atm[a];
+        isUseLayerScatter = isUseLayerScatter_atm[a];
+        if (isResetDensity && !isFirst)
+        {
+            atmOpacity = density_atm[a];
+            SetAtmOpacitySlider();
+        }
+
+        //吸収層(平坦化した配列から、この大気の分を切り出す)
+        int start = layerIndex_atm[a];
+        int n = layerCount_atm[a];
+        absorbBottom_layer = new float[n];
+        absorbTop_layer = new float[n];
+        absorbTau_layer = new Vector3[n];
+        absorbSoftBottom_layer = new float[n];
+        absorbSoftTop_layer = new float[n];
+        absorbAlbedo_layer = new Vector3[n];
+        absorbG_layer = new float[n];
+        for (int k = 0; k < n; k++)
+        {
+            absorbBottom_layer[k] = absorbBottom_atmLayer[start + k];
+            absorbTop_layer[k] = absorbTop_atmLayer[start + k];
+            absorbTau_layer[k] = absorbTau_atmLayer[start + k];
+            absorbSoftBottom_layer[k] = absorbSoftBottom_atmLayer[start + k];
+            absorbSoftTop_layer[k] = absorbSoftTop_atmLayer[start + k];
+            absorbAlbedo_layer[k] = absorbAlbedo_atmLayer[start + k];
+            absorbG_layer[k] = absorbG_atmLayer[start + k];
+        }
+
+        //消散層の散乱のキーワード(Importer の ApplyAtmosphere と同じ)
+        Material sky = RenderSettings.skybox;
+        if (sky != null)
+        {
+            sky.SetFloat("_LayerScatter", isUseLayerScatter ? 1f : 0f);
+            if (isUseLayerScatter) { sky.EnableKeyword("_LAYER_SCATTER"); }
+            else { sky.DisableKeyword("_LAYER_SCATTER"); }
+        }
+    }
+
+    //Importer が今の大気(atm*)を書き込んだときに、その大気の番号を記録する(-1 は天体ごとの大気にない値)
+    public void SetAtmCurrentIndex(int index)
+    {
+        atm_currentIndex = index;
+    }
+
+    /// <summary>
     /// StEAtmosphere に大気の値(Importer が AtmosphereAsset から書き込んだもの)を渡す。isAtmImported が OFF ならマテリアルの値のまま。
-    /// 将来、天体ごとの大気プリセットで実行中に切り替えるときも、ここで渡す
+    /// 天体ごとの大気は ApplyObsAtmosphere が atm* に写してから、ここで渡す
     /// </summary>
     private void ApplyAtmParams(Material sky)
     {
