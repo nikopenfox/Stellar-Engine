@@ -3,7 +3,10 @@
 // 描き方: 遠いときは円盤面との交点 1 点で計算する 2D 描画、近いとき(_DiskVolumeAll)や視線が面に近いときは、厚みの中を 2 点で積分する体積描画(境目は混ぜる)。
 // 明るさは太陽の表面輝度を 1 とした線形の値で求め、中心天体の照度の基準 S で LogScaling(S) / S 倍に圧縮する(惑星の _brightness2 と同じ考え方)。
 // 深度: フラグメントの実際の距離(km)と天体の距離の配列(_BodyDist)を比べ、自分より遠い天体の数から描画順の枠の間の深度を出す(SetOrderedDepth と揃える)。
-// パス 1: 天体の上(天体のシェーダーがステンシルの DISK_STENCIL_BIT を立てる)だけ、透過率で背後を暗くする。パス 2: 散乱光・熱放射・輝線を加算する(空・星空は暗くしない)
+// パス 1: 天体の上(天体のシェーダーがステンシルの DISK_STENCIL_BIT を立てる)だけ、透過率で背後を暗くする。
+// パス 1b: 惑星の大気の上(CelestialRenderer_New の大気パスが DISK_ATM_STENCIL_BIT を立てる。天体の上はパス 1 が扱う)だけ、
+//          円盤が視線の中心天体への近地点(縁の大気のある所)より手前のときに、透過率で背後を暗くする(奥側の円盤は手前の大気を暗くしない)
+// パス 2: 散乱光・熱放射・輝線を加算する(空・星空は暗くしない)
 Shader "StellarEngine/StEDisk"
 {
     Properties
@@ -469,7 +472,8 @@ Shader "StellarEngine/StEDisk"
         float depth : SV_Depth;
     };
 
-    fout DiskFrag(v2f i, bool isTransOnly)
+    // isAtmOnly: パス 1b(惑星の大気の上だけ暗くする)。円盤が視線の中心天体への近地点より奥なら描かない
+    fout DiskFrag(v2f i, bool isTransOnly, bool isAtmOnly)
     {
         UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
 
@@ -514,6 +518,8 @@ Shader "StellarEngine/StEDisk"
             res.tHit = rv.hit > 0.5 ? rv.tHit : r2.tHit;
         }
         if (res.hit < 0.5) { discard; }
+        // 円盤の座標は中心天体が原点。視線の近地点 -ro・rd より奥の円盤は、縁の大気の後ろにある
+        if (isAtmOnly && res.tHit >= -dot(ro, rd)) { discard; }
 
         fout o;
         float distKm = res.tHit / rdLen * _HostDistScale;
@@ -532,8 +538,9 @@ Shader "StellarEngine/StEDisk"
         return o;
     }
 
-    fout fragTrans(v2f i) { return DiskFrag(i, true); }
-    fout fragLight(v2f i) { return DiskFrag(i, false); }
+    fout fragTrans(v2f i) { return DiskFrag(i, true, false); }
+    fout fragTransAtm(v2f i) { return DiskFrag(i, true, true); }
+    fout fragLight(v2f i) { return DiskFrag(i, false, false); }
     ENDCG
 
     SubShader
@@ -559,6 +566,29 @@ Shader "StellarEngine/StEDisk"
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment fragTrans
+            #pragma target 3.5
+            #pragma multi_compile_instancing
+            ENDCG
+        }
+
+        // パス 1b: 惑星の大気の上(天体の上は除く)だけ、円盤が縁の大気より手前のときに背後を暗くする
+        Pass
+        {
+            Tags { "LightMode" = "Always" }
+            Stencil
+            {
+                Ref 128 // DISK_ATM_STENCIL_BIT(CelestialRenderer_New の大気パスと揃える)。DISK_STENCIL_BIT(64)の立った所はパス 1 が扱う
+                ReadMask 192
+                Comp Equal
+            }
+            Blend Zero SrcAlpha
+            ZWrite Off
+            ZTest LEqual
+            Cull Front
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragTransAtm
             #pragma target 3.5
             #pragma multi_compile_instancing
             ENDCG

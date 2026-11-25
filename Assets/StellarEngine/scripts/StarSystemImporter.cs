@@ -857,6 +857,14 @@ public class StarSystemImporter : MonoBehaviour
             manager.atmIndex_planet[i] = a;
         }
 
+        //‰F’ˆ‚©‚çŒ©‚½˜f¯‚É•`‚­‘å‹C(PlanetData.atmosphere ‚ğİ’è‚µ‚½“V‘Ì‚¾‚¯BatmosphereOverride ‚Íg‚í‚È‚¢)
+        manager.atmIndexBody_planet = new int[planetCount];
+        for (int i = 0; i < planetCount; i++)
+        {
+            AtmosphereAsset own = GetPlanetOwnAtmosphere(manager.name_planet[i]);
+            manager.atmIndexBody_planet[i] = own != null ? atms.IndexOf(own) : -1;
+        }
+
         int atmCount = atms.Count;
         manager.name_atm = new string[atmCount];
         manager.scaleHeight_atm = new float[atmCount];
@@ -932,6 +940,13 @@ public class StarSystemImporter : MonoBehaviour
     //˜f¯‚Ì‘å‹CBPlanetData.atmosphereA–¢İ’è(‚Ü‚½‚Í˜f¯‚ªŒ©‚Â‚©‚ç‚È‚¢)‚È‚ç atmosphereOverride
     private AtmosphereAsset GetPlanetAtmosphere(string planetName)
     {
+        AtmosphereAsset own = GetPlanetOwnAtmosphere(planetName);
+        return own != null ? own : atmosphereOverride;
+    }
+
+    //˜f¯©g‚Ì‘å‹C(PlanetData.atmosphere)B–¢İ’èE˜f¯‚ªŒ©‚Â‚©‚ç‚È‚¯‚ê‚Î null
+    private AtmosphereAsset GetPlanetOwnAtmosphere(string planetName)
+    {
         if (!string.IsNullOrEmpty(planetName) && asset != null && asset.planetDatas != null)
         {
             foreach (var pd in asset.planetDatas)
@@ -939,7 +954,7 @@ public class StarSystemImporter : MonoBehaviour
                 if (pd != null && pd.name == planetName && pd.atmosphere != null) { return pd.atmosphere; }
             }
         }
-        return atmosphereOverride;
+        return null;
     }
 
     //LUT ‚ª‚È‚¢EŒÃ‚¢‚Æ‚«‚ÉŒx‚·‚é

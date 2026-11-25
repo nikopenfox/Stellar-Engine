@@ -421,7 +421,8 @@ public class StarSystemManager : UdonSharpBehaviour
     [HideInInspector] public Light[] lightObj_planet;
     [HideInInspector] public Vector3[][] view_lightDir_planet; //[惑星][光源] 惑星から光源への方向
     [HideInInspector] public Color[][] lightSourceColor_planet; //[惑星][光源] 光源の色
-    [HideInInspector] public float[][] lightSourceRatio_planet; //[惑星][光源] 最も明るい光源を1とした明るさの比
+    [HideInInspector] public float[][] lightSourceRatio_planet; //[惑星][光源] 明るさの比(線形)。第一光源(最も明るい光源)は1、それ以外は 第一光源 × 観測者から見た位相 に対する比
+    private const float PLANETSHINE_MIN_PHASE = 1e-4f; //惑星照の比を求めるときの位相の下限(0 除算を避ける)
     private string[] shaderProp_lightVector, shaderProp_lightColor, shaderProp_lightIntensity;
     [HideInInspector] public double[] albedoGeom;
     [HideInInspector] public float[] hapke;
@@ -1689,7 +1690,9 @@ public class StarSystemManager : UdonSharpBehaviour
         //観測者→惑星
         var otp = (position_planet[i] - obs_position).normalized;
 
-        float phase = Mathf.InverseLerp(-1, 1, Vector3.Dot(stp, otp));
+        //位相: 満ちている面積の割合ではなく、ランベルト球を有限の距離から見たときの近似(ObserverFactor / sinRho^2)
+        float sinRho = distance_planet[i] > 0 ? Mathf.Clamp01((float)(rad_planet[i] / distance_planet[i])) : 1f;
+        float phase = ObserverGeomFactor(sinRho) * ObserverPhase(sinRho, Vector3.Dot(stp, otp));
 
         if (isUseLight[i]) { L_lightPhase[lightIndex_planet[i]] = phase; } //ライトを持たない惑星は恒星0に書かない
         var flux = CalcPlanetObsFlux(rad_planet[i], flux_planet[i], distance_planet[i], 1);
@@ -1712,7 +1715,7 @@ public class StarSystemManager : UdonSharpBehaviour
         {
             int li = lightIndex_planet[i];
             L_flux[li] = (float)flux * phase;
-            L_flux_light[li] = (float)flux_planet_obs_surface[i] / phase;
+            L_flux_light[li] = (float)flux_planet_obs_surface[i] / Mathf.Max(phase, 1e-6f);
             L_flux_surface[li] = (float)flux_planet_obs_surface[i];
             L_surfaceBrightness[li] = CalcSurfaceBrightness(L_flux_light[li], rad_planet[i], distance_planet[i]);
             L_airmass[li] = (float)airmass;
@@ -1922,6 +1925,75 @@ public class StarSystemManager : UdonSharpBehaviour
         }
 
         InitLightSource();
+        InitPlanetAtmosphere();
+    }
+
+    /// <summary>
+    /// 宇宙から見た惑星の大気(CelestialRenderer_New の大気パスと地表の減衰。StEAtmosphere と共通の計算)の値を、惑星ごとに MaterialPropertyBlock で渡す。
+    /// 大気は atmIndexBody_planet(PlanetData.atmosphere を設定した天体だけ)。変わらない値なので初期化のときだけ設定する
+    /// (メッシュのブロックはいつも GetPropertyBlock で読んでから書き換えるので、ここで設定した値は残る)
+    /// </summary>
+    private void InitPlanetAtmosphere()
+    {
+        for (int i = 0; i < name_planet.Length; i++)
+        {
+            if (mesh_planet[i] == null) { continue; }
+            int a = (atmIndexBody_planet != null && i < atmIndexBody_planet.Length) ? atmIndexBody_planet[i] : -1;
+            bool isValid = a >= 0 && scaleHeight_atm != null && a < scaleHeight_atm.Length && lut_atm[a] != null;
+
+            mesh_planet[i].GetPropertyBlock(mesh_planet_block[i]);
+            MaterialPropertyBlock b = mesh_planet_block[i];
+            b.SetFloat("_AtmEnable", isValid ? 1f : 0f);
+            if (isValid)
+            {
+                float H = Mathf.Max(scaleHeight_atm[a], 1e-3f);
+                float X = Mathf.Max(planetRadius_atm[a], 1f) / H;
+                int start = layerIndex_atm[a];
+                int n = Mathf.Min(layerCount_atm[a], MAX_ABSORB_LAYER);
+
+                //大気の上端(H単位)：スケールハイトの PLANET_ATM_TOP_H 倍か、吸収層の上端の高い方
+                float topH = PLANET_ATM_TOP_H;
+                for (int k = 0; k < n; k++)
+                {
+                    topH = Mathf.Max(topH, absorbTop_atmLayer[start + k] / H);
+                }
+
+                b.SetFloat("_AtmTop", 1f + topH / X);
+                b.SetFloat("_AtmBrightness", planetAtmBrightness);
+                b.SetTexture("_AtmLUT", lut_atm[a]);
+                Vector3 tz = zenithOpticalDepth_atm[a];
+                b.SetVector("_ZenithOpticalDepth", new Vector4(tz.x, tz.y, tz.z, 0f));
+                b.SetFloat("_ScaleHeight", scaleHeight_atm[a]);
+                b.SetFloat("_PlanetRadius", planetRadius_atm[a]);
+                b.SetFloat("_MieRatio", mieRatio_atm[a]);
+                b.SetFloat("_MieG", mieG_atm[a]);
+                b.SetFloat("_Density", density_atm[a]);
+                b.SetFloat("_LayerScatterOn", isUseLayerScatter_atm[a] ? 1f : 0f);
+                b.SetFloat("_ScatterBrightness", lutBrightness_atm[a] * layerScatterBrightness_atm[a]);
+
+                //吸収層(StEAtmosphere の ApplyAbsorbLayers と同じ形。使わない層は 0)
+                b.SetFloat("_AbsorbLayerCount", n);
+                for (int k = 0; k < MAX_ABSORB_LAYER; k++)
+                {
+                    if (k < n)
+                    {
+                        int l = start + k;
+                        b.SetVector("_AbsorbShell" + k, new Vector4(absorbBottom_atmLayer[l], absorbTop_atmLayer[l], absorbSoftBottom_atmLayer[l], absorbSoftTop_atmLayer[l]));
+                        Vector3 t = absorbTau_atmLayer[l];
+                        b.SetVector("_AbsorbTau" + k, new Vector4(t.x, t.y, t.z, 0f));
+                        Vector3 w = absorbAlbedo_atmLayer[l];
+                        b.SetVector("_AbsorbScatter" + k, new Vector4(w.x, w.y, w.z, absorbG_atmLayer[l]));
+                    }
+                    else
+                    {
+                        b.SetVector("_AbsorbShell" + k, Vector4.zero);
+                        b.SetVector("_AbsorbTau" + k, Vector4.zero);
+                        b.SetVector("_AbsorbScatter" + k, Vector4.zero);
+                    }
+                }
+            }
+            mesh_planet[i].SetPropertyBlock(b);
+        }
     }
 
     /// <summary>
@@ -2403,9 +2475,9 @@ public class StarSystemManager : UdonSharpBehaviour
                         double starDistAU = (position_star[starIdx] - srcPos).magnitude / scaledAU;
                         if (distSrc > 0 && starDistAU > 0)
                         {
-                            float phase = Mathf.InverseLerp(-1, 1, Vector3.Dot((srcPos - position_star[starIdx]).normalized, (srcPos - position_planet[h]).normalized));
-                            double radRatio = rad_planet[srcIdx] / distSrc;
-                            power = lum[starIdx] / (starDistAU * starDistAU) * albedoGeom[srcIdx] * radRatio * radRatio * phase * occlusion_planet[srcIdx];
+                            float cosAlpha = Vector3.Dot((position_star[starIdx] - srcPos).normalized, (position_planet[h] - srcPos).normalized);
+                            float obsFactor = ObserverFactor((float)(rad_planet[srcIdx] / distSrc), cosAlpha);
+                            power = lum[starIdx] / (starDistAU * starDistAU) * albedoGeom[srcIdx] * obsFactor * occlusion_planet[srcIdx];
                         }
                         Color baseCol = lightBaseColor_planet[srcIdx];
                         if (Mathf.Max(baseCol.r, Mathf.Max(baseCol.g, baseCol.b)) <= 0f) { baseCol = Color.white; }
@@ -2861,10 +2933,10 @@ public class StarSystemManager : UdonSharpBehaviour
 
                 if (dist > 0 && starDistAU > 0)
                 {
-                    //恒星→光源惑星 と この惑星→光源惑星 の向きが揃うほど満ちている
-                    float phase = Mathf.InverseLerp(-1, 1, Vector3.Dot((srcPos - position_star[starIdx]).normalized, (srcPos - position_planet[i]).normalized));
-                    double radRatio = rad_planet[srcIdx] / dist;
-                    power = lum[starIdx] / (starDistAU * starDistAU) * albedoGeom[srcIdx] * radRatio * radRatio * phase;
+                    //光源惑星の中心での (→恒星)・(→この惑星)。(半径/距離)^2 × 位相は ObserverFactor に含まれる
+                    float cosAlpha = Vector3.Dot((position_star[starIdx] - srcPos).normalized, (position_planet[i] - srcPos).normalized);
+                    float obsFactor = ObserverFactor((float)(rad_planet[srcIdx] / dist), cosAlpha);
+                    power = lum[starIdx] / (starDistAU * starDistAU) * albedoGeom[srcIdx] * obsFactor;
                     //光源惑星が食で暗くなっている分
                     power *= occlusion_planet[srcIdx];
                 }
@@ -2883,10 +2955,22 @@ public class StarSystemManager : UdonSharpBehaviour
             }
         }
 
-        //最も明るい光源を1とした比にする
+        //第一光源(最も明るい光源)は1、それ以外(惑星照など)は「第一光源 × 位相」に対する比にする
+        //位相 φ：観測者から見た、第一光源に照らされた面の見え方 ObserverPhase(満ちていると 1。遠方ではランベルト球の位相関数)。天体全体の明るさ P1 φ に順応した見え方にするため、
+        //細く欠けているときほど夜面の惑星照が相対的に目立つ。シェーダーには LogScaling で圧縮し、第一光源の1を上限にして渡す
+        float phaseFirst = 1f;
+        if (count > 0)
+        {
+            Vector3 toLight = view_lightDir_planet[i][brightest].normalized;
+            Vector3 toObsVec = obs_position - position_planet[i];
+            float obsDist = toObsVec.magnitude;
+            float sinRho = obsDist > 0 ? Mathf.Clamp01((float)(rad_planet[i] / obsDist)) : 1f;
+            phaseFirst = Mathf.Max(ObserverPhase(sinRho, Vector3.Dot(toLight, toObsVec.normalized)), PLANETSHINE_MIN_PHASE);
+        }
         for (int j = 0; j < count; j++)
         {
-            lightSourceRatio_planet[i][j] = maxPower > 0 ? (float)(lightSourceRatio_planet[i][j] / maxPower) : 0f;
+            if (maxPower <= 0) { lightSourceRatio_planet[i][j] = 0f; continue; }
+            lightSourceRatio_planet[i][j] = j == brightest ? 1f : (float)(lightSourceRatio_planet[i][j] / (maxPower * phaseFirst));
         }
 
         //Debug.Log("meshBlock: " + mesh_planet_block[i]);
@@ -2904,8 +2988,9 @@ public class StarSystemManager : UdonSharpBehaviour
                 mesh_planet_block[i].SetVector(shaderProp_lightVector[j], lv);
                 mesh_planet_block[i].SetColor(shaderProp_lightColor[j], lightSourceColor_planet[i][j]);
                 //比は線形のまま保持し、シェーダーには対数で圧縮して渡す(1→1、0.001→0.25 程度。暗い惑星照も見えるようにする)
+                //位相で割った比は1を超え得るので、第一光源の1を上限にする
                 float ratio = lightSourceRatio_planet[i][j];
-                mesh_planet_block[i].SetFloat(shaderProp_lightIntensity[j], ratio > 0f ? LogScaling(ratio) : 0f);
+                mesh_planet_block[i].SetFloat(shaderProp_lightIntensity[j], ratio > 0f ? Mathf.Min(LogScaling(ratio), 1f) : 0f);
             }
             else
             {
@@ -3069,6 +3154,41 @@ public class StarSystemManager : UdonSharpBehaviour
         ext_appMagn_planet = appMagn_planet[planet];
     }
 
+    //ランベルト球の位相関数(位相角 a ラジアン。0 で 1、π で 0)
+    private float PhaseLambert(float a)
+    {
+        return (Mathf.Sin(a) + (Mathf.PI - a) * Mathf.Cos(a)) / Mathf.PI;
+    }
+
+    /// <summary>
+    /// 有限の距離から見た、照らされた面の見え方(視直径が大きいときも破綻しない近似)。遠方の極限で PhaseLambert(位相角)、満ちていると 1。
+    /// </summary>
+    /// <param name="sinRho">天体の半径 / 観測者から天体の中心までの距離</param>
+    /// <param name="cosAlpha">天体の中心での (→恒星)・(→観測者)</param>
+    private float ObserverPhase(float sinRho, float cosAlpha)
+    {
+        float w = Mathf.Max(1f - sinRho, 1e-4f);
+        if (cosAlpha >= w) { return cosAlpha; }
+        if (cosAlpha <= -w) { return 0f; }
+        return w * PhaseLambert(Mathf.Acos(Mathf.Clamp(cosAlpha / w, -1f, 1f)));
+    }
+
+    //sinRho の補正係数 g(遠方の極限で 2/3 = ランベルト球の幾何アルベド / アルベド)
+    private float ObserverGeomFactor(float sinRho)
+    {
+        float s = sinRho;
+        return 2f / 3f + s * (0.5f + s * (-2f / 15f - s / 30f));
+    }
+
+    /// <summary>
+    /// 観測者正面の照度の係数。× アルベド × 天体が受ける照度 で観測者正面の照度になる。= sinRho^2 × g × ObserverPhase
+    /// </summary>
+    private float ObserverFactor(float sinRho, float cosAlpha)
+    {
+        float s = Mathf.Clamp01(sinRho);
+        return s * s * ObserverGeomFactor(s) * ObserverPhase(s, cosAlpha);
+    }
+
     //惑星の見かけの明るさを計算する
     private double CalcPlanetObsFlux(double rad, double pFlux, double dist, double phaseAngle)
     {
@@ -3103,7 +3223,7 @@ public class StarSystemManager : UdonSharpBehaviour
     }
 
     //---- StEAtmosphere と同じ大気での光路長(太陽側の透過率) ----
-    //空のシェーダー(StEAtmosphere.shader)の ChapmanColumn / SpherePathRange / ShellPathRange / LayerTau と同じ式。変えるときは両方揃える
+    //大気のシェーダー(sky/StEAtmosphereCommon.cginc)の ChapmanColumn / SpherePathRange / ShellPathRange / LayerTau と同じ式。変えるときは両方揃える
     private const int ABSORB_SUBSHELL = 4; //シェーダーの #define ABSORB_SUBSHELL と揃える
     private const float ATM_MAX_EXPONENT = 80f; //シェーダーの MAX_EXPONENT と揃える
     private const float ATM_MIN_SHELL_THICKNESS = 1e-3f; //km。シェーダーの MIN_SHELL_THICKNESS と揃える
@@ -3140,6 +3260,9 @@ public class StarSystemManager : UdonSharpBehaviour
         float c = Mathf.Sqrt(X + h);
         if (cosChi >= 0f) { return c / (c * cosChi + 1f) * Mathf.Exp(-h); }
 
+        //経路の最も低い点の半径。シェーダーと違い X で止めない:
+        //CalcStETransmittance は観測者から地平線の下の太陽への「惑星を通り抜ける経路」の大きな値(x0 < X)で光を遮るため
+        //(シェーダーは地平線の下の光をすべて影の境目の高さから求めるので、x0 は理論上 X 以上で、丸め誤差対策に X で止めている)
         float x0 = Mathf.Sqrt(Mathf.Clamp01(1f - cosChi * cosChi)) * (X + h);
         float c0 = Mathf.Sqrt(x0);
         return 2f * c0 * Mathf.Exp(Mathf.Min(X - x0, ATM_MAX_EXPONENT)) - c / (1f - c * cosChi) * Mathf.Exp(-h);
@@ -3162,7 +3285,7 @@ public class StarSystemManager : UdonSharpBehaviour
         for (int k = 0; k < ABSORB_SUBSHELL; k++)
         {
             float f = (k + 0.5f) / ABSORB_SUBSHELL;
-            path += SpherePath(r0, mu, r2 - soft2 * f) - SpherePath(r0, mu, r1 + soft1 * f);
+            path += Mathf.Max(SpherePath(r0, mu, r2 - soft2 * f) - SpherePath(r0, mu, r1 + soft1 * f), 0f); //桁落ちで負にならないように(シェーダーの ShellPathRange と揃える)
         }
         float sumThick = ABSORB_SUBSHELL * ((r2 - r1) - 0.5f * (soft1 + soft2));
         return path / Mathf.Max(sumThick, 1e-6f);
@@ -3584,6 +3707,9 @@ public class StarSystemManager : UdonSharpBehaviour
     //天体ごとの大気(Importer が書き込む)。観測者の天体が変わったら ApplyObsAtmosphere が上の atm* と absorb*_layer に写す
     //同じ AtmosphereAsset を使う天体は 1 つの大気の番号を共有する。吸収層は平坦化して layerIndex_atm(開始位置)・layerCount_atm(件数)で区切る
     [HideInInspector] public int[] atmIndex_planet; //惑星番号 → 大気の番号(-1 は大気なし。今の大気のまま)
+    [HideInInspector] public int[] atmIndexBody_planet; //惑星番号 → 宇宙から見た惑星に描く大気の番号(PlanetData.atmosphere を設定した天体だけ。-1 は描かない)
+    [Tooltip("宇宙から見た惑星の大気の散乱光の明るさの倍率(1 で地表の拡散反射と同じ物理的な尺度)"), Range(0f, 10f)] public float planetAtmBrightness = 1f;
+    private const float PLANET_ATM_TOP_H = 10f; //宇宙から見た大気のメッシュの上端(スケールハイトの何倍か。吸収層の上端がもっと高ければそちら)
     [HideInInspector] public string[] name_atm; //AtmosphereAsset の名前(ログ用)
     [HideInInspector] public float[] scaleHeight_atm; //km
     [HideInInspector] public float[] planetRadius_atm; //km

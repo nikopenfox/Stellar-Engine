@@ -99,10 +99,10 @@ Material:
     m_Ints: []
     m_Floats:
     - _AbsorbLayerCount: 1
-    - _AltitudeScale: 20000
+    - _AltitudeScale: 1
     - _AtmosphereThickness: 1.03
     - _Blend: 0
-    - _Brightness: 3.8248622
+    - _Brightness: 3.8249495
     - _BumpScale: 1
     - _Cutoff: 0.5
     - _Density: 1.2
@@ -115,8 +115,8 @@ Material:
     - _LayerScatter: 0
     - _LightColAffect: 0.82
     - _LightCount: 2
-    - _LightIntensity0: 0.99996406
-    - _LightIntensity1: 0.000035905967
+    - _LightIntensity0: 0.99997586
+    - _LightIntensity1: 0.000024113568
     - _LightIntensity2: 0
     - _LightIntensity3: 0
     - _LightWeight0: 0.9997821
@@ -176,12 +176,12 @@ Material:
     - _LightVector: {r: 0.9979866, g: 0.06342485, b: 0, a: 0}
     - _LightVector0: {r: 0.99999416, g: 0.0034285753, b: 2.0435903e-10, a: 0}
     - _LightVector1: {r: 0.9145105, g: 0.4045622, b: 0.000000024113788, a: 0}
-    - _LightVector2: {r: 0.6883387, g: 0.7253894, b: -0.000000024281054, a: 0}
-    - _LightVector3: {r: 0.9789451, g: -0.20412384, b: 0.00000005899684, a: 0}
+    - _LightVector2: {r: 0.33377177, g: 0.94265395, b: 0.000000019638163, a: 0}
+    - _LightVector3: {r: 0.974235, g: -0.22553541, b: 0.000000059479166, a: 0}
     - _SkyLightColor0: {r: 0.9995807, g: 0.76840377, b: 0.5560275, a: 1}
     - _SkyLightColor1: {r: 0.9025157, g: 0.9586728, b: 1, a: 0}
     - _SkyLightColor2: {r: 1, g: 1, b: 1, a: 0}
-    - _SkyLightColor3: {r: 0.9995807, g: 0.76840377, b: 0.5560275, a: 1}
+    - _SkyLightColor3: {r: 1, g: 0.97886056, b: 0.91006285, a: 1}
     - _SkyTint: {r: 0.63522005, g: 0.63522005, b: 0.63522005, a: 1}
     - _Tint: {r: 1, g: 1, b: 1, a: 1}
     - _ZenithOpticalDepth: {r: 0.06, g: 0.12, b: 0.25, a: 0}

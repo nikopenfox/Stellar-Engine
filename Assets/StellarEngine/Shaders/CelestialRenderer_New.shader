@@ -7,7 +7,7 @@ Shader "Custom/CelestialRenderer_New"
         _MainTex ("Texture", 2D) = "white" {}
         _customDepthMul ("customDepthMul", Float) = 0.0001
         _orderedDepth ("OrderedDepth", Float) = 0 //描画順の深度値(1:最近傍 0:最遠)。0なら従来の深度。StarSystemManagerが設定する
-        _orderedDepthAtmOffset ("OrderedDepthAtmOffset", Float) = 0 //大気パスの深度のずらし幅。表側の面は本体より手前、裏側の面は奥にする
+        _orderedDepthAtmOffset ("OrderedDepthAtmOffset", Float) = 0 //大気パスの深度のずらし幅。本体より手前にする
         _brightness ("Brightness", Float) = 1.0
         _brightness2 ("Brightness2", Float) = 1.0
         _surfaceB ("Surface Brightness", Float) = 1.0
@@ -15,6 +15,7 @@ Shader "Custom/CelestialRenderer_New"
         _lightVector ("Light Vector", Vector) = (0,0,0) //最も明るい光源(単一光源のシェーダー向け、このシェーダーでは未使用)
 
         //複数光源(StarSystemManager.MAX_LIGHT_SOURCE と数を揃える)
+        //Intensity：第一光源(最も明るい光源)を1とした強さ(StarSystemManager が対数で圧縮して渡す)
         _lightCount ("Light Count", Float) = 1
         _lightVector0 ("Light Vector 0", Vector) = (1,0,0,0)
         _lightVector1 ("Light Vector 1", Vector) = (0,0,0,0)
@@ -31,28 +32,44 @@ Shader "Custom/CelestialRenderer_New"
         _hapke ("Hapke", Float) = 0
         _oppFrac ("Opposition Frac", Float) = 1
 
-        _atmColor ("Atmosphere Color", Color) = (1,1,1,1)
-        _atmBrightness ("Atmosphere Brightness", Float) = 1.0
-        _atmHeight ("Atmosphere Height", Float) = 1.015
-        _atmScatter ("Atmosphere Scatter Strength", Float) = 1
-        _atmOpacity ("Atmosphere Opacity", Float) = 0.1
-        _atmScaleHeight ("Atmosphere Scale Height", Float) = 1
-
-        _atmReyleigh ("Reyleigh Scatter Strength", Float) = 0.001
-        _atmReyleighB ("Reyleigh Scatter Brightness", Float) = 0.04
-        _reyleighR ("Reyleigh Strength R", Float) = 0.58
-        _reyleighG ("Reyleigh Strength G", Float) = 1.9
-        _reyleighB ("Reyleigh Strength B", Float) = 5.1
-        _atmForward ("Forward Scatter Strength", Float) = 1
-        
+        //大気(StEAtmosphere と共通の計算。sky/StEAtmosphereCommon.cginc)
+        //StarSystemManager が惑星ごとの大気(PlanetData.atmosphere を設定した天体だけ)を MaterialPropertyBlock で渡す
+        _AtmEnable ("Atmosphere Enable", Float) = 0 //1 なら大気を描き、地表を大気で減衰させる
+        _AtmTop ("Atmosphere Top", Float) = 1.01 //大気パスのメッシュの大きさ(惑星半径に対する大気の上端の半径の比)
+        _AtmBrightness ("Atmosphere Brightness", Float) = 1 //大気の散乱光の明るさの倍率(StarSystemManager の planetAtmBrightness)
+        _AtmLUT ("AtmosphereLUT", 2D) = "black" {}
+        _ZenithOpticalDepth ("ZenithOpticalDepth(RGB)", Vector) = (0.06, 0.12, 0.25, 0)
+        _ScaleHeight ("ScaleHeight(km)", Float) = 8
+        _PlanetRadius ("PlanetRadius(km)", Float) = 6371
+        _MieRatio ("MieRatio", Range(0, 1)) = 0.1
+        _MieG ("MieG", Range(0, 0.99)) = 0.76
+        _Density ("Density", Float) = 1
+        _AbsorbLayerCount ("Absorb Layer Count", Float) = 0
+        _AbsorbShell0 ("Absorb Shell 0", Vector) = (0,1,0,0)
+        _AbsorbShell1 ("Absorb Shell 1", Vector) = (0,1,0,0)
+        _AbsorbShell2 ("Absorb Shell 2", Vector) = (0,1,0,0)
+        _AbsorbShell3 ("Absorb Shell 3", Vector) = (0,1,0,0)
+        _AbsorbTau0 ("Absorb Tau 0", Vector) = (0,0,0,0)
+        _AbsorbTau1 ("Absorb Tau 1", Vector) = (0,0,0,0)
+        _AbsorbTau2 ("Absorb Tau 2", Vector) = (0,0,0,0)
+        _AbsorbTau3 ("Absorb Tau 3", Vector) = (0,0,0,0)
+        _LayerScatterOn ("Layer Scatter On", Float) = 0 //消散層の散乱(惑星ごとに違うのでキーワードではなく値で切り替える)
+        _ScatterBrightness ("Scatter Brightness", Float) = 1
+        _AbsorbScatter0 ("Absorb Scatter 0", Vector) = (0,0,0,0)
+        _AbsorbScatter1 ("Absorb Scatter 1", Vector) = (0,0,0,0)
+        _AbsorbScatter2 ("Absorb Scatter 2", Vector) = (0,0,0,0)
+        _AbsorbScatter3 ("Absorb Scatter 3", Vector) = (0,0,0,0)
     }
     SubShader
     {
         Tags { "Queue" = "AlphaTest+60" "RenderType"="Opaque" }
 
-        //地表・大気の両パスで使う複数光源
+        //地表・大気の両パスで使う複数光源と大気の計算
         CGINCLUDE
+            #include "UnityCG.cginc"
+
             #define MAX_LIGHT_SOURCE 4
+            #define STE_ATM_DYNAMIC_SCATTER //消散層の散乱を _LayerScatterOn で切り替える
 
             float _lightCount;
             float4 _lightVector0, _lightVector1, _lightVector2, _lightVector3;
@@ -60,10 +77,10 @@ Shader "Custom/CelestialRenderer_New"
             float _lightIntensity0, _lightIntensity1, _lightIntensity2, _lightIntensity3;
 
             //k番目の光源の方向と色(明るさ込み)を取得する。使わない光源ならfalse
-            bool GetLightSource(int k, out float3 lightDir, out fixed3 lightCol)
+            bool GetLightSource(int k, out float3 lightDir, out float3 lightCol)
             {
                 float4 v = _lightVector0;
-                fixed4 c = _lightColor0;
+                float4 c = _lightColor0;
                 float s = _lightIntensity0;
                 if (k == 1) { v = _lightVector1; c = _lightColor1; s = _lightIntensity1; }
                 else if (k == 2) { v = _lightVector2; c = _lightColor2; s = _lightIntensity2; }
@@ -77,63 +94,38 @@ Shader "Custom/CelestialRenderer_New"
                 lightCol = c.rgb * s;
                 return true;
             }
+
+            //大気の計算(StEAtmosphereCommon.cginc)が使う光源
+            bool StE_GetAtmLight(int k, out float3 lightDir, out float3 lightCol, out float intensity)
+            {
+                intensity = 1.0;
+                return GetLightSource(k, lightDir, lightCol);
+            }
+
+            #include "../sky/StEAtmosphereCommon.cginc" //大気の計算(地上の空 StEAtmosphere と共通)
+
+            float _AtmEnable;
+            float _AtmTop;
+            float _AtmBrightness;
+
+            //カメラの位置を、惑星の中心を原点とした H 単位の座標に直す(ワールドの惑星の半径 radiusW が大気の惑星半径 X に対応する)
+            //観測者が遠いと距離の2乗の計算で桁落ちするので、視線上で大気の上端の手前まで観測者をずらす(大気の外は真空なので結果は変わらない)
+            void StE_PlanetObserver(float3 dir, float3 center, float radiusW, out float3 up, out float h0)
+            {
+                float H, X, density;
+                float3 tauZ;
+                StE_AtmBasics(H, X, tauZ, density);
+
+                float3 p = (_WorldSpaceCameraPos - center) / max(radiusW, 1e-6) * X;
+                float rTop = X * max(_AtmTop, 1.0);
+                float tShift = max(0.0, -dot(p, dir) - rTop);
+                p += dir * tShift;
+
+                float r = max(length(p), 1e-3);
+                up = p / r;
+                h0 = max(r - X, 0.0);
+            }
         ENDCG
-
-        /*Blend OneMinusDstColor One
-        ZTest LEqual
-        ZWrite On
-        Cull Off*/
-
-        /*Pass
-        {
-            // Zバッファだけ書くパス
-            ZTest LEqual
-            ZWrite On
-            //ColorMask 0
-            CGPROGRAM
-            #pragma vertex vert
-            #pragma fragment frag
-            // make fog work
-            #pragma multi_compile_fog
-
-            #include "UnityCG.cginc"
-
-            float _customDepth = 0.99;
-
-            struct appdata
-            {
-                float4 vertex : POSITION;
-                float2 uv : TEXCOORD0;
-            };
-
-            struct v2f
-            {
-                float2 uv : TEXCOORD0;
-                UNITY_FOG_COORDS(1)
-                float4 vertex : SV_POSITION;
-            };
-
-            sampler2D _MainTex;
-            float4 _MainTex_ST;
-
-            v2f vert (appdata v)
-            {
-                v2f o;
-                o.vertex = UnityObjectToClipPos(v.vertex);
-                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
-                UNITY_TRANSFER_FOG(o,o.vertex);
-                return o;
-            }
-
-            fixed4 frag (v2f i) : SV_Target
-            {
-                // sample the texture
-                fixed4 col = tex2D(_MainTex, i.uv);
-                // apply fog
-                return (0,0,0,0);
-            }
-            ENDCG
-        }*/
 
         Pass
         {
@@ -142,32 +134,23 @@ Shader "Custom/CelestialRenderer_New"
         ZTest LEqual
         ZWrite On
         Stencil { Ref 64 WriteMask 64 Comp Always Pass Replace } //塵円盤(StEDisk.shader)が円盤の背後の天体を透過率で暗くするための印(DISK_STENCIL_BIT)
-        //Cull Off
 
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            // make fog work
-            //#pragma multi_compile_fog
             #pragma multi_compile_fwdadd
-            //#pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap novertexlight
+            #pragma target 3.0
 
-            
-
-            #include "UnityCG.cginc"
             #include "StEObserver.cginc" //観測者の見え方(感度・プルキンエ現象・白への飽和・明るさの上限)
-            
 
             float _customDepthMul;
             float _orderedDepth;
-            float _lightType;
             float _brightness;
             float _brightness2;
             float _surfaceB;
             float _hapke;
             float _oppFrac;
             fixed4 _lightColor;
-            float3 _lightVector;
             fixed4 _localAmbientLight;
 
             struct appdata
@@ -180,12 +163,10 @@ Shader "Custom/CelestialRenderer_New"
             struct v2f
             {
                 float2 uv : TEXCOORD0;
-                //UNITY_FOG_COORDS(1)
                 float4 vertex : SV_POSITION;
                 float3 worldNormal : TEXCOORD1;
                 float3 worldPos : TEXCOORD2;
                 float3 worldViewDir : TEXCOORD3;
-                
             };
 
             sampler2D _MainTex;
@@ -201,49 +182,59 @@ Shader "Custom/CelestialRenderer_New"
                 float3 worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 o.worldPos = worldPos;
                 o.worldNormal = UnityObjectToWorldNormal(v.normal);
-
                 o.worldViewDir = normalize(UnityWorldSpaceViewDir(worldPos));
-
-                //UNITY_TRANSFER_FOG(o,o.vertex);
-                
                 return o;
             }
 
             fixed4 frag (v2f i, out float outDepth : SV_Depth) : SV_Target
             {
                 float3 normal = normalize(i.worldNormal);
-                float3 worldPosCenter = normalize(mul(unity_ObjectToWorld, float4(0,0,0,1))); //惑星中心
-                //float3 lightDir = normalize(_WorldSpaceLightPos0.xyz);
-
                 float ndotv = saturate(dot(normal, i.worldViewDir));
 
-                //Diffuse 光源ごとの拡散反射と衝効果を足し合わせる
-                fixed3 diffuse = 0;
-                fixed3 opposition = 0;
+                //大気：地表の点の向き n と、観測者から地表への視線の透過率
+                float3 center = mul(unity_ObjectToWorld, float4(0, 0, 0, 1)).xyz; //惑星中心
+                float3 toSurf = i.worldPos - center;
+                float radiusW = length(toSurf);
+                float3 n = toSurf / max(radiusW, 1e-6);
+                bool isAtm = _AtmEnable > 0.5;
+                float3 viewTrans = 1.0;
+                if (isAtm)
+                {
+                    float3 dir = normalize(i.worldPos - _WorldSpaceCameraPos);
+                    float3 up;
+                    float h0;
+                    StE_PlanetObserver(dir, center, radiusW, up, h0);
+                    viewTrans = StE_GroundViewTransmittance(dir, up, h0, n);
+                }
+
+                //Diffuse 光源ごとの拡散反射と衝効果を足し合わせる(大気があれば光源側の透過率を掛ける)
+                float3 diffuse = 0;
+                float3 opposition = 0;
 
                 [unroll]
                 for (int k = 0; k < MAX_LIGHT_SOURCE; k++)
                 {
                     float3 lightDir;
-                    fixed3 lightCol;
+                    float3 lightCol;
                     if (!GetLightSource(k, lightDir, lightCol)) { continue; }
 
-                    float ndotl = max(0, dot(normal, lightDir));
+                    if (isAtm) { lightCol *= StE_GroundSunTransmittance(n, lightDir); }
 
+                    float ndotl = max(0, dot(normal, lightDir));
                     float ldotv = saturate(dot(lightDir, i.worldViewDir));
 
-                    diffuse += lightCol * (_brightness + _hapke * 1.2) *
-                                    lerp(saturate(ndotl), saturate((ndotl / (ndotl + ndotv + 0.2))), _hapke );
+                    //光源ごとに無限大・NaN を除く(1 つの光源の計算が壊れても、ほかの光源の寄与ごと画素が潰れないように)
+                    diffuse += StE_Finite(lightCol * (_brightness + _hapke * 1.2) *
+                                    lerp(saturate(ndotl), saturate((ndotl / (ndotl + ndotv + 0.2))), _hapke ));
 
-                    opposition += lightCol * _hapke * _hapke * _oppFrac * min(ndotl * 100, ldotv * ldotv * ldotv * ldotv * ldotv * ldotv * ldotv * ldotv * ldotv * ldotv);
+                    opposition += StE_Finite(lightCol * _hapke * _hapke * _oppFrac * min(ndotl * 100, pow(ldotv, 10)));
                 }
 
                 diffuse *= _lightColor.rgb;
 
                 fixed4 col = tex2D(_MainTex, i.uv);
-                fixed3 rgb = (diffuse + opposition) * col.rgb * _Color.rgb * _surfaceB * _brightness2;;
-                fixed4 tex = fixed4(rgb, 1.0) + _localAmbientLight;
-                // apply fog
+                float3 rgb = (diffuse + opposition) * col.rgb * _Color.rgb * _surfaceB * _brightness2 * viewTrans;
+                float4 tex = float4(rgb, 1.0) + _localAmbientLight;
                 //描画順が設定されていれば、天体全体を描画順の深度値にする
                 outDepth = _orderedDepth > 0 ? _orderedDepth
                                                 : i.vertex.z / i.vertex.w * _customDepthMul;
@@ -253,217 +244,93 @@ Shader "Custom/CelestialRenderer_New"
             ENDCG
         }
 
-
-
-        //大気
+        //大気(StEAtmosphere と共通の計算で、宇宙から見た大気の散乱光を足す)
+        //裏側の面(Cull Front)だけを描き、1画素に1回だけ足す。視線は解析的に大気・地面と交差させるので、惑星の円盤の上にも描く
+        //深度は本体より少し手前(描画順の枠の中)にして、自分の地表には隠されず、手前の天体には隠される
+        //大気の印(ステンシルのビット 128。本体の 64 とは別)を付け、塵円盤(StEDisk)が円盤の外の大気も透過率で暗くするようにする
+        //塵円盤は、自分が視線の近地点(縁の大気のある所)より手前のときだけ暗くする(奥側のリングが手前の大気を暗くしないように)
+        //(本体と同じく、その範囲の背景(空・星)も一緒に暗くなる)
         Pass
         {
         Tags { "LightMode" = "Always" "RenderType"="Transparent" }
         Blend SrcAlpha One
         ZTest LEqual
-        Cull Off
+        Cull Front
         ZWrite Off
-        //Cull Off
+        Stencil { Ref 128 WriteMask 128 Comp Always Pass Replace } //DISK_ATM_STENCIL_BIT(StEDisk.shader と揃える)
 
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            // make fog work
-            //#pragma multi_compile_fog
-            #pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap novertexlight
-            //#pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap novertexlight
-            #pragma target 3.0 //VFACE(表裏の判定)に必要
+            #pragma target 3.0
 
-            
-
-            #include "UnityCG.cginc"
             #include "StEObserver.cginc" //観測者の見え方(感度・プルキンエ現象・白への飽和・明るさの上限)
+
+            //単一散乱の輝度の単位の換算。LUT・位相関数(等方散乱を1とした値)の空の輝度は 入射の放射照度 F / (4π) を単位とし、
+            //地表のパス(白い拡散面を垂直に照らすと1)は F / π を単位とするので、1/4 倍して揃える
+            #define ATM_RADIANCE_UNIT 0.25
 
             float _customDepthMul;
             float _orderedDepth;
             float _orderedDepthAtmOffset;
-            float _lightType;
             float _brightness;
             float _brightness2;
+            float _surfaceB;
             fixed4 _lightColor;
-            float3 _lightVector;
-            fixed4 _localAmbientLight;
-            fixed4 _atmColor;
-            fixed _atmHeight;
-            fixed _atmScatter;
-            fixed _atmOpacity;
-            fixed _atmScaleHeight;
-            fixed _atmBrightness;
-
-            fixed _atmReyleigh;
-            fixed _atmReyleighB;
-            fixed _reyleighR;
-            fixed _reyleighG;
-            fixed _reyleighB;
-
-            float reyleigh;
-
-            fixed _atmForward;
-
+            fixed4 _Color;
 
             struct appdata
             {
                 float4 vertex : POSITION;
-                float3 normal : NORMAL;
-                float2 uv : TEXCOORD0;
             };
 
             struct v2f
             {
-                float2 uv : TEXCOORD0;
-                //UNITY_FOG_COORDS(1)
                 float4 vertex : SV_POSITION;
-                float3 worldNormal : TEXCOORD1;
-                float3 worldPos : TEXCOORD2;
-                float3 worldViewDir : TEXCOORD3;
-                
+                float3 worldPos : TEXCOORD0; //大気の上端の球の上の点
+                float3 center : TEXCOORD1; //惑星の中心
+                float radiusW : TEXCOORD2; //惑星の半径(ワールド)
             };
-
-            sampler2D _MainTex;
-            float4 _MainTex_ST;
-            fixed4 _Color;
-
-            //float3 worldViewDir;
 
             v2f vert (appdata v)
             {
                 v2f o;
-                o.vertex = UnityObjectToClipPos(v.vertex * _atmHeight);
+                float3 center = mul(unity_ObjectToWorld, float4(0, 0, 0, 1)).xyz;
+                float3 surf = mul(unity_ObjectToWorld, v.vertex).xyz;
+                float4 top = float4(v.vertex.xyz * max(_AtmTop, 1.0), 1.0);
+                //頂点はカメラからの向きを変えずに、惑星の中心までの距離に置き直す(裏側の面は中心より遠く、
+                //惑星が画面の中央に近いとカメラの描画範囲(Far)の外に出て切られるため。StEDisk と同じ)
+                //フラグメントは向きだけを使い、深度も自分で出すので、描く範囲・結果は変わらない
+                float3 cam = _WorldSpaceCameraPos;
+                float3 wp = mul(unity_ObjectToWorld, top).xyz;
+                float3 toV = wp - cam;
+                float dist = max(length(center - cam), 1e-3);
+                wp = cam + toV * (dist / max(length(toV), 1e-20));
+                o.vertex = mul(UNITY_MATRIX_VP, float4(wp, 1.0));
+                o.worldPos = wp;
+                o.center = center;
+                o.radiusW = length(surf - center);
 
-                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
-                
-                float3 worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
-                
-                o.worldPos = worldPos;
-
-                o.worldNormal = UnityObjectToWorldNormal(v.normal + 0.06);
-
-                o.worldViewDir = normalize(UnityWorldSpaceViewDir(worldPos));
-                //UNITY_TRANSFER_FOG(o,o.vertex);
-
+                //大気のない天体は頂点を1点にまとめて描かない
+                if (_AtmEnable < 0.5) { o.vertex = float4(0, 0, 0, 1); }
                 return o;
             }
 
-            fixed4 frag (v2f i, fixed facing : VFACE, out float outDepth : SV_Depth) : SV_Target
+            fixed4 frag (v2f i, out float outDepth : SV_Depth) : SV_Target
             {
-                float3 normal = normalize(i.worldNormal);
+                float3 dir = normalize(i.worldPos - _WorldSpaceCameraPos);
+                float3 up;
+                float h0;
+                StE_PlanetObserver(dir, i.center, i.radiusW, up, h0);
 
-                //大気減衰に必要な情報
-                float3 cameraPos = _WorldSpaceCameraPos;
-                float3 worldPosCenter = mul(unity_ObjectToWorld, float4(0,0,0,1)); //惑星中心
-                //float3 lightDir = normalize(_WorldSpaceLightPos0.xyz);
+                float3 col = StE_AtmRadiance(dir, up, h0) * ATM_RADIANCE_UNIT * _AtmBrightness;
+                col *= _lightColor.rgb * _brightness * _Color.rgb * _surfaceB * _brightness2;
 
-                //-----ここから視線のみで決まる値-----
-
-                //角度が浅いほど明るく
-                float ndotv = max(-1, dot(normal, i.worldViewDir) - 1);
-                float scatter = min(_atmScatter * 1, -ndotv * (_atmScatter * 3) + _atmScatter * _atmOpacity);
-
-                fixed atmMin = 0.001;
-
-                //大気減衰
-                float3 l = cameraPos - worldPosCenter; //中心から原点へのベクトル
-                float3 d = normalize(i.worldPos - cameraPos);
-
-                float RSurf = length(i.worldPos - worldPosCenter); //地表面の半径
-                float R = RSurf * _atmHeight; //仮想大気球の半径
-                
-
-                //視線ベクトル(直線)と大気球+惑星球の二次方程式を解く
-                float b = dot(d, l);
-                float c = dot(l, l) - R*R;
-                float discriminant = b*b - c;
-                float t1 = -b - sqrt(discriminant);
-
-                //惑星球
-                float cS = dot(l, l) - RSurf*RSurf;
-                float discriminantS = b*b - cS;
-                float t2 = min(-b + sqrt(discriminant), -b + sqrt(discriminantS));
-
-                float scale = R - RSurf;
-                float path_view = (t2 - t1) / (R - RSurf);
-
-                // 太陽方向の光路長を別途計算
-                // 惑星中心から見た視点位置を使い、太陽方向の視線で交差を求める
-                float3 l_sun = cameraPos - worldPosCenter; // カメラ→惑星中心ベクトル（lと同じ）
-
-                //-----ここから光源ごとの値-----
-                //Blend SrcAlpha One なので、各光源の (色 × 不透明度) を足し合わせれば光源ごとに描いたのと同じになる
-                fixed3 atmColSum = 0;
-                float tauMax = -1e10;
-
-                [unroll]
-                for (int k = 0; k < MAX_LIGHT_SOURCE; k++)
-                {
-                    float3 lightDir;
-                    fixed3 lightCol;
-                    if (!GetLightSource(k, lightDir, lightCol)) { continue; }
-
-                    //Diffuse計算
-                    float ndotl = max(0, dot(normal, lightDir));
-                    fixed3 diffuse = _lightColor.rgb * lightCol * _brightness * ndotl;
-
-                    //レイリー散乱 -1して符号を反転し、0(薄明)で最大になるようにする
-                    float pdotl = max(0, dot(normalize(i.worldPos - _WorldSpaceCameraPos), lightDir));
-                    fixed reyleigh =  1 - (ndotl * ndotl * 30);
-                    fixed reyR = _atmReyleigh * reyleigh * (1 - _reyleighR);
-                    fixed reyG = _atmReyleigh * reyleigh * (1 - _reyleighG);
-                    fixed reyB = _atmReyleigh * reyleigh * (1 - _reyleighB);
-
-                    fixed3 reyColor = normalize(fixed3(reyR + atmMin, reyG+ atmMin, reyB+ atmMin)) * _atmReyleighB;
-
-                    float beta = reyColor * 0.01;
-
-                    // 太陽方向ベクトルで大気球との交差
-                    float b_sun = dot(lightDir, l_sun);
-                    float discriminant_sun = b_sun * b_sun - (dot(l_sun, l_sun) - R * R);
-                    float discriminantS_sun = b_sun * b_sun - (dot(l_sun, l_sun) - RSurf * RSurf);
-
-                    float t1_sun = -b_sun - sqrt(max(0, discriminant_sun));
-                    float t2_sun = min(
-                        -b_sun + sqrt(max(0, discriminant_sun)),
-                        -b_sun + sqrt(max(0, discriminantS_sun))
-                    );
-                    float path_sun = clamp((t2_sun - t1_sun) / (R - RSurf), 0.01, 1000);
-
-                    // 視線方向と太陽方向、長い方を採用
-                    float path = max(path_view, path_sun);
-
-                    float3 T_view = exp(-beta * path);
-                    float3 T_sun  = exp(-beta * path * pdotl);
-                    float tau = (_atmScaleHeight * _atmHeight) * 1e-8 * path * path * path * path * path * path * path;
-                    float tau2 = path;
-
-                    tauMax = max(tauMax, tau);
-
-                    //前方散乱
-
-                    float forward = pdotl * pdotl * pdotl * pdotl;
-
-                    float3 inScatter = forward * forward * diffuse * 20 * _atmForward;
-                    float3 reyResult = reyColor * tau2 * diffuse;
-
-                    fixed3 atmCol = (diffuse * scatter + max(reyResult, 2 * reyResult * (inScatter * T_sun * T_view)) + inScatter ) * _atmColor.rgb * (_atmBrightness * 0.05) * _brightness * _brightness2;;
-                    //fixed3 atmCol = (0.1,0.0001,0.001) * tau;
-                    atmColSum += atmCol * min(1,tau);
-                }
-
-                //どの光源でも大気がなければ描かない
-                clip(tauMax + 0.01);
-
-                // apply fog
-                //描画順が設定されていれば、表側の面は本体より少し手前、裏側の面は本体より少し奥の一定の深度にする
-                //(裏側は惑星表面に隠れ、円盤の外では見える。どちらも隣の天体の深度との間に収める)
-                outDepth = _orderedDepth > 0 ? _orderedDepth + (facing > 0 ? _orderedDepthAtmOffset : -_orderedDepthAtmOffset)
+                //描画順が設定されていれば、本体より少し手前の一定の深度にする(隣の天体の深度との間に収める)
+                outDepth = _orderedDepth > 0 ? _orderedDepth + _orderedDepthAtmOffset
                                              : i.vertex.z / i.vertex.w * _customDepthMul;
-                float viewFactor = min(ndotv - 0.25, 0);
-                //観測者の見え方。Blend SrcAlpha One なので、アルファを掛けた色に掛けてアルファを1にする(合成の結果は同じ)
-                return float4(StE_ObserverOutput(atmColSum * _Color.rgb * viewFactor * (_Color.a * viewFactor)), 1.0);
+                //観測者の見え方。Blend SrcAlpha One なので、アルファを1にする
+                return float4(StE_ObserverOutput(col), 1.0);
             }
             ENDCG
         }

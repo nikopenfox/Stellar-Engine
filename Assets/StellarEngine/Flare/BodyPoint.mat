@@ -87,12 +87,12 @@ Material:
     - _ZWrite: 1
     - _bodyAngularRadius: 1
     - _brightPointStrength: 0
-    - _coreSigma: 0.275
+    - _coreSigma: 0.337
     - _customDepthMul: 0.0001
-    - _glareAngularRadius: 0.1
+    - _glareAngularRadius: 1
     - _glareDepthOffset: 0
-    - _glareFalloff: 0.073
-    - _glareIntensity: 0.001
+    - _glareFalloff: 0.078
+    - _glareIntensity: 1
     - _orderedDepth: 0
     - _pointIntensity: 1
     - _pointSize: 10
