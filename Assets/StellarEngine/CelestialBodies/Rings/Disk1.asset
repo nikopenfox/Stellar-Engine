@@ -65,7 +65,7 @@ MonoBehaviour:
   innerRadius: 140000
   outerRadius: 230000
   thickness: 300
-  opticalDepthScale: 3
+  opticalDepthScale: 0.7
   tint: {r: 1, g: 1, b: 1, a: 1}
   temperatureMin: 50
   temperatureMax: 150

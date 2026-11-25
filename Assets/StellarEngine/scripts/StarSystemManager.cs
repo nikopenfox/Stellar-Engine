@@ -422,7 +422,6 @@ public class StarSystemManager : UdonSharpBehaviour
     [HideInInspector] public Vector3[][] view_lightDir_planet; //[惑星][光源] 惑星から光源への方向
     [HideInInspector] public Color[][] lightSourceColor_planet; //[惑星][光源] 光源の色
     [HideInInspector] public float[][] lightSourceRatio_planet; //[惑星][光源] 明るさの比(線形)。第一光源(最も明るい光源)は1、それ以外は 第一光源 × 観測者から見た位相 に対する比
-    private const float PLANETSHINE_MIN_PHASE = 1e-4f; //惑星照の比を求めるときの位相の下限(0 除算を避ける)
     private string[] shaderProp_lightVector, shaderProp_lightColor, shaderProp_lightIntensity;
     [HideInInspector] public double[] albedoGeom;
     [HideInInspector] public float[] hapke;
@@ -1020,6 +1019,23 @@ public class StarSystemManager : UdonSharpBehaviour
         Vector3 stp = (position_planet[i] - position_star[rootStar]).normalized;
         Vector3 otp = (position_planet[i] - obs_position).normalized;
         return Mathf.Acos(Mathf.Clamp(Vector3.Dot(stp, otp), -1f, 1f)) * Mathf.Rad2Deg;
+    }
+
+    //惑星の輝面比(観測者から見た照らされた面の見え方 ObserverPhase。満ちていると 1。明るさの計算と同じ近似)。求められないときは -1
+    public float GetLitRatioPlanet(int i)
+    {
+        if (position_planet == null || i < 0 || i >= position_planet.Length) { return -1f; }
+        if (isLanded != null && i < isLanded.Length && isLanded[i]) { return -1f; }
+
+        int rootStar = GetRootStarIndex(i);
+        if (rootStar < 0 || position_star == null || rootStar >= position_star.Length) { return -1f; }
+
+        //UpdatePlanetPhoto と同じ sinRho・cosα
+        Vector3 stp = (position_planet[i] - position_star[rootStar]).normalized;
+        Vector3 otp = (position_planet[i] - obs_position).normalized;
+        float dist = (position_planet[i] - obs_position).magnitude;
+        float sinRho = dist > 0 ? Mathf.Clamp01((float)(rad_planet[i] / dist)) : 1f;
+        return ObserverPhase(sinRho, Vector3.Dot(stp, otp));
     }
 
     //ログを出さずに惑星名があるかを調べる
@@ -1706,16 +1722,19 @@ public class StarSystemManager : UdonSharpBehaviour
         //大気密度による地平線下での散乱強さ
         float scatterDensity = atmOpacity * atmOpacity;
         float exposureness = CalcExposureness(height_planet_angle[i], appDiameter_planet[i], 0f);
-        float surfaceFlux = CalcSurfaceFlux(flux_planet_obs[i], airmass, trans);
+        //位相を掛ける前の地表の放射束(満ちているときの値。メッシュの表面輝度 L_flux_light に使う)
+        //位相で割り戻すと、輝面比 0(三日月の先)で 0 になり、夜面の惑星照までメッシュごと消えるので、先に求めてから位相を掛ける(大気の減光は放射束に比例)
+        float surfaceFluxFull = CalcSurfaceFlux(flux, airmass, trans);
+        float surfaceFull = Mathf.Lerp(surfaceFluxFull * scatterDensity, surfaceFluxFull, exposureness);
 
-        flux_planet_obs_surface[i] = Mathf.Lerp(surfaceFlux * scatterDensity, surfaceFlux, exposureness);
+        flux_planet_obs_surface[i] = surfaceFull * phase;
 
         //Light Module更新
         if (isUseLight[i])
         {
             int li = lightIndex_planet[i];
             L_flux[li] = (float)flux * phase;
-            L_flux_light[li] = (float)flux_planet_obs_surface[i] / Mathf.Max(phase, 1e-6f);
+            L_flux_light[li] = surfaceFull;
             L_flux_surface[li] = (float)flux_planet_obs_surface[i];
             L_surfaceBrightness[li] = CalcSurfaceBrightness(L_flux_light[li], rad_planet[i], distance_planet[i]);
             L_airmass[li] = (float)airmass;
@@ -2955,22 +2974,15 @@ public class StarSystemManager : UdonSharpBehaviour
             }
         }
 
-        //第一光源(最も明るい光源)は1、それ以外(惑星照など)は「第一光源 × 位相」に対する比にする
-        //位相 φ：観測者から見た、第一光源に照らされた面の見え方 ObserverPhase(満ちていると 1。遠方ではランベルト球の位相関数)。天体全体の明るさ P1 φ に順応した見え方にするため、
-        //細く欠けているときほど夜面の惑星照が相対的に目立つ。シェーダーには LogScaling で圧縮し、第一光源の1を上限にして渡す
-        float phaseFirst = 1f;
-        if (count > 0)
-        {
-            Vector3 toLight = view_lightDir_planet[i][brightest].normalized;
-            Vector3 toObsVec = obs_position - position_planet[i];
-            float obsDist = toObsVec.magnitude;
-            float sinRho = obsDist > 0 ? Mathf.Clamp01((float)(rad_planet[i] / obsDist)) : 1f;
-            phaseFirst = Mathf.Max(ObserverPhase(sinRho, Vector3.Dot(toLight, toObsVec.normalized)), PLANETSHINE_MIN_PHASE);
-        }
+        //光源ごとの強さ: 明度 L* = 116 (Y / Yn)^(1/3) − 16 を 100 で割った値(第一光源(最も明るい光源)は 1)
+        //Y:その光源の放射束、Yn:第一光源の放射束(どちらも観測者から見た位相は掛けない)
+        //Y / Yn が小さい所は CIE の定義どおり直線(903.3 × Y / Yn)にして、0 へ連続につなぐ
         for (int j = 0; j < count; j++)
         {
             if (maxPower <= 0) { lightSourceRatio_planet[i][j] = 0f; continue; }
-            lightSourceRatio_planet[i][j] = j == brightest ? 1f : (float)(lightSourceRatio_planet[i][j] / (maxPower * phaseFirst));
+            if (j == brightest) { lightSourceRatio_planet[i][j] = 1f; continue; }
+            float t = (float)(lightSourceRatio_planet[i][j] / maxPower);
+            lightSourceRatio_planet[i][j] = Mathf.Min(CalcLightness(t) * 0.01f, 1f);
         }
 
         //Debug.Log("meshBlock: " + mesh_planet_block[i]);
@@ -2987,10 +2999,8 @@ public class StarSystemManager : UdonSharpBehaviour
                 Vector4 lv = view_surfaceQUnity * new Vector3(d.x, d.z, d.y);
                 mesh_planet_block[i].SetVector(shaderProp_lightVector[j], lv);
                 mesh_planet_block[i].SetColor(shaderProp_lightColor[j], lightSourceColor_planet[i][j]);
-                //比は線形のまま保持し、シェーダーには対数で圧縮して渡す(1→1、0.001→0.25 程度。暗い惑星照も見えるようにする)
-                //位相で割った比は1を超え得るので、第一光源の1を上限にする
-                float ratio = lightSourceRatio_planet[i][j];
-                mesh_planet_block[i].SetFloat(shaderProp_lightIntensity[j], ratio > 0f ? Mathf.Min(LogScaling(ratio), 1f) : 0f);
+                //明度 L* / 100(第一光源の 1 が上限。UpdatePlanetLightningSingle で求めたもの)をそのまま渡す
+                mesh_planet_block[i].SetFloat(shaderProp_lightIntensity[j], lightSourceRatio_planet[i][j]);
             }
             else
             {
@@ -3154,6 +3164,14 @@ public class StarSystemManager : UdonSharpBehaviour
         ext_appMagn_planet = appMagn_planet[planet];
     }
 
+    //CIE の明度 L*(0〜100)。t = Y / Yn。t ≤ (6/29)^3 は直線(903.3 t)で、それより上は 116 t^(1/3) − 16
+    private float CalcLightness(float t)
+    {
+        if (!(t > 0f)) { return 0f; } //負・NaN は 0
+        if (t <= 0.008856452f) { return 903.2963f * t; }
+        return 116f * Mathf.Pow(t, 1f / 3f) - 16f;
+    }
+
     //ランベルト球の位相関数(位相角 a ラジアン。0 で 1、π で 0)
     private float PhaseLambert(float a)
     {
@@ -3167,10 +3185,24 @@ public class StarSystemManager : UdonSharpBehaviour
     /// <param name="cosAlpha">天体の中心での (→恒星)・(→観測者)</param>
     private float ObserverPhase(float sinRho, float cosAlpha)
     {
-        float w = Mathf.Max(1f - sinRho, 1e-4f);
+        float s = Mathf.Clamp01(sinRho);
+        float w = Mathf.Max(1f - s, 1e-4f);
         if (cosAlpha >= w) { return cosAlpha; }
-        if (cosAlpha <= -w) { return 0f; }
-        return w * PhaseLambert(Mathf.Acos(Mathf.Clamp(cosAlpha / w, -1f, 1f)));
+        if (cosAlpha >= 0f) { return w * PhaseLambert(Mathf.Acos(cosAlpha / w)); }
+
+        //位相角 90° より先: acos(cosα / w) のままだと acos(−w) で 0 になり、見える面に光が当たる限界 π − ρ より早く消える
+        //(視直径 68.5° で 116°、実際は 146°)。角度 β を、90° で π/2(上の式と値・傾き 1/w が連続)から π − ρ で π になるよう 3 次の Hermite で張り替える
+        float alpha = Mathf.Acos(Mathf.Max(cosAlpha, -1f));
+        float span = Mathf.PI * 0.5f - Mathf.Asin(s); //π − ρ − π/2
+        if (span <= 1e-4f || alpha >= Mathf.PI * 0.5f + span) { return 0f; }
+        float t = (alpha - Mathf.PI * 0.5f) / span;
+        float m0 = Mathf.Min(span / w, Mathf.PI * 1.25f); //始点の傾き。大きすぎると β が π を超えて戻るので抑える(単調になる範囲)
+        float m1 = span; //終点の傾き
+        float t2 = t * t;
+        float t3 = t2 * t;
+        float beta = Mathf.PI * 0.5f * (2f * t3 - 3f * t2 + 1f) + Mathf.PI * (-2f * t3 + 3f * t2)
+            + m0 * (t3 - 2f * t2 + t) + m1 * (t3 - t2);
+        return w * PhaseLambert(Mathf.Min(beta, Mathf.PI));
     }
 
     //sinRho の補正係数 g(遠方の極限で 2/3 = ランベルト球の幾何アルベド / アルベド)

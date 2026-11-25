@@ -197,7 +197,7 @@ public class StarSystemUIManager : UdonSharpBehaviour
                 + "\n" + (isLanded ? "-" : FormatMagnitude(mn.GetObsMagnitudePlanet(pi)))
                 + "\n" + (isLanded ? "-" : FormatAngle(mn.appDiameter_planet, pi))
                 + "\n" + (isLanded ? "観測者のいる天体" : FormatDistance(distKm, auKm))
-                + "\n" + FormatPhase(mn.GetPhaseAnglePlanet(pi));
+                + "\n" + FormatPhase(mn.GetPhaseAnglePlanet(pi), mn.GetLitRatioPlanet(pi));
             return;
         }
 
@@ -258,11 +258,11 @@ public class StarSystemUIManager : UdonSharpBehaviour
         return (km * 1000.0).ToString("#,0") + " m";
     }
 
-    //位相角(度)と輝面比(照らされて見える面積の割合 = (1 + cos位相角) / 2)を出す
-    private string FormatPhase(float phaseAngle)
+    //位相角(度)と輝面比(Manager の GetLitRatioPlanet。明るさの計算と同じランベルト球の近似で、満ちていると 100%)を出す
+    private string FormatPhase(float phaseAngle, float litRatio)
     {
         if (phaseAngle < 0) { return "-"; }
-        float litRatio = (1f + Mathf.Cos(phaseAngle * Mathf.Deg2Rad)) * 0.5f;
+        if (litRatio < 0) { return phaseAngle.ToString("0.0") + "°"; }
         return phaseAngle.ToString("0.0") + "° (輝面比 " + (litRatio * 100f).ToString("0.0") + "%)";
     }
 
