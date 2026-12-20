@@ -3,10 +3,8 @@
 // 描き方: 遠いときは円盤面との交点 1 点で計算する 2D 描画、近いとき(_DiskVolumeAll)や視線が面に近いときは、厚みの中を 2 点で積分する体積描画(境目は混ぜる)。
 // 明るさは太陽の表面輝度を 1 とした線形の値で求め、中心天体の照度の基準 S で LogScaling(S) / S 倍に圧縮する(惑星の _brightness2 と同じ考え方)。
 // 深度: フラグメントの実際の距離(km)と天体の距離の配列(_BodyDist)を比べ、自分より遠い天体の数から描画順の枠の間の深度を出す(SetOrderedDepth と揃える)。
-// パス 1: 天体の上(天体のシェーダーがステンシルの DISK_STENCIL_BIT を立てる)だけ、透過率で背後を暗くする。
-// パス 1b: 惑星の大気の上(CelestialRenderer_New の大気パスが DISK_ATM_STENCIL_BIT を立てる。天体の上はパス 1 が扱う)だけ、
-//          円盤が視線の中心天体への近地点(縁の大気のある所)より手前のときに、透過率で背後を暗くする(奥側の円盤は手前の大気を暗くしない)
-// パス 2: 散乱光・熱放射・輝線を加算する(空・星空は暗くしない)
+// パスは 1 つで、散乱光・熱放射・輝線を加算する。背後(天体・空・星空)は暗くしない
+// (観測者の天体の大気の散乱光は先に描かれているので、背後に透過率を掛けると空の光まで暗くなり、円盤の暗い部分が浮き上がるため)
 Shader "StellarEngine/StEDisk"
 {
     Properties
@@ -257,7 +255,7 @@ Shader "StellarEngine/StEDisk"
     };
 
     //---------- 2D 描画(円盤面との交点 1 点) ----------
-    DiskResult Disk2D(float3 ro, float3 rd, bool isTransOnly)
+    DiskResult Disk2D(float3 ro, float3 rd)
     {
         DiskResult res = (DiskResult)0;
         res.trans = 1;
@@ -274,7 +272,6 @@ Shader "StellarEngine/StEDisk"
         res.trans = exp(-min(tau / mu, DISK_MAX_EXP));
         res.tHit = t;
         res.hit = 1;
-        if (isTransOnly) { return res; }
 
         float3 V = -rd;
         float3 omega = saturate(m.albedoCol * m.matAlb);
@@ -340,7 +337,7 @@ Shader "StellarEngine/StEDisk"
 
     //---------- 体積描画(視線を区間に分けて積分) ----------
     // H: 描画に使う半分の厚さ(実際の厚さか、1 画素の幅の下限。柱の光学的厚さは変わらない)
-    DiskResult DiskVolume(float3 ro, float3 rd, bool isTransOnly, float H)
+    DiskResult DiskVolume(float3 ro, float3 rd, float H)
     {
         DiskResult res = (DiskResult)0;
         res.trans = 1;
@@ -431,30 +428,27 @@ Shader "StellarEngine/StEDisk"
             if (!isHit) { tHit = t; isHit = true; }
 
             float opacity = 1 - exp(-min(tauK, DISK_MAX_EXP));
-            if (!isTransOnly)
+            // 色: 中央の点に塵があればその色、なければ柱の平均の色(LUT1 の塵のない画素の色は使わない)
+            float3 omega = saturate((prof.a > 0 ? prof.rgb : m.albedoCol) * m.matAlb);
+            float3 sum = 0;
+            for (int j = 0; j < MAX_DISK_LIGHT; j++)
             {
-                // 色: 中央の点に塵があればその色、なければ柱の平均の色(LUT1 の塵のない画素の色は使わない)
-                float3 omega = saturate((prof.a > 0 ? prof.rgb : m.albedoCol) * m.matAlb);
-                float3 sum = 0;
-                for (int j = 0; j < MAX_DISK_LIGHT; j++)
-                {
-                    if (j >= (int)_LightCount) { break; }
-                    float3 L, rad;
-                    GetLight(j, p, L, rad);
-                    float mu0 = LightMu(L, r, m);
-                    // 光源側の面までの光学的厚さ(鉛直方向の累積から)を区間の両端で求め、その間は直線とみなす
-                    float sL = L.y >= 0 ? 1 : -1;
-                    float tauA = 0.5 * densK * max(m.c1 - sL * cS, 0) / mu0;
-                    float tauB = 0.5 * densK * max(m.c1 - sL * cE, 0) / mu0;
-                    // ∫0^ℓ ρ e^(-ρs) e^(-(τA + (τB - τA) s / ℓ)) ds = e^(-τA) (1 - e^(-x)) ρ / (ρ + β)、x = τK + τB - τA
-                    float x = tauK + tauB - tauA;
-                    float g = abs(x) < 1e-4 ? tauK * (1 - 0.5 * x) : tauK * (1 - exp(-clamp(x, -DISK_MAX_EXP, DISK_MAX_EXP))) / x;
-                    sum += rad * PhaseOpp(L, V, m) * 0.25 * exp(-min(tauA, DISK_MAX_EXP)) * g;
-                }
-                float3 thermal = m.thermal;
-                radiance += trans * (omega * sum + opacity * (thermal + m.lineCol * Lum(thermal)));
-                refLevel = max(refLevel, RefLevel(r) + Lum(m.thermal) * (1 + Lum(m.lineCol)));
+                if (j >= (int)_LightCount) { break; }
+                float3 L, rad;
+                GetLight(j, p, L, rad);
+                float mu0 = LightMu(L, r, m);
+                // 光源側の面までの光学的厚さ(鉛直方向の累積から)を区間の両端で求め、その間は直線とみなす
+                float sL = L.y >= 0 ? 1 : -1;
+                float tauA = 0.5 * densK * max(m.c1 - sL * cS, 0) / mu0;
+                float tauB = 0.5 * densK * max(m.c1 - sL * cE, 0) / mu0;
+                // ∫0^ℓ ρ e^(-ρs) e^(-(τA + (τB - τA) s / ℓ)) ds = e^(-τA) (1 - e^(-x)) ρ / (ρ + β)、x = τK + τB - τA
+                float x = tauK + tauB - tauA;
+                float g = abs(x) < 1e-4 ? tauK * (1 - 0.5 * x) : tauK * (1 - exp(-clamp(x, -DISK_MAX_EXP, DISK_MAX_EXP))) / x;
+                sum += rad * PhaseOpp(L, V, m) * 0.25 * exp(-min(tauA, DISK_MAX_EXP)) * g;
             }
+            float3 thermal = m.thermal;
+            radiance += trans * (omega * sum + opacity * (thermal + m.lineCol * Lum(thermal)));
+            refLevel = max(refLevel, RefLevel(r) + Lum(m.thermal) * (1 + Lum(m.lineCol)));
             trans *= 1 - opacity;
         }
 
@@ -472,8 +466,8 @@ Shader "StellarEngine/StEDisk"
         float depth : SV_Depth;
     };
 
-    // isAtmOnly: パス 1b(惑星の大気の上だけ暗くする)。円盤が視線の中心天体への近地点より奥なら描かない
-    fout DiskFrag(v2f i, bool isTransOnly, bool isAtmOnly)
+    // 円盤の光を加算で描く(背後は暗くしない。観測者の天体の大気の散乱光は先に描かれているので、背後に透過率を掛けると空の光まで暗くなり、円盤の暗い部分が浮き上がるため)
+    fout DiskFrag(v2f i)
     {
         UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
 
@@ -501,16 +495,16 @@ Shader "StellarEngine/StEDisk"
         res.trans = 1;
         if (wVol >= 1)
         {
-            res = DiskVolume(ro, rd, isTransOnly, Hdraw);
+            res = DiskVolume(ro, rd, Hdraw);
         }
         else if (wVol <= 0)
         {
-            res = Disk2D(ro, rd, isTransOnly);
+            res = Disk2D(ro, rd);
         }
         else
         {
-            DiskResult r2 = Disk2D(ro, rd, isTransOnly);
-            DiskResult rv = DiskVolume(ro, rd, isTransOnly, Hdraw);
+            DiskResult r2 = Disk2D(ro, rd);
+            DiskResult rv = DiskVolume(ro, rd, Hdraw);
             res.radiance = lerp(r2.radiance, rv.radiance, wVol);
             res.trans = lerp(r2.trans, rv.trans, wVol);
             res.refLevel = max(r2.refLevel, rv.refLevel);
@@ -518,18 +512,10 @@ Shader "StellarEngine/StEDisk"
             res.tHit = rv.hit > 0.5 ? rv.tHit : r2.tHit;
         }
         if (res.hit < 0.5) { discard; }
-        // 円盤の座標は中心天体が原点。視線の近地点 -ro・rd より奥の円盤は、縁の大気の後ろにある
-        if (isAtmOnly && res.tHit >= -dot(ro, rd)) { discard; }
 
         fout o;
         float distKm = res.tHit / rdLen * _HostDistScale;
         o.depth = OrderedDepth(distKm);
-
-        if (isTransOnly)
-        {
-            o.col = float4(0, 0, 0, res.trans);
-            return o;
-        }
 
         float3 L = res.radiance * _DiskAtm.rgb;
         float S = res.refLevel * Lum(_DiskAtm.rgb);
@@ -538,9 +524,7 @@ Shader "StellarEngine/StEDisk"
         return o;
     }
 
-    fout fragTrans(v2f i) { return DiskFrag(i, true, false); }
-    fout fragTransAtm(v2f i) { return DiskFrag(i, true, true); }
-    fout fragLight(v2f i) { return DiskFrag(i, false, false); }
+    fout fragLight(v2f i) { return DiskFrag(i); }
     ENDCG
 
     SubShader
@@ -548,53 +532,7 @@ Shader "StellarEngine/StEDisk"
         // 天体(BASEQUEUE 2510 から天体数だけ)の後、光点(Transparent-300)の前
         Tags { "Queue" = "Transparent-350" "RenderType" = "Transparent" "IgnoreProjector" = "True" }
 
-        // パス 1: 天体の上だけ、背後を透過率で暗くする
-        Pass
-        {
-            Tags { "LightMode" = "Always" }
-            Stencil
-            {
-                Ref 64 // DISK_STENCIL_BIT(CelestialRenderer_New・StarRenderer と揃える)
-                ReadMask 64
-                Comp Equal
-            }
-            Blend Zero SrcAlpha
-            ZWrite Off
-            ZTest LEqual
-            Cull Front
-
-            CGPROGRAM
-            #pragma vertex vert
-            #pragma fragment fragTrans
-            #pragma target 3.5
-            #pragma multi_compile_instancing
-            ENDCG
-        }
-
-        // パス 1b: 惑星の大気の上(天体の上は除く)だけ、円盤が縁の大気より手前のときに背後を暗くする
-        Pass
-        {
-            Tags { "LightMode" = "Always" }
-            Stencil
-            {
-                Ref 128 // DISK_ATM_STENCIL_BIT(CelestialRenderer_New の大気パスと揃える)。DISK_STENCIL_BIT(64)の立った所はパス 1 が扱う
-                ReadMask 192
-                Comp Equal
-            }
-            Blend Zero SrcAlpha
-            ZWrite Off
-            ZTest LEqual
-            Cull Front
-
-            CGPROGRAM
-            #pragma vertex vert
-            #pragma fragment fragTransAtm
-            #pragma target 3.5
-            #pragma multi_compile_instancing
-            ENDCG
-        }
-
-        // パス 2: 円盤の光を加算する
+        // 円盤の光を加算する(背後は暗くしない)
         Pass
         {
             Tags { "LightMode" = "Always" }

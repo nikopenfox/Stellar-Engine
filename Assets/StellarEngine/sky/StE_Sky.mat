@@ -13,6 +13,7 @@ Material:
   m_ModifiedSerializedProperties: 0
   m_ValidKeywords: []
   m_InvalidKeywords:
+  - _GROUNDENABLE_ON
   - _SUNDISK_HIGH_QUALITY
   m_LightmapFlags: 4
   m_EnableInstancingVariants: 0
@@ -25,7 +26,8 @@ Material:
     serializedVersion: 3
     m_TexEnvs:
     - _AtmLUT:
-        m_Texture: {fileID: 2800000, guid: f365274f0567ea2408016427afd9f114, type: 2}
+        m_Texture: {fileID: -269618676914612961, guid: ccad8acc298aae94c83cbada35cb11f0,
+          type: 2}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     - _BumpMap:
@@ -50,6 +52,10 @@ Material:
         m_Offset: {x: 0, y: 0}
     - _EmissionMap:
         m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _GroundTex:
+        m_Texture: {fileID: 2800000, guid: eaa251effda62874da51d495525765d9, type: 3}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     - _MainTex:
@@ -99,30 +105,34 @@ Material:
     m_Ints: []
     m_Floats:
     - _AbsorbLayerCount: 1
-    - _AltitudeScale: 1
+    - _AltitudeScale: 1000
     - _AtmosphereThickness: 1.03
     - _Blend: 0
-    - _Brightness: 3.8249495
+    - _Brightness: 1.4799782
     - _BumpScale: 1
     - _Cutoff: 0.5
-    - _Density: 1.2
+    - _DebugMode: 2
+    - _DebugView: 0
+    - _Density: 1
     - _DetailNormalMapScale: 1
     - _DstBlend: 0
     - _Exposure: 1
     - _GlossMapScale: 1
     - _Glossiness: 0.5
     - _GlossyReflections: 1
+    - _GroundBrightness: 1
+    - _GroundEnable: 1
     - _LayerScatter: 0
     - _LightColAffect: 0.82
-    - _LightCount: 2
-    - _LightIntensity0: 0.99997586
-    - _LightIntensity1: 0.000024113568
-    - _LightIntensity2: 0
-    - _LightIntensity3: 0
-    - _LightWeight0: 0.9997821
-    - _LightWeight1: 0.00012894304
-    - _LightWeight2: 0.00008873302
-    - _LightWeight3: 0.0000001821695
+    - _LightCount: 4
+    - _LightIntensity0: 0.99984336
+    - _LightIntensity1: 0.00007848772
+    - _LightIntensity2: 0.0000419071
+    - _LightIntensity3: 0.000036248013
+    - _LightWeight0: 0.9999402
+    - _LightWeight1: 0.000059746573
+    - _LightWeight2: 0.000000018192818
+    - _LightWeight3: 0.0000000034784198
     - _Metallic: 0
     - _MieG: 0.471
     - _MieRatio: 0.149
@@ -133,7 +143,7 @@ Material:
     - _PlanetRadius: 7030
     - _ScaleHeight: 12
     - _ScatterBrightness: 1
-    - _SeaLevelY: 1
+    - _SeaLevelY: 71
     - _SmoothnessTextureChannel: 0
     - _SpecularHighlights: 1
     - _SrcBlend: 1
@@ -141,16 +151,17 @@ Material:
     - _SunDisk: 2
     - _SunSize: 0.019
     - _SunSizeConvergence: 1
+    - _SurfaceType: 0
     - _UVSec: 0
     - _ZWrite: 1
     - _customDepthMul: 0.001
     - _dayBlend: 1
     - _exposure: 1
-    - _fwdScatterMultiplier: 0.30294117
+    - _fwdScatterMultiplier: 0.3
     - _haze: 0.25
     - _intensity: 0
     - _nightBlend: 0
-    - _opacity: 0.0009803892
+    - _opacity: 0
     - _twilightBlend: 0
     m_Colors:
     - _AbsorbScatter0: {r: 0, g: 0, b: 0, a: 0}
@@ -168,16 +179,17 @@ Material:
     - _Color: {r: 1, g: 1, b: 1, a: 1}
     - _EmissionColor: {r: 0, g: 0, b: 0, a: 1}
     - _GroundColor: {r: 0.84340674, g: 1, b: 0.77672946, a: 1}
-    - _LightColor: {r: 0.882958, g: 0.38019446, b: 0.24023134, a: 0.99978215}
-    - _LightColor0: {r: 1, g: 0.97886056, b: 0.91006285, a: 1}
-    - _LightColor1: {r: 0.9025157, g: 0.9586728, b: 1, a: 0}
-    - _LightColor2: {r: 1, g: 0.49371064, b: 0.5546473, a: 0}
-    - _LightColor3: {r: 1, g: 1, b: 1, a: 0}
-    - _LightVector: {r: 0.9979866, g: 0.06342485, b: 0, a: 0}
-    - _LightVector0: {r: 0.99999416, g: 0.0034285753, b: 2.0435903e-10, a: 0}
-    - _LightVector1: {r: 0.9145105, g: 0.4045622, b: 0.000000024113788, a: 0}
-    - _LightVector2: {r: -0.99857575, g: 0.05335177, b: -0.000000022963478, a: 0}
-    - _LightVector3: {r: -0.41179907, g: -0.9112747, b: -0.000000033817795, a: 0}
+    - _GroundLatLon: {r: 0, g: 0, b: 0, a: 0}
+    - _LightColor: {r: 0.63315636, g: 0.55050886, b: 0.48406133, a: 0.9999403}
+    - _LightColor0: {r: 0.6331345, g: 0.55048305, b: 0.48402965, a: 1}
+    - _LightColor1: {r: 0.6318223, g: 0.5325031, b: 0.4981533, a: 0}
+    - _LightColor2: {r: 0.84465003, g: 0.22138187, b: 0.11789047, a: 0}
+    - _LightColor3: {r: 0.629574, g: 0.5043862, b: 0.4544155, a: 0}
+    - _LightVector: {r: -0.86547, g: 0.5009608, b: -0.000000025786852, a: 0}
+    - _LightVector0: {r: -1, g: 0, b: 0, a: 0}
+    - _LightVector1: {r: -0.92151976, g: 0.38833135, b: 0.000000023146354, a: 0}
+    - _LightVector2: {r: 0.7105952, g: 0.7036011, b: 0.0000000419379, a: 0}
+    - _LightVector3: {r: 0.57357776, g: 0.8191511, b: 0.000000048825214, a: 0}
     - _SkyLightColor0: {r: 0.9995807, g: 0.76840377, b: 0.5560275, a: 1}
     - _SkyLightColor1: {r: 0.9025157, g: 0.9586728, b: 1, a: 0}
     - _SkyLightColor2: {r: 1, g: 0.49371064, b: 0.5546473, a: 0}

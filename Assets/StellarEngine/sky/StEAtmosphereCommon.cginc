@@ -24,6 +24,9 @@
 #define MIN_SHELL_THICKNESS 1e-3 //吸収層の最小の厚さ(km)。厚さ0での割り算を避ける
 #define ABSORB_SUBSHELL 4 //1つの吸収層を分ける入れ子の殻の数(縁を柔らかくする)。重ければ2に下げる
 #define FAR_DISTANCE 1e9 //視線の長さの上限なし
+#define STE_FLOOR_TAU 20.0 //固体表面のない天体の見えない底：最も薄い色でも鉛直の光学的厚さがこの値になる深さ(Manager の ATM_FLOOR_TAU と揃える)
+#define STE_FLOOR_MAX_H 30.0 //底の深さの上限(/H。Manager の ATM_FLOOR_MAX_H と揃える)
+#define STE_REF_OPTICAL_DEPTH (2.0 / 3.0) //光学的厚さの基準面
 
 #if defined(_LAYER_SCATTER)
     #define STE_USE_LAYER_SCATTER
@@ -41,6 +44,7 @@ float _PlanetRadius;
 float _MieRatio;
 float _MieG;
 float _Density;
+float _SurfaceType; //基準面(StarSystemManager.REF_SURFACE_*)。0 固体表面、1 気圧、2 光学的厚さ(τ = 2/3)。宇宙から見た惑星は常に0
 
 float _AbsorbLayerCount;
 float4 _AbsorbShell0, _AbsorbShell1, _AbsorbShell2, _AbsorbShell3;
@@ -56,13 +60,47 @@ float3 StE_Finite(float3 v)
     return (e == 0x7F800000u) ? 0.0 : v;
 }
 
+//---- デバッグ表示(キーワード _STE_DEBUG。空のマテリアルの Debug View)----
+//中間値が無限大・NaN(ビット k)または負(ビット k + 8)になった所を記録する。StEAtmosphere.shader の frag が色で表示する
+//k：0 Rayleigh の前半、1 Rayleigh の後半、2 太陽側の光学的厚さ、3 空の色(LUT × 密度の補正)、4 前半の密度の比を決める量 c、5 視線の光学的厚さ
+#ifdef _STE_DEBUG
+static uint g_StEDebugFlags = 0;
+void StE_DebugMark(int k, float3 v)
+{
+    uint3 e = asuint(v) & 0x7F800000u;
+    if (any(e == 0x7F800000u)) { g_StEDebugFlags |= (1u << k); }
+    else if (any(v < 0.0)) { g_StEDebugFlags |= (1u << (k + 8)); }
+}
+#define STE_DEBUG_MARK(k, v) StE_DebugMark(k, v)
+#else
+#define STE_DEBUG_MARK(k, v)
+#endif
+
 //大気の基本の値(H：スケールハイト km、X：惑星半径 / H、tauZ：天頂方向の光学的厚さ、density：密度の倍率)
+//固体表面のない天体(基準面が気圧・光学的厚さ)は、基準面(高度0)より下にも同じ指数分布で大気を続け、
+//光学的に十分厚くなる深さに見えない底を置く。底まで届く視線は光学的厚さが飽和するので、地表は描かず(透明)、厚いガスの散乱光だけが見える
+//計算は底を「地表」とみなした大気にずらして行う：X は底の半径、tauZ は底での天頂方向の光学的厚さ(× e^底の深さ)、高さは底から
+//(固体表面なら底の深さは0で、基準面 = 地表。宇宙から見た惑星(_SurfaceType = 0)も同じ)
+//X：底の半径 / H、tauZ：底から天頂方向の光学的厚さ(密度は掛けない)
 void StE_AtmBasics(out float H, out float X, out float3 tauZ, out float density)
 {
     H = max(_ScaleHeight, 1e-3);
-    X = max(_PlanetRadius, 1.0) / H;
+    float Xref = max(_PlanetRadius, 1.0) / H; //基準面の半径 / H
     tauZ = max(_ZenithOpticalDepth.rgb, 1e-6);
     density = max(_Density, 0.0);
+    X = Xref;
+    if (_SurfaceType < 0.5) { return; }
+
+    //光学的厚さの基準面：輝度の重みの平均 × 密度が τ = 2/3 になるよう拡大縮小する(色の比は保つ。Manager の UpdateAtmParams と同じ)
+    if (_SurfaceType > 1.5)
+    {
+        tauZ *= STE_REF_OPTICAL_DEPTH / max(dot(tauZ, float3(0.2126, 0.7152, 0.0722)) * density, 1e-6);
+    }
+    //底：最も薄い色でも鉛直の光学的厚さが STE_FLOOR_TAU になる深さ(/H)
+    float minTau = min(tauZ.r, min(tauZ.g, tauZ.b)) * density;
+    float floorH = clamp(log(STE_FLOOR_TAU / max(minTau, 1e-6)), 0.0, min(STE_FLOOR_MAX_H, 0.5 * Xref));
+    X = Xref - floorH;
+    tauZ *= exp(floorH);
 }
 
 //j番目の層の単一散乱アルベド ω(rgb、0〜1)と非対称係数 g
@@ -86,11 +124,13 @@ bool GetAbsorbLayer(int j, float X, float H, out float r1, out float r2, out flo
     else if (j == 2) { shell = _AbsorbShell2; tau = _AbsorbTau2.rgb; }
     else if (j == 3) { shell = _AbsorbShell3; tau = _AbsorbTau3.rgb; }
 
-    float bottom = max(shell.x, 0.0);
+    //高さは基準面から(固体表面のない天体では X は見えない底なので、基準面の半径 Xref から測る)。底より下には出さない
+    float Xref = max(_PlanetRadius, 1.0) / H;
+    float bottom = max(shell.x, (X - Xref) * H);
     float top = max(shell.y, bottom + MIN_SHELL_THICKNESS); //厚さ0を避ける
     float halfThick = 0.5 * (top - bottom);
-    r1 = X + bottom / H;
-    r2 = X + top / H;
+    r1 = Xref + bottom / H;
+    r2 = Xref + top / H;
     soft1 = clamp(shell.z, 0.0, halfThick) / H;
     soft2 = clamp(shell.w, 0.0, halfThick) / H;
     tau = max(tau, 0.0);
@@ -140,18 +180,46 @@ float3 LayerTau(float r1, float r2, float soft1, float soft2, float3 tau, float 
     return tau * path / max(sumThick, 1e-6);
 }
 
-//高さ h から天頂角 χ の向きに大気の外までの空気の柱の量(海抜0の密度 × H を1とした値。Schüler 2012 の近似)
+//erfcx(y) = e^(y²) erfc(y) の有理近似(y ≥ 0。相対誤差 0.06% 以下。y → ∞ で 1/(√π y))
+//Manager・AtmosphereAsset・AtmosphereLUTBaker の C# 版と係数を揃える
+float StE_Erfcx(float y)
+{
+    return (1.0 + y * (1.2206704 + y * 0.5619321)) / (1.0 + y * (2.3612200 + y * (2.1489556 + y * 0.9959987)));
+}
+
+//半径 x(/H)の点から cosChi ≥ 0 の向きに大気の外までの空気の柱の量(その点の密度 × H を1とした値)
+//指数大気の Chapman 関数 √(πx/2)・erfcx(√(x/2)・cosχ)(真上で 1、水平で √(πx/2)。数値積分との差は 0.4% 以内)
+float ChapmanUp(float x, float cosChi)
+{
+    float s = sqrt(x);
+    return 1.2533141 * s * StE_Erfcx(0.70710678 * s * cosChi); //√(π/2)・√x・erfcx(√(1/2)・√x・cosχ)
+}
+
+//高さ h から天頂角 χ の向きに大気の外までの空気の柱の量(海抜0の密度 × H を1とした値。Chapman 関数の erfcx による近似)
 //X：惑星半径 / H、h：高さ / H。地平線より下(cosChi < 0)は惑星を通り抜ける経路(影は別に扱う)
+//(旧 Schüler 2012 の近似 √x / (√x cosχ + 1) は地平線付近で空気の量を最大 24% 少なく見積もり、地表のかすみが弱くなっていた)
 float ChapmanColumn(float X, float h, float cosChi)
 {
-    float c = sqrt(X + h);
-    if (cosChi >= 0) { return c / (c * cosChi + 1.0) * exp(-h); }
+    if (cosChi >= 0) { return ChapmanUp(X + h, cosChi) * exp(-h); }
 
+    //最も低い点(半径 x0)の水平方向の両側の量から、観測者より手前側(逆向き)の量を引く
     //x0：経路の最も低い点の半径。呼び出し元はどれも地面に当たらない経路(影の境目の高さからの光源方向など)なので理論上 X 以上。
     //1 - cos² の丸め誤差で X を下回ると exp(X - x0) が e^80 まで跳ね上がり、影の側の割り算と重なって無限大・NaN になるので X で止める
     float x0 = max(sqrt(saturate(1.0 - cosChi * cosChi)) * (X + h), X);
-    float c0 = sqrt(x0);
-    return 2.0 * c0 * exp(min(X - x0, MAX_EXPONENT)) - c / (1.0 - c * cosChi) * exp(-h);
+    return 2.5066283 * sqrt(x0) * exp(min(X - x0, MAX_EXPONENT)) - ChapmanUp(X + h, -cosChi) * exp(-h); //2√(π x0 / 2)
+}
+
+//観測者(中心からの距離 X + h0)から、鉛直方向との内積 mu の視線が地面(半径 X の球)に当たるまでの距離(H単位)。当たらなければ -1
+//地面のすぐ上では、近い値どうしの引き算で精度を失う(目の高さで距離・視線の空気の量が ±30% 跳び、地平線の下に色のノイズが出ていた)ので:
+//  rObs² - X² は rObs - X の丸め(X の 1ulp ≒ 目の高さ程度)を避けて h0 (2X + h0) で求め、
+//  解の公式は桁落ちしない形 (rObs² - X²) / (-rObs μ + √D) を使う(-rObs μ - √D は2つのほぼ等しい値の差になる)
+float StE_GroundHitDistance(float X, float h0, float mu)
+{
+    float rObs = X + h0;
+    float k = h0 * (2.0 * X + h0);
+    float D = rObs * rObs * mu * mu - k;
+    if (mu >= 0 || D < 0) { return -1.0; }
+    return k / max(-rObs * mu + sqrt(D), 1e-20);
 }
 
 //惑星の影の境目の高さ(/H)。光源への向きの接線が地表に接する高さ X / sinχ - X。地平線より上なら0
@@ -182,35 +250,46 @@ float3 SegmentScatter(float3 x0, float3 x1, float3 s0, float3 s1)
     float3 E0 = x0 + s0;
     float3 E1 = x1 + s1;
     float3 dE = E1 - E0;
-    float3 e0 = exp(-min(E0, MAX_EXPONENT));
-    float3 e1 = exp(-min(E1, MAX_EXPONENT));
+    //E は光学的厚さの和で本来0以上。丸めで負になっても e^(+大) が無限大にならないよう 0〜MAX_EXPONENT に収める
+    //(長さ0の区間で 0 × ∞ = NaN になり、画素ごとにランダムな色のノイズが出ていた)
+    float3 e0 = exp(-clamp(E0, 0.0, MAX_EXPONENT));
+    float3 e1 = exp(-clamp(E1, 0.0, MAX_EXPONENT));
     float3 isLarge = step(1e-4, abs(dE));
     float3 dSafe = lerp(1.0, dE, isLarge); //0除算を避ける(使わない側の値)
-    return L * (isLarge * (e0 - e1) / dSafe + (1.0 - isLarge) * e0);
+    float3 r = L * (isLarge * (e0 - e1) / dSafe + (1.0 - isLarge) * e0);
+    return (L > 0.0) ? r : 0.0; //長さ0の区間は0(ほかの項が壊れていても伝えない)
 }
 
 //Rayleigh の太陽側の透過率。散乱は視線上の各点で起き、太陽側の光学的厚さはその点の密度に比例するとみなして視線上で積分し、
 //太陽光の減衰がないときの値(1 - e^(-a))で割って、減衰がなければ1になるようにしたもの
 //視線は代表点(最も密度の高い点。視線の光学的厚さ xp の位置)で前半と後半に分かれる
-//  前半 x ∈ [0, xp]：代表点に近づくほど濃い。密度の比 f = (x + c) / (xp + c)(c は観測者より手前側の空気)
+//  前半 x ∈ [0, xp]：代表点に近づくほど濃い。密度の比 f = (x + c) / (xp + c)
+//    (視線の向きがほぼ一定なら密度は光学的厚さに比例して増えるので f は x の一次式。c は観測者での比 f0 = c / (xp + c) を決める量で、
+//     呼び出し側が幾何から求めた f0 = e^(-高さの差) に合わせて c = xp f0 / (1 - f0) を渡す)
 //  後半 x ∈ [xp, a]：代表点から離れるほど薄い。f = (a - x) / (a - xp)
 //  上向きの視線は xp = 0(後半だけ)、地面に当たる視線は xp = a(前半だけ)、地平線より下で地面に当たらない視線は近地点で分かれる
 //各点の太陽側の光学的厚さ = bLit × f / us。光が届くのは f ≦ us(影の境目より上)の部分
-//a：視線の光学的厚さ、c：観測者から視線と逆向きの光学的厚さ(下向きの視線のみ)、xp：観測者から代表点までの光学的厚さ
+//a：視線の光学的厚さ、c：前半の密度の比を決める量(上を参照。下向きの視線のみ)、xp：観測者から代表点までの光学的厚さ
 //bLit：影の境目の高さ(光源が地平線より上なら代表点)での光源方向の光学的厚さ、us：代表点の密度に対する影の境目の密度の比
 float3 RayleighTransmittance(float3 a, float3 c, float3 xp, float3 bLit, float us)
 {
     float usSafe = max(us, 1e-6);
+    //代表点までの光学的厚さ xp は視線の光学的厚さ a 以下(呼び出し側で同じ式でも、GPU では計算順の違いで 1ulp 大きくなることがある。
+    //すると下の clamp の下限 > 上限になり、GPU の実装によっては下限を返して区間の端が a を越え、後半で e^(+数百) = ∞ が出ていた)
+    xp = min(xp, a);
 
-    //前半
+    //前半(区間の端は min(max(…)) で書き、必ず [0, xp] に入れる)
     float3 d1 = max(xp + c, 1e-6);
-    float3 x1End = clamp(us * d1 - c, 0.0, xp);
+    float3 x1End = min(max(us * d1 - c, 0.0), xp);
     float3 scatter = SegmentScatter(0.0, x1End, bLit * (c / d1) / usSafe, bLit * ((x1End + c) / d1) / usSafe);
+    STE_DEBUG_MARK(0, scatter);
 
     //後半
     float3 d2 = max(a - xp, 1e-6);
-    float3 x2Start = clamp(a - us * d2, xp, a);
-    scatter += SegmentScatter(x2Start, a, bLit * ((a - x2Start) / d2) / usSafe, 0.0);
+    float3 x2Start = min(max(a - us * d2, xp), a);
+    float3 scatter2 = SegmentScatter(x2Start, a, bLit * (max(a - x2Start, 0.0) / d2) / usSafe, 0.0);
+    STE_DEBUG_MARK(1, scatter2);
+    scatter += scatter2;
 
     float3 e0 = exp(-min(a, MAX_EXPONENT));
     return scatter / max(1.0 - e0, 1e-6);
@@ -397,25 +476,31 @@ float3 StE_AtmRadiance(float3 dir, float3 up, float h0)
     float H, X, density;
     float3 tauZ;
     StE_AtmBasics(H, X, tauZ, density);
-    float c0 = sqrt(X); //海抜0での c
+    //LUT を引く部分だけは、LUT を焼いたときの大気(基準面が海抜0・Asset の天頂の光学的厚さ)で考える
+    //(固体表面のない天体でも LUT を焼き直さずに使える。m は観測者の高さの鉛直方向との比なので、底からの座標でも同じ値)
+    float Xlut = max(_PlanetRadius, 1.0) / H;
+    float3 tauLut = max(_ZenithOpticalDepth.rgb, 1e-6);
+    float c0 = 1.2533141 * sqrt(Xlut); //海抜0での水平方向の空気の量 √(πX/2)
     float mu = dot(dir, up);
 
     //視線上で最も密度の高い点(代表点)。太陽の向き・影・透過率はこの点で判定する(惑星の夜側の空気が照らされないように)
     //上向きの視線は観測者、下向きは惑星に最も近づく点、地面に当たるなら地面の点
     float rObs = X + h0;
     float tRep = 0.0;
+    float dhRep = 0.0; //観測者から代表点までに下がる高さ(/H)
     bool isGroundHit = false;
     if (mu < 0)
     {
-        float tClosest = -rObs * mu;
-        float rClosest = rObs * sqrt(saturate(1.0 - mu * mu));
-        isGroundHit = rClosest < X;
-        tRep = isGroundHit ? tClosest - sqrt(max(X * X - rClosest * rClosest, 0.0)) : tClosest;
+        float tHit = StE_GroundHitDistance(X, h0, mu);
+        isGroundHit = tHit >= 0;
+        tRep = isGroundHit ? tHit : -rObs * mu; //当たらなければ最も近づく点
+        //最も近づく点までに下がる高さ rObs (1 - √(1 - μ²)) を桁落ちしない形 rObs μ² / (1 + √(1 - μ²)) で求める
+        //(代表点の高さを |repPos| - X で求めると、半径の丸め(X の 1ulp)が深い大気で太陽側の光学的厚さを揺らし、細かなノイズになる)
+        dhRep = isGroundHit ? h0 : rObs * mu * mu / (1.0 + sqrt(saturate(1.0 - mu * mu)));
     }
     float3 repPos = up * rObs + dir * tRep;
-    float rRep = max(length(repPos), 1e-3);
-    float3 repUp = repPos / rRep;
-    float hRep = max(rRep - X, 0.0);
+    float3 repUp = normalize(repPos);
+    float hRep = max(h0 - dhRep, 0.0);
 
     //視線の空気の量(海抜0の鉛直方向を1とした値)。地面に当たる視線は地面までの分
     //(地面から観測者の向きの柱の量 - 観測者から同じ向きの柱の量)
@@ -426,14 +511,16 @@ float3 StE_AtmRadiance(float3 dir, float3 up, float h0)
     //観測者の高さの鉛直方向を1とした比 m から、海抜0で同じ比になる天頂角を求める
     //(宇宙から見るときは m が大きく、地平線の値になる)
     float m = viewColumn * exp(min(h0, MAX_EXPONENT));
-    float cosZ0 = saturate(1.0 / max(m, 1e-4) - 1.0 / c0);
+    //Chapman 関数を c0 / ((c0 - 1)μ + 1) で近似して逆に解く(真上(m = 1)と水平(m = c0)で厳密。LUT の u を選ぶだけで、
+    //明るさは下の密度の補正で同じ cosZ0 の量との比を取るので、物理モードの LUT では近似の誤差が打ち消される)
+    float cosZ0 = saturate((c0 / max(m, 1e-4) - 1.0) / max(c0 - 1.0, 1e-4));
     float zenith01 = acos(cosZ0) / UNITY_HALF_PI;
     float3 sky = tex2Dlod(_AtmLUT, float4(zenith01, 0.5, 0, 0)).rgb;
 
     //密度の補正(実際の視線の光学的厚さと、海抜0で同じ角度の光学的厚さの比。光学的に厚いと飽和する)
-    float seaColumn = ChapmanColumn(X, 0.0, cosZ0);
+    float seaColumn = ChapmanColumn(Xlut, 0.0, cosZ0);
     float3 opticalNow = tauZ * density * viewColumn;
-    float3 opticalSea = tauZ * seaColumn;
+    float3 opticalSea = tauLut * seaColumn;
     sky *= (1.0 - exp(-opticalNow)) / max(1.0 - exp(-opticalSea), 1e-6);
 
     //Rayleigh の積分用：観測者から代表点までの光学的厚さと、下向きの視線で観測者より手前側(視線と逆向き)の光学的厚さ
@@ -447,7 +534,13 @@ float3 StE_AtmRadiance(float3 dir, float3 up, float h0)
         opticalToRepCol = isGroundHit ? viewColumn : max(ChapmanColumn(X, hRep, 0.0) - opticalBehindCol, 0.0);
     }
     float3 opticalToRep = min(tauZ * density * opticalToRepCol, opticalNow);
-    float3 opticalBehind = tauZ * density * opticalBehindCol;
+
+    //Rayleigh の前半の密度の比：観測者での比 f0 = e^(-下がる高さ) から c = xp f0 / (1 - f0)(RayleighTransmittance の説明を参照)
+    //(以前は観測者から逆向きの空気の量を c にしていたが、水平に近い視線では惑星の丸みで少なく出て f0 が小さくなり
+    // (例：0.70 が 0.39)、太陽側の減衰が弱すぎて、大気の深い所で地平線のすぐ下に明るい帯が出ていた)
+    float f0 = exp(-min(dhRep, MAX_EXPONENT));
+    float oneMinusF0 = dhRep < 1e-3 ? dhRep * (1.0 - 0.5 * dhRep) : 1.0 - f0; //1 - e^(-x) の桁落ちを避ける
+    float3 opticalBehind = opticalToRep * (f0 / max(oneMinusF0, 1e-12));
 
     //視線側の吸収。視線上の空気の量で重み付けした、層ごとの平均の透過率を掛け合わせる(層どうしの前後関係は無視する近似)
     float tViewMax = isGroundHit ? tRep : FAR_DISTANCE; //地面に当たる視線は地面まで
@@ -461,6 +554,9 @@ float3 StE_AtmRadiance(float3 dir, float3 up, float h0)
 
         viewAbsorb *= LayerViewTransmittance(r1, r2, soft1, soft2, layerTau, rObs, mu, tViewMax, isGroundHit, X, density);
     }
+    STE_DEBUG_MARK(3, sky);
+    STE_DEBUG_MARK(4, opticalBehind);
+    STE_DEBUG_MARK(5, opticalNow);
     sky = StE_Finite(sky * viewAbsorb);
 
     float3 radiance = 0;
@@ -479,6 +575,7 @@ float3 StE_AtmRadiance(float3 dir, float3 up, float h0)
 
         //光源方向の光学的厚さは影の境目の高さで求める(地平線より上なら代表点。地平線より下で惑星を通り抜ける値を使わない)
         float3 sunOpticalLit = tauZ * density * ChapmanColumn(X, hs, cosSun);
+        STE_DEBUG_MARK(2, sunOpticalLit);
 
         //Rayleigh：視線上で積分した透過率(密度の低い点で生まれた散乱光ほど赤化が弱い)
         float3 transR = RayleighTransmittance(opticalNow, opticalBehind, opticalToRep, sunOpticalLit, litRatio);
@@ -534,7 +631,7 @@ float3 StE_GroundViewTransmittance(float3 dir, float3 up, float h0, float3 n)
     float viewColumn = max(ChapmanColumn(X, 0.0, max(dot(-dir, n), 0.0)) - ChapmanColumn(X, h0, -mu), 0.0);
     float3 tau = tauZ * density * viewColumn;
 
-    float tGround = length(n * X - up * rObs);
+    float tGround = max(StE_GroundHitDistance(X, h0, mu), 0.0); //n × X - up × rObs の長さは近い値どうしの引き算になるので使わない
     [unroll]
     for (int j = 0; j < MAX_ABSORB_LAYER; j++)
     {

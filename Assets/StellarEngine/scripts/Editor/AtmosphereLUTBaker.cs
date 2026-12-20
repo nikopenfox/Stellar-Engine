@@ -244,15 +244,26 @@ public class AtmosphereLUTBaker : EditorWindow
 
     //---- 以下は StEAtmosphere.shader と同じ式 ----
 
-    //高さ h から天頂角 χ の向きに大気の外までの空気の柱の量(海抜0の密度 × H を1とした値。Schüler 2012 の近似)
+    //erfcx(y) = e^(y²) erfc(y) の有理近似(y ≥ 0。相対誤差 0.06% 以下)。StEAtmosphereCommon.cginc の StE_Erfcx と係数を揃える
+    private static float Erfcx(float y)
+    {
+        return (1f + y * (1.2206704f + y * 0.5619321f)) / (1f + y * (2.3612200f + y * (2.1489556f + y * 0.9959987f)));
+    }
+
+    //半径 x(/H)の点から cosChi ≥ 0 の向きの空気の量(その点の密度 × H を1とした値)。Chapman 関数 √(πx/2)・erfcx(√(x/2)・cosχ)
+    private static float ChapmanUp(float x, float cosChi)
+    {
+        float s = Mathf.Sqrt(x);
+        return 1.2533141f * s * Erfcx(0.70710678f * s * cosChi);
+    }
+
+    //高さ h から天頂角 χ の向きに大気の外までの空気の柱の量(海抜0の密度 × H を1とした値。StEAtmosphereCommon.cginc と同じ式)
     private static float ChapmanColumn(float X, float h, float cosChi)
     {
-        float c = Mathf.Sqrt(X + h);
-        if (cosChi >= 0) { return c / (c * cosChi + 1f) * Mathf.Exp(-h); }
+        if (cosChi >= 0) { return ChapmanUp(X + h, cosChi) * Mathf.Exp(-h); }
 
         float x0 = Mathf.Sqrt(Mathf.Clamp01(1f - cosChi * cosChi)) * (X + h);
-        float c0 = Mathf.Sqrt(x0);
-        return 2f * c0 * Mathf.Exp(Mathf.Min(X - x0, MAX_EXPONENT)) - c / (1f - c * cosChi) * Mathf.Exp(-h);
+        return 2.5066283f * Mathf.Sqrt(x0) * Mathf.Exp(Mathf.Min(X - x0, MAX_EXPONENT)) - ChapmanUp(X + h, -cosChi) * Mathf.Exp(-h); //2√(π x0 / 2)
     }
 
     //位相関数(等方散乱を1とした値)

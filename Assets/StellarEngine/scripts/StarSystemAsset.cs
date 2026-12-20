@@ -127,6 +127,7 @@ public class StarSystemAsset : ScriptableObject
         [Tooltip("半径")] public double rad; //km
         [Tooltip("有効温度(K)")] public double teff; //温度、光度
         [Tooltip("光度(太陽比)")] public double lum; //温度、光度
+        [Tooltip("基準面(高度0の面)。恒星は光学的厚さ τ = 2/3(光球)")] public ReferenceSurface referenceSurface = ReferenceSurface.opticalDepth;
         [Header("インポート設定")]
         [Tooltip("質量と半径の太陽比を使うか (falseでkg、km)")] public bool isUseSolarUnit;
         [Tooltip("回折スパイクを使うか (falseなら回折スパイク・PSFのオブジェクトを作らない)")] public bool isUseSpike = true;
@@ -137,6 +138,9 @@ public class StarSystemAsset : ScriptableObject
     public class PlanetData
     {
         public string name, nameJP;
+        [Header("天体の種類")]
+        [Tooltip("天体タイプ(暫定)")] public BodyType bodyType = BodyType.terrestrial;
+        [Tooltip("基準面(高度0の面)。地球型は固体表面、木星型・海王星型は気圧(1 bar)。固体表面以外は地表を描かず、高度0より下にも大気が続く")] public ReferenceSurface referenceSurface = ReferenceSurface.solid;
         [Header("設定")]
         [Tooltip("テクスチャ")] public Texture2D tex;
         [Tooltip("テクスチャ平均色")] public Color texMeanColor = Color.white;
@@ -173,6 +177,7 @@ public class StarSystemAsset : ScriptableObject
 
         [Header("表面の特性")]
         [Tooltip("塵の量"), Range(0,1)] public double hapke;
+        [Tooltip("地上から見た地表のテクスチャ(正距円筒図法。中心が緯度0・経度0、右が東、上が北)。空(StEAtmosphere)の視線が地面に当たる所に描く。未設定なら地表を描かない(ガス惑星など)")] public Texture2D groundTex;
 
         [Header("大気")]
         [Tooltip("この天体の地上から見た大気(StEAtmosphere)。未設定なら StarSystemImporter の atmosphereOverride を使う。観測者がこの天体にいるときに使われる")] public AtmosphereAsset atmosphere;
@@ -203,6 +208,22 @@ public class StarSystemAsset : ScriptableObject
         [InspectorName("木星比:♃")] jupiter,
         [InspectorName("地球比:🜨")] earth,
         [InspectorName("月比:☾")] moon,
+    }
+
+    //天体タイプ(暫定)。数値でシリアライズされるので、追加は末尾に行う
+    public enum BodyType
+    {
+        [InspectorName("地球型惑星")] terrestrial,
+        [InspectorName("木星型惑星")] jovian,
+        [InspectorName("海王星型惑星")] neptunian,
+    }
+
+    //基準面(高度0の面)。値は StarSystemManager の REF_SURFACE_* と一致させる。追加は末尾に行う
+    public enum ReferenceSurface
+    {
+        [InspectorName("固体表面")] solid,
+        [InspectorName("気圧(1 bar)")] pressure,
+        [InspectorName("光学的厚さ(τ = 2/3)")] opticalDepth,
     }
 
 }

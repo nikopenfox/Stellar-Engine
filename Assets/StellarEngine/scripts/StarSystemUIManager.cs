@@ -36,6 +36,29 @@ public class StarSystemUIManager : UdonSharpBehaviour
     [SerializeField, Tooltip("観測者のいる天体の名前を入れる入力欄 (OnValueChanged で OnObsBodyNameChanged を呼ぶ)")] private TMP_InputField obsBodyNameField;
     [SerializeField, Tooltip("表示板で出す天体の名前を入れる入力欄 (OnValueChanged で OnDisplaySearchBodyNameChanged を呼ぶ)")] private TMP_InputField displaySearchBodyNameField;
 
+    [Header("天体マーカー")]
+    [SerializeField, Tooltip("天体マーカーを出すか")] private bool isUseMarker = true;
+    [SerializeField, Tooltip("マーカーのテンプレート(3D の TextMeshPro。非アクティブにしておく)。Start で恒星・惑星の数だけ複製する。フォント・マテリアル・大きさ・揃え(左揃え)はテンプレートで設定する(U# から変えられないため)。ZTest Always にするには TextMeshPro/Distance Field Overlay シェーダーのマテリアルを使う")] private GameObject markerTemplate;
+    [SerializeField, Tooltip("文字の色")] private Color markerColor = Color.white;
+    [SerializeField, Range(0.01f, 1000f), Tooltip("文字の大きさ(テンプレートの Scale に対する倍率)。マーカーは天球(distUnity)のすぐ内側に置くので、テンプレートの大きさのままだと小さく見える")] private float markerScale = 30f;
+    [SerializeField, Range(0f, 10f), Tooltip("天体の縁からマーカーまでの角度の余白(度)")] private float markerMarginDeg = 0.5f;
+    [SerializeField, Range(0.5f, 1f), Tooltip("マーカーを置く距離(天球の半径 distUnity に対する比)")] private float markerDistRatio = 0.99f;
+    [SerializeField, Tooltip("観測等級がこれより暗い天体はマーカーを出さない")] private bool isUseMarkerMagnLimit = true;
+    [SerializeField, Tooltip("マーカーを出す観測等級の上限")] private float markerMagnLimit = 6f;
+    [SerializeField, Tooltip("名前を出す")] private bool isMarkerName = true;
+    [SerializeField, Tooltip("距離を出す")] private bool isMarkerDistance = true;
+    [SerializeField, Tooltip("距離の単位")] private MarkerDistanceUnit markerDistanceUnit = MarkerDistanceUnit.Auto;
+    [SerializeField, Tooltip("視直径(度)を出す")] private bool isMarkerDiameter = true;
+    [SerializeField, Tooltip("視等級を出す")] private bool isMarkerMagnitude = true;
+    [SerializeField, Tooltip("視等級の種類。両方は 実視等級(観測等級) の形式")] private MarkerMagnType markerMagnType = MarkerMagnType.Observed;
+    [SerializeField, Tooltip("視等級の後ろに mag を付ける")] private bool isMarkerMagnUnit = false;
+
+    private GameObject[] marker_star, marker_planet;
+    private TextMeshPro[] markerText_star, markerText_planet;
+    private bool[] markerVisible_star, markerVisible_planet; //今表示しているか
+    private Vector3 markerBaseScale; //テンプレートの大きさ
+    private double markerBaseDist; //Start 時の distUnity(大きさの基準)
+
     private const string DISPLAY1_NAME = "Display1";
     private const string DISPLAY2_NAME = "Display2";
     private const double DISTANCE_AU_THRESHOLD = 0.05; //距離がこれ(AU)未満なら km か m で出す
@@ -46,6 +69,7 @@ public class StarSystemUIManager : UdonSharpBehaviour
         InitTimeUI();
         InitBodyDisplay();
         InitScreen();
+        InitMarkers();
     }
 
     //-----時間-----
@@ -266,6 +290,215 @@ public class StarSystemUIManager : UdonSharpBehaviour
         return phaseAngle.ToString("0.0") + "° (輝面比 " + (litRatio * 100f).ToString("0.0") + "%)";
     }
 
+    //-----天体マーカー-----
+
+    //テンプレートを恒星・惑星の数だけ複製し、色を設定する(フォント・マテリアル・大きさ・揃えはテンプレートのまま)
+    private void InitMarkers()
+    {
+        if (markerTemplate == null || mn == null) { Debug.Log("StE_UI: マーカーのテンプレート(markerTemplate)か Manager が未設定です"); return; }
+        if (markerTemplate.GetComponent<TextMeshPro>() == null) { Debug.Log("StE_UI: マーカーのテンプレートに TextMeshPro(3D)がありません。UI の TextMeshProUGUI では使えません"); return; }
+
+        markerBaseScale = markerTemplate.transform.lossyScale; //マーカーはルートに置くのでワールドの大きさ
+        markerBaseDist = mn.distUnity;
+
+        int starCount = mn.name_star != null ? mn.name_star.Length : 0;
+        int planetCount = mn.name_planet != null ? mn.name_planet.Length : 0;
+
+        marker_star = new GameObject[starCount];
+        markerText_star = new TextMeshPro[starCount];
+        markerVisible_star = new bool[starCount];
+        for (int i = 0; i < starCount; i++)
+        {
+            marker_star[i] = CreateMarker("Marker_" + mn.name_star[i]);
+            markerText_star[i] = marker_star[i].GetComponent<TextMeshPro>();
+        }
+
+        marker_planet = new GameObject[planetCount];
+        markerText_planet = new TextMeshPro[planetCount];
+        markerVisible_planet = new bool[planetCount];
+        for (int i = 0; i < planetCount; i++)
+        {
+            marker_planet[i] = CreateMarker("Marker_" + mn.name_planet[i]);
+            markerText_planet[i] = marker_planet[i].GetComponent<TextMeshPro>();
+        }
+
+        Debug.Log("StE_UI: 天体マーカーを作成 恒星 " + starCount + " / 惑星 " + planetCount + "、テンプレートの大きさ " + markerBaseScale + "、distUnity " + markerBaseDist);
+        UpdateMarkers();
+    }
+
+    private GameObject CreateMarker(string objName)
+    {
+        GameObject obj = Instantiate(markerTemplate);
+        obj.name = objName;
+        obj.SetActive(false);
+
+        TextMeshPro tmp = obj.GetComponent<TextMeshPro>();
+        tmp.color = markerColor;
+        RectTransform rt = obj.GetComponent<RectTransform>();
+        if (rt != null) { rt.pivot = new Vector2(0f, 0.5f); } //左端を基点に、天体の右へ伸ばす
+        tmp.text = "";
+        return obj;
+    }
+
+    //表示・非表示と文字の更新(updateInterval ごと)
+    private void UpdateMarkers()
+    {
+        if (marker_star == null || mn == null) { return; }
+
+        double scale = mn.scale > 0 ? mn.scale : 1.0;
+        double auKm = mn.scaledAU / scale; //1AU(km)
+
+        for (int i = 0; i < marker_star.Length; i++)
+        {
+            double obsMagn = mn.GetObsMagnitudeStar(i);
+            bool isShow = isUseMarker && IsMarkerMagnVisible(obsMagn);
+            SetMarkerVisible(marker_star[i], markerVisible_star, i, isShow);
+            if (!isShow) { continue; }
+
+            //distance_star はAU
+            double distKm = (mn.distance_star != null && i < mn.distance_star.Length) ? mn.distance_star[i] * auKm : -1;
+            SetMarkerText(markerText_star[i], BuildMarkerText(mn.name_star[i], distKm, auKm,
+                GetValue(mn.appDiameter_star, i), GetValue(mn.appMagn_star, i), obsMagn));
+        }
+
+        for (int i = 0; i < marker_planet.Length; i++)
+        {
+            bool isLanded = mn.isLanded != null && i < mn.isLanded.Length && mn.isLanded[i];
+            double obsMagn = mn.GetObsMagnitudePlanet(i);
+            bool isShow = isUseMarker && !isLanded && IsMarkerMagnVisible(obsMagn);
+            SetMarkerVisible(marker_planet[i], markerVisible_planet, i, isShow);
+            if (!isShow) { continue; }
+
+            //distance_planet はスケール済みkm
+            double distKm = (mn.distance_planet != null && i < mn.distance_planet.Length) ? mn.distance_planet[i] / scale : -1;
+            SetMarkerText(markerText_planet[i], BuildMarkerText(mn.name_planet[i], distKm, auKm,
+                GetValue(mn.appDiameter_planet, i), GetValue(mn.appMagn_planet, i), obsMagn));
+        }
+
+        UpdateMarkerTransforms();
+    }
+
+    private bool IsMarkerMagnVisible(double obsMagn)
+    {
+        if (!isUseMarkerMagnLimit) { return true; }
+        if (double.IsNaN(obsMagn)) { return false; }
+        return obsMagn <= markerMagnLimit;
+    }
+
+    //変わったときだけ SetActive する
+    private void SetMarkerVisible(GameObject obj, bool[] visible, int i, bool isShow)
+    {
+        if (visible[i] == isShow) { return; }
+        visible[i] = isShow;
+        obj.SetActive(isShow);
+    }
+
+    //変わったときだけ text に代入する(メッシュの作り直しを避ける)
+    private void SetMarkerText(TextMeshPro tmp, string text)
+    {
+        if (tmp.text != text) { tmp.text = text; }
+    }
+
+    //ON の項目を改行でつなぐ(項目名は付けない)
+    private string BuildMarkerText(string bodyName, double distKm, double auKm, double diameterDeg, double appMagn, double obsMagn)
+    {
+        string s = "";
+        if (isMarkerName) { s = AppendLine(s, bodyName); }
+        if (isMarkerDistance) { s = AppendLine(s, FormatMarkerDistance(distKm, auKm)); }
+        if (isMarkerDiameter) { s = AppendLine(s, FormatDegree(diameterDeg)); }
+        if (isMarkerMagnitude)
+        {
+            string magn;
+            if (markerMagnType == MarkerMagnType.Apparent) { magn = FormatMarkerMagn(appMagn); }
+            else if (markerMagnType == MarkerMagnType.Observed) { magn = FormatMarkerMagn(obsMagn); }
+            else { magn = FormatMarkerMagn(appMagn) + "(" + FormatMarkerMagn(obsMagn) + ")"; }
+            if (isMarkerMagnUnit) { magn += " mag"; }
+            s = AppendLine(s, magn);
+        }
+        return s;
+    }
+
+    private string AppendLine(string s, string line)
+    {
+        return s == "" ? line : s + "\n" + line;
+    }
+
+    //距離(km)を指定の単位で出す。自動は表示板と同じ(0.05AU 以上で AU)
+    private string FormatMarkerDistance(double km, double auKm)
+    {
+        if (km < 0) { return "-"; }
+        if (markerDistanceUnit == MarkerDistanceUnit.Km) { return km.ToString("#,0") + " km"; }
+        if (markerDistanceUnit == MarkerDistanceUnit.AU && auKm > 0) { return (km / auKm).ToString("0.0000") + " AU"; }
+        return FormatDistance(km, auKm);
+    }
+
+    //視直径(度)を ° で出す。小さい値は桁を増やし、さらに小さければ指数表記
+    private string FormatDegree(double deg)
+    {
+        if (double.IsNaN(deg)) { return "-"; }
+        if (deg >= 1.0) { return deg.ToString("0.00") + "°"; }
+        if (deg >= 0.001) { return deg.ToString("0.0000") + "°"; }
+        return deg.ToString("0.00E+0") + "°";
+    }
+
+    //等級を数値だけで出す。+∞(光が届かない)は「∞」、値がなければ「-」
+    private string FormatMarkerMagn(double magn)
+    {
+        if (double.IsNaN(magn)) { return "-"; }
+        if (double.IsPositiveInfinity(magn)) { return "∞"; }
+        if (double.IsNegativeInfinity(magn)) { return "-∞"; }
+        return magn.ToString("0.00");
+    }
+
+    //位置・向き・大きさ。天球(cSphere)は Manager の FixedUpdate で頭に合わせて動くので、描画の直前に合わせる
+    void LateUpdate()
+    {
+        UpdateMarkerTransforms();
+    }
+
+    private void UpdateMarkerTransforms()
+    {
+        if (marker_star == null || mn == null || mn.cSphere == null) { return; }
+
+        Vector3 center = mn.cSphere.transform.position;
+        float dist = (float)mn.distUnity * markerDistRatio;
+        Vector3 scl = markerBaseScale * markerScale;
+        if (markerBaseDist > 0) { scl *= (float)(mn.distUnity / markerBaseDist); }
+
+        Vector3[] posStar = mn.view_position_starUnity;
+        for (int i = 0; i < marker_star.Length; i++)
+        {
+            if (!markerVisible_star[i] || posStar == null || i >= posStar.Length) { continue; }
+            PlaceMarker(marker_star[i].transform, center, posStar[i], GetValue(mn.appDiameter_star, i), dist, scl);
+        }
+
+        Vector3[] posPlanet = mn.view_position_planetUnity;
+        for (int i = 0; i < marker_planet.Length; i++)
+        {
+            if (!markerVisible_planet[i] || posPlanet == null || i >= posPlanet.Length) { continue; }
+            PlaceMarker(marker_planet[i].transform, center, posPlanet[i], GetValue(mn.appDiameter_planet, i), dist, scl);
+        }
+    }
+
+    //天体の向きから、ワールドの水平な右方向へ 角半径 + 余白 だけずらした所に置き、観測者に正面を向ける
+    //上はワールドの上なので、頭を傾けても文字は回らない
+    private void PlaceMarker(Transform tr, Vector3 center, Vector3 viewPos, double diameterDeg, float dist, Vector3 scl)
+    {
+        Vector3 d = viewPos.normalized;
+        Vector3 r = Vector3.Cross(Vector3.up, d);
+        if (r.sqrMagnitude < 1e-6f) { r = Vector3.right; } //天頂・天底
+        r.Normalize();
+        Vector3 up = Vector3.Cross(d, r);
+
+        double radiusDeg = double.IsNaN(diameterDeg) ? 0.0 : diameterDeg * 0.5;
+        float offsetDeg = Mathf.Min((float)radiusDeg + markerMarginDeg, 89f);
+        Vector3 dir = (d + r * Mathf.Tan(offsetDeg * Mathf.Deg2Rad)).normalized;
+
+        tr.position = center + dir * dist;
+        tr.rotation = Quaternion.LookRotation(dir, up); //TMP は -Z 側から読めるので、+Z を視線の向きにする
+        tr.localScale = scl;
+    }
+
     //-----天体スクリーン-----
 
     private void InitScreen()
@@ -325,6 +558,7 @@ public class StarSystemUIManager : UdonSharpBehaviour
         UpdateTimeUI();
         UpdateObsBodyNameField();
         UpdateBodyDisplay();
+        UpdateMarkers();
 
         if (screenParameterTexts == null) { return; }
         for (int i = 0; i < screenParameterTexts.Length; i++)
@@ -335,6 +569,22 @@ public class StarSystemUIManager : UdonSharpBehaviour
         
     }
 }
+//マーカーの距離の単位
+public enum MarkerDistanceUnit
+{
+    [InspectorName("自動")] Auto,
+    [InspectorName("km")] Km,
+    [InspectorName("AU")] AU
+}
+
+//マーカーの視等級の種類
+public enum MarkerMagnType
+{
+    [InspectorName("実視等級")] Apparent,
+    [InspectorName("観測等級")] Observed,
+    [InspectorName("両方 実視等級(観測等級)")] Both
+}
+
 //スクリーン要素SoAの定義
 public enum ScreenParameterIndexs
 {

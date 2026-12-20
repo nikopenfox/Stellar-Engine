@@ -221,6 +221,8 @@ public class StarSystemImporter : MonoBehaviour
                 pl.lightObj.transform.SetParent(pl.body.transform);
 
             }
+            pl.referenceSurface = (int)planetData.referenceSurface; //基準面(Manager の REF_SURFACE_*)
+            pl.groundTexture = planetData.groundTex; //空(StEAtmosphere)に描く地表。null なら描かない
             pl.texMeanColor = planetData.texMeanColor; //光点の色にも使うので、ライトを使わない惑星でも設定する
 
 
@@ -483,6 +485,8 @@ public class StarSystemImporter : MonoBehaviour
 
         manager.lightObj_planet = new Light[planets.Length];
         manager.lightBaseColor_planet = new Color[planets.Length];
+        manager.groundTex_planet = new Texture2D[planets.Length];
+        manager.refSurface_planet = new int[planets.Length];
         manager.lightIndex_planet = new int[planets.Length];
 
         manager.parentType_planet = new PlanetParentTypes[planets.Length];
@@ -548,6 +552,8 @@ public class StarSystemImporter : MonoBehaviour
 
             manager.lightObj_planet[i] = planet.lightObj;
             manager.lightBaseColor_planet[i] = planet.texMeanColor;
+            manager.groundTex_planet[i] = planet.groundTexture;
+            manager.refSurface_planet[i] = planet.referenceSurface;
 
 
             manager.mesh_planet[i] = manager.body_planet[i].GetComponent<MeshRenderer>();
@@ -775,10 +781,10 @@ public class StarSystemImporter : MonoBehaviour
             GameObject hostBody = isStar ? manager.body_star[h] : manager.body_planet[h];
             double hostRad = isStar ? manager.rad_star[h] : manager.rad_planet[h]; //スケール済み km
 
-            //R(中心天体の半径)に対する倍率。厚さは表示の都合で外側半径の 1e-4 倍を下限にする(密度で割るので光学的厚さは変わらない)
+            //R(中心天体の半径)に対する倍率。厚さに下限は付けない(真横から見たときに消えるように)
             float inner = (float)(disk.innerRadius * scale / hostRad);
             float outer = (float)(disk.outerRadius * scale / hostRad);
-            float halfThick = Mathf.Max((float)(disk.thickness * 0.5 * scale / hostRad), outer * 1e-4f);
+            float halfThick = Mathf.Max((float)(disk.thickness * 0.5 * scale / hostRad), 0f);
 
             var obj = new GameObject(string.IsNullOrEmpty(dd.name) ? hostBody.name + "_disk" : dd.name);
             obj.transform.SetParent(hostBody.transform, false);

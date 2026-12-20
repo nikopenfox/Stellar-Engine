@@ -56,7 +56,8 @@
 
         struct v2f
         {
-            float2 px : TEXCOORD0; //中心からの位置(画面ピクセル)
+            float2 px : TEXCOORD0; //中心からの位置(画面ピクセル) × pull。フラグメントで pull で割る
+            float pull : TEXCOORD1; //頂点を引き寄せた倍率(StE_PullToDistance)
             float4 vertex : SV_POSITION;
             UNITY_VERTEX_OUTPUT_STEREO
         };
@@ -111,10 +112,13 @@
             #endif
             bool isVisible = isActive && (!isOnScreen || rawDepth < _occlusionDepth);
 
-            o.px = uv * halfPx;
-
             //隠れているときは頂点を1点にまとめる(面積0になり描かれない)
             center += isVisible ? (uv.x * right + uv.y * up) * halfPx * pixelToView : float3(0, 0, 0);
+
+            //天体までの距離まで引き寄せる(VRで大きなQuadの角がFarの外に出ないように)
+            float pull = StE_PullToDistance(center, dist);
+            o.px = uv * halfPx * pull;
+            o.pull = pull;
             o.vertex = mul(UNITY_MATRIX_P, float4(center, 1.0));
             return o;
         }
@@ -137,9 +141,10 @@
             float4 frag (v2f i) : SV_Target
             {
                 //最も近い光条からの距離で求める
-                float r = length(i.px);
+                float2 px = i.px / i.pull;
+                float r = length(px);
                 float step_ = UNITY_TWO_PI / max(_spikeCount, 1.0);
-                float theta = atan2(i.px.y, i.px.x) - radians(_spikeAngle);
+                float theta = atan2(px.y, px.x) - radians(_spikeAngle);
                 float a = theta - step_ * round(theta / step_); //最も近い光条との角度差
                 float along = r * cos(a); //光条に沿った距離
                 float across = r * abs(sin(a)); //光条からの距離
@@ -199,7 +204,7 @@
             float4 frag (v2f i) : SV_Target
             {
             #ifdef _USE_PSF
-                float2 q = i.px / max(_psfSize, 1e-3); //PSFの半径を1とした座標
+                float2 q = i.px / i.pull / max(_psfSize, 1e-3); //PSFの半径を1とした座標
                 float3 psf = tex2D(_observerPSF, q * 0.5 + 0.5).rgb * _psfIntensity;
                 return float4(SaturatePSF(_Color.rgb * psf), 1.0);
             #else

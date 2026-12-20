@@ -62,9 +62,9 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   lut1: {fileID: 2800000, guid: b373540da66514746b4fb73bb5f9341b, type: 3}
   lut2: {fileID: 2800000, guid: 700c2656404698b4298fe84a2f4ddc98, type: 3}
-  innerRadius: 600000
-  outerRadius: 7000000
-  thickness: 350000
+  innerRadius: 900000
+  outerRadius: 700000000
+  thickness: 1900000
   opticalDepthScale: 1000
   tint: {r: 1, g: 1, b: 1, a: 1}
   temperatureMin: 600
@@ -78,3 +78,4 @@ MonoBehaviour:
   baked_hash1: e94d985fa36bf10887a1ffe353e4cf65
   baked_hash2: 6c976ec1940bd9e117a1a782d88b8edb
   baked_width: 256
+  baked_version: 0

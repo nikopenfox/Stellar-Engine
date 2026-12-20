@@ -500,6 +500,14 @@ public class StarSystemManager : UdonSharpBehaviour
             debug_latT.text = latitude.ToString() + "°";
             debug_lonT.text = longitude.ToString() + "°";
             debug_yawT.text = yawing.ToString() + "°";
+
+            //大気密度もプレイモード(FixedUpdate)と同じくスライダーから読む
+            //(読まないとシーンに保存された atmOpacity のままになり、シーンビューで消散・霧・環境光がプレイモードと食い違う)
+            if (isOpacityControl && debug_atmOpacitySc != null)
+            {
+                atmOpacity = Mathf.Lerp(0, 10, debug_atmOpacitySc.value * debug_atmOpacitySc.value);
+                if (debug_atmOpacityT != null) { debug_atmOpacityT.text = atmOpacity + " x"; }
+            }
         }
 
         UpdateYawing(FindPlanetIndex(obs_body_name));
@@ -517,6 +525,12 @@ public class StarSystemManager : UdonSharpBehaviour
 
         PlanetInit();
         PlanetPositionUpdate();
+        //観測者の天体と位置もプレイモード(FixedUpdateBody)と同じく、軌道の計算の直後に今の時刻の位置にする
+        //(呼ばないとシーンに保存された obs_position のままになり、シーンビューの天体の見え方がプレイモードと食い違う)
+        if (name_planet != null && body_planet != null && isLanded != null && position_planet != null)
+        {
+            UpdateObserverBody();
+        }
         LightInit();
 
         UpdatePlanet();
@@ -723,6 +737,9 @@ public class StarSystemManager : UdonSharpBehaviour
         ApplyTempLumControl();
 
         PlanetPositionUpdate();
+        //観測者の位置は、天体の相対位置を求める前(UpdatePlanet・UpdateStar の前)に、今の時刻の軌道の位置にする
+        //(後に置くと 1 回前の更新の位置を使い、時間を加速すると観測者の移動量だけ天体がずれた軌道を通る)
+        UpdateObserverBody();
         prof = ProfileAdd(PROF_ORBIT, prof);
         UpdatePlanet();
         //超低頻度ティック: 小さくなった惑星を光点の段に下げる(上げるのは UpdatePlanet ですぐに行う)
@@ -758,38 +775,6 @@ public class StarSystemManager : UdonSharpBehaviour
             ExtractPlanet();
         }
 
-
-        //Debug.Log("obs" + isLanded[1]);
-
-        //観測者の位置を惑星に設定
-        //番号は名前が変わったときだけ探す(文字列の比較のループと、フリーモードで毎回出る「見つかりませんでした」のログを避ける)
-        if (obs_body_name != obs_body_name_prev)
-        {
-            obs_body_name_prev = obs_body_name;
-            obs_body_index = (obs_body_name == null || obs_body_name == "") ? -1 : FindPlanetIndex(obs_body_name);
-
-            //フリーモード(-1)では従来どおり isLanded を変えない
-            if (obs_body_index != -1)
-            {
-                for (int i = 0; i < body_planet.Length; i++)
-                {
-                    isLanded[i] = i == obs_body_index;
-                }
-            }
-
-            //観測者の天体・その親・遮蔽天体は常にフル更新にする
-            EnsureTierArrays();
-            RebuildForceFull();
-
-            //観測者の天体の大気に切り替える(大気密度も大気の初期値に戻す)
-            ApplyObsAtmosphere(obs_body_index, true);
-        }
-
-        if (obs_body_index != -1)
-        {
-            obs_position = new Vector3(position_planet[obs_body_index].x, position_planet[obs_body_index].y, position_planet[obs_body_index].z);
-        }
-
         ProfileAddNoCount(PROF_BODY_OTHER, prof);
 
         //Light Module
@@ -810,6 +795,39 @@ public class StarSystemManager : UdonSharpBehaviour
             return;
         }
         LightModuleUpdate();
+    }
+
+    //観測者の天体と位置を設定する(PlanetPositionUpdate の直後に呼ぶ)
+    //番号は名前が変わったときだけ探す(文字列の比較のループと、フリーモードで毎回出る「見つかりませんでした」のログを避ける)
+    private void UpdateObserverBody()
+    {
+        if (obs_body_name != obs_body_name_prev)
+        {
+            obs_body_name_prev = obs_body_name;
+            obs_body_index = (obs_body_name == null || obs_body_name == "") ? -1 : FindPlanetIndex(obs_body_name);
+
+            //フリーモード(-1)では従来どおり isLanded を変えない
+            if (obs_body_index != -1)
+            {
+                for (int i = 0; i < body_planet.Length; i++)
+                {
+                    isLanded[i] = i == obs_body_index;
+                }
+            }
+
+            //観測者の天体・その親・遮蔽天体は常にフル更新にする
+            EnsureTierArrays();
+            RebuildForceFull();
+
+            //観測者の天体の大気に切り替える(大気密度も大気の初期値に戻す)
+            ApplyObsAtmosphere(obs_body_index, true);
+            ApplyObsGround(obs_body_index);
+        }
+
+        if (obs_body_index != -1)
+        {
+            obs_position = position_planet[obs_body_index];
+        }
     }
 
     //ライト・大気・雲・星空の更新(lightUpdateInterval ごと)
@@ -1167,6 +1185,7 @@ public class StarSystemManager : UdonSharpBehaviour
         longitude = onr_longitude;
         //大気を先に切り替えてから、オーナーの大気密度を使う(後で天体の変化を検出したときに初期値へ戻さないように)
         ApplyObsAtmosphere(obs_body_index, false);
+        ApplyObsGround(obs_body_index);
         atmOpacity = onr_atmOpacity;
 
         //デバッグUIのスライダーも合わせる(スライダーから値を読み直しても同じ値になるように)
@@ -1298,14 +1317,17 @@ public class StarSystemManager : UdonSharpBehaviour
             double R = scale > 0 ? rad_planet[b] / scale : rad_planet[b]; //スケーリング前の半径(km)
 
             //高度(km)。空のマテリアルに値がなければ(_AltitudeScale が 0)海抜0とみなす
+            //固体表面の天体は海抜0より下を海抜0とみなし、それ以外(基準面が気圧・光学的厚さ)は高度0より下も逆二乗で強くする
+            bool isSolid = refSurface_planet == null || b >= refSurface_planet.Length || refSurface_planet[b] == REF_SURFACE_SOLID;
             double h = 0;
             Material sky = RenderSettings.skybox;
             if (sky != null)
             {
-                h = Math.Max(0.0, (player.GetPosition().y - sky.GetFloat("_SeaLevelY")) * sky.GetFloat("_AltitudeScale") * 0.001);
+                h = (player.GetPosition().y - sky.GetFloat("_SeaLevelY")) * sky.GetFloat("_AltitudeScale") * 0.001;
+                if (isSolid) { h = Math.Max(0.0, h); }
             }
 
-            double ratio = R > 0 ? R / (R + h) : 1.0;
+            double ratio = R > 0 ? R / Math.Max(R + h, 0.5 * R) : 1.0; //中心付近で発散しないよう半径の半分で止める
             obs_gravity = g0 * ratio * ratio;
             strength = (float)(obs_gravity / STANDARD_GRAVITY);
         }
@@ -3261,6 +3283,19 @@ public class StarSystemManager : UdonSharpBehaviour
     private const float ATM_MIN_SHELL_THICKNESS = 1e-3f; //km。シェーダーの MIN_SHELL_THICKNESS と揃える
     private bool atm_isValid; //StEAtmosphere の値を読めたか(false なら従来の CalcAirMass を使う)
     private float atm_X, atm_H, atm_h0; //惑星半径 / H、スケールハイト(km)、観測者の高さ / H
+    private float atm_colZenith, atm_colHorizon; //観測者から天頂・水平方向の空気の量(ChapmanColumn。UpdateAtmParams で求める)
+    //固体表面のない天体：atm_X・atm_tauZ・atm_h0 は見えない底を基準にした値(底の深さ atm_floorH だけずらす)
+    private float atm_Xref; //基準面(高度0)の半径 / H。吸収層の高さの基準
+    private float atm_floorH; //基準面から底までの深さ / H(固体表面なら0)
+
+    //基準面(StarSystemAsset.ReferenceSurface と値を揃える)
+    public const int REF_SURFACE_SOLID = 0; //固体表面(地表を描く)
+    public const int REF_SURFACE_PRESSURE = 1; //気圧 1 bar(地表を描かず、高度0より下にも大気が続く)
+    public const int REF_SURFACE_OPTICAL_DEPTH = 2; //光学的厚さ τ = 2/3(同上。天頂の光学的厚さ × 密度を輝度の重みの平均で 2/3 にする)
+    private const float REF_OPTICAL_DEPTH = 2f / 3f;
+    private const float ATM_FLOOR_TAU = 20f; //底の深さ：最も薄い色でも鉛直の光学的厚さがこの値になる所(シェーダーの STE_FLOOR_TAU と揃える)
+    private const float ATM_FLOOR_MAX_H = 30f; //底の深さの上限(/H。シェーダーの STE_FLOOR_MAX_H と揃える)
+    private int obs_refSurface = REF_SURFACE_SOLID; //観測者のいる天体の基準面(ApplyObsGround が設定。フリーモードでは直前の値)
     private Vector3 atm_tauZ; //海抜0から天頂方向の光学的厚さ(RGB)
 
     /// <summary>
@@ -3281,23 +3316,62 @@ public class StarSystemManager : UdonSharpBehaviour
             ? new Vector4(atmZenithOpticalDepth.x, atmZenithOpticalDepth.y, atmZenithOpticalDepth.z, 0f)
             : sky.GetVector("_ZenithOpticalDepth");
         atm_tauZ = new Vector3(Mathf.Max(tz.x, 1e-6f), Mathf.Max(tz.y, 1e-6f), Mathf.Max(tz.z, 1e-6f));
+        atm_Xref = atm_X;
+
+        //固体表面のない天体(基準面が気圧・光学的厚さ)：基準面の下にも大気を続け、見えない底まで大気の座標をずらす
+        //(シェーダーの StE_AtmReference・StE_AtmBasics と同じ式。固体表面なら底の深さは0で従来どおり)
+        atm_floorH = 0f;
+        if (obs_refSurface != REF_SURFACE_SOLID)
+        {
+            float density = Mathf.Max(atmOpacity, 0f);
+            //光学的厚さの基準面：輝度の重みの平均 × 密度が τ = 2/3 になるよう拡大縮小する(色の比は保つ)
+            if (obs_refSurface == REF_SURFACE_OPTICAL_DEPTH)
+            {
+                float y = (0.2126f * atm_tauZ.x + 0.7152f * atm_tauZ.y + 0.0722f * atm_tauZ.z) * density;
+                atm_tauZ *= REF_OPTICAL_DEPTH / Mathf.Max(y, 1e-6f);
+            }
+            //底：最も薄い色でも鉛直の光学的厚さが ATM_FLOOR_TAU になる深さ(/H)
+            float minTau = Mathf.Min(atm_tauZ.x, Mathf.Min(atm_tauZ.y, atm_tauZ.z)) * density;
+            atm_floorH = Mathf.Clamp(Mathf.Log(ATM_FLOOR_TAU / Mathf.Max(minTau, 1e-6f)), 0f, Mathf.Min(ATM_FLOOR_MAX_H, 0.5f * atm_Xref));
+            atm_X = atm_Xref - atm_floorH;
+            atm_tauZ *= Mathf.Exp(atm_floorH);
+        }
+
+        //観測者の高さ(/H、底から)。固体表面なら海抜0より下は海抜0、それ以外は底まで下がれる
         float camY = cSphere != null ? cSphere.transform.position.y : 0f;
-        atm_h0 = Mathf.Max(0f, (camY - sky.GetFloat("_SeaLevelY")) * sky.GetFloat("_AltitudeScale") * 0.001f) / atm_H;
+        float alt = (camY - sky.GetFloat("_SeaLevelY")) * sky.GetFloat("_AltitudeScale") * 0.001f / atm_H;
+        atm_h0 = Mathf.Max(0f, alt + atm_floorH);
+
+        //観測者から天頂・水平方向の空気の量(光源によらないので、ここで1回だけ求める。EstimateSkyLuminance・EstimateLayerScatter が使う)
+        atm_colZenith = ChapmanColumn(atm_X, atm_h0, 1f);
+        atm_colHorizon = ChapmanColumn(atm_X, atm_h0, 0f);
         atm_isValid = true;
     }
 
-    //高さ h から天頂角 χ の向きに大気の外までの空気の柱の量(海抜0の密度 × H を1とした値。Schüler 2012 の近似)。X・h は H 単位
+    //erfcx(y) = e^(y²) erfc(y) の有理近似(y ≥ 0。相対誤差 0.06% 以下)。StEAtmosphereCommon.cginc の StE_Erfcx と係数を揃える
+    private float Erfcx(float y)
+    {
+        return (1f + y * (1.2206704f + y * 0.5619321f)) / (1f + y * (2.3612200f + y * (2.1489556f + y * 0.9959987f)));
+    }
+
+    //半径 x(/H)の点から cosChi ≥ 0 の向きの空気の量(その点の密度 × H を1とした値)。Chapman 関数 √(πx/2)・erfcx(√(x/2)・cosχ)
+    private float ChapmanUp(float x, float cosChi)
+    {
+        float s = Mathf.Sqrt(x);
+        return 1.2533141f * s * Erfcx(0.70710678f * s * cosChi);
+    }
+
+    //高さ h から天頂角 χ の向きに大気の外までの空気の柱の量(海抜0の密度 × H を1とした値。Chapman 関数の erfcx による近似)。X・h は H 単位
+    //シェーダーの ChapmanColumn と同じ式
     private float ChapmanColumn(float X, float h, float cosChi)
     {
-        float c = Mathf.Sqrt(X + h);
-        if (cosChi >= 0f) { return c / (c * cosChi + 1f) * Mathf.Exp(-h); }
+        if (cosChi >= 0f) { return ChapmanUp(X + h, cosChi) * Mathf.Exp(-h); }
 
         //経路の最も低い点の半径。シェーダーと違い X で止めない:
         //CalcStETransmittance は観測者から地平線の下の太陽への「惑星を通り抜ける経路」の大きな値(x0 < X)で光を遮るため
         //(シェーダーは地平線の下の光をすべて影の境目の高さから求めるので、x0 は理論上 X 以上で、丸め誤差対策に X で止めている)
         float x0 = Mathf.Sqrt(Mathf.Clamp01(1f - cosChi * cosChi)) * (X + h);
-        float c0 = Mathf.Sqrt(x0);
-        return 2f * c0 * Mathf.Exp(Mathf.Min(X - x0, ATM_MAX_EXPONENT)) - c / (1f - c * cosChi) * Mathf.Exp(-h);
+        return 2.5066283f * Mathf.Sqrt(x0) * Mathf.Exp(Mathf.Min(X - x0, ATM_MAX_EXPONENT)) - ChapmanUp(X + h, -cosChi) * Mathf.Exp(-h); //2√(π x0 / 2)
     }
 
     //半径 R の球の内側を、レイ(中心からの距離 r0、鉛直方向との内積 mu)が t∈[0, ∞) に通る長さ(H単位)。r0² - R² は (r0 - R)(r0 + R) で計算する
@@ -3321,6 +3395,51 @@ public class StarSystemManager : UdonSharpBehaviour
         }
         float sumThick = ABSORB_SUBSHELL * ((r2 - r1) - 0.5f * (soft1 + soft2));
         return path / Mathf.Max(sumThick, 1e-6f);
+    }
+
+    /// <summary>
+    /// 霧(指数フォグ)の密度(Unity の長さ 1 あたり)。透過率 e^(−密度 × 距離) が大気と同じになるよう、平均自由行程 ℓ = 1 / β から求める。
+    /// β(km⁻¹)は観測者の高さでの消散係数 = 大気(天頂の光学的厚さ × 密度 × e^(−h0) / H) + 観測者のいる吸収層の局所の密度
+    /// (LayerPathRatio と同じ入れ子の殻。τ は透過率と同じ layer_tau)。RGB は輝度の重みで平均する。
+    /// StEAtmosphere を使わない・値を読めないときは従来の atmHaze
+    /// </summary>
+    private float CalcFogDensity()
+    {
+        if (!isUseFogMeanFreePath || !atm_isValid) { return 0.01f * atmHaze; }
+        float density = Mathf.Max(atmOpacity, 0f);
+
+        //大気(指数分布)。atm_tauZ・atm_h0 は見えない底を基準にした値なので、そのまま観測者の高さの密度になる
+        Vector3 beta = atm_tauZ * (density * Mathf.Exp(-Mathf.Min(atm_h0, ATM_MAX_EXPONENT)) / atm_H);
+
+        //吸収層：観測者の半径を含む殻の数 / 殻の厚さの合計 × τ(H 単位 → km)
+        float rObs = atm_X + atm_h0;
+        int n = GetAbsorbLayerCount();
+        for (int j = 0; j < n; j++)
+        {
+            GetLayerGeom(j);
+            int inside = 0;
+            for (int k = 0; k < ABSORB_SUBSHELL; k++)
+            {
+                float f = (k + 0.5f) / ABSORB_SUBSHELL;
+                if (rObs > layer_r1 + layer_soft1 * f && rObs < layer_r2 - layer_soft2 * f) { inside++; }
+            }
+            if (inside == 0) { continue; }
+            float sumThick = ABSORB_SUBSHELL * ((layer_r2 - layer_r1) - 0.5f * (layer_soft1 + layer_soft2));
+            beta += layer_tau * (density * inside / (Mathf.Max(sumThick, 1e-6f) * atm_H));
+        }
+
+        float betaY = 0.2126f * beta.x + 0.7152f * beta.y + 0.0722f * beta.z; //km⁻¹
+        fogMeanFreePath = betaY > 0f ? 1f / betaY : 0f;
+
+        //Unity の長さ 1 を km に換算する(0 なら高度と同じ _AltitudeScale)
+        float metersPerUnit = fogDistanceScale;
+        if (!(metersPerUnit > 0f))
+        {
+            Material sky = RenderSettings.skybox;
+            metersPerUnit = sky != null ? sky.GetFloat("_AltitudeScale") : 1f;
+        }
+        float fog = betaY * Mathf.Max(metersPerUnit, 0f) * 0.001f;
+        return fog > 0f ? fog : 0f; //NaN は 0
     }
 
     //使う吸収層の数(ApplyAbsorbLayers と同じ)
@@ -3363,13 +3482,16 @@ public class StarSystemManager : UdonSharpBehaviour
     private Vector3 layer_tau;
     private void GetLayerGeom(int j)
     {
-        float bottom = Mathf.Max(absorbBottom_layer[j], 0f);
+        //高さは基準面(atm_Xref)から。固体表面の天体では地表(= 基準面)、それ以外は見えない底(atm_X)より下に出ない
+        //(シェーダーの GetAbsorbLayer と同じ)
+        float floorKm = atm_floorH * atm_H;
+        float bottom = Mathf.Max(absorbBottom_layer[j], -floorKm);
         float top = Mathf.Max(absorbTop_layer[j], bottom + ATM_MIN_SHELL_THICKNESS);
         float halfThick = 0.5f * (top - bottom);
         float softBottom = (absorbSoftBottom_layer != null && j < absorbSoftBottom_layer.Length) ? absorbSoftBottom_layer[j] : 0f;
         float softTop = (absorbSoftTop_layer != null && j < absorbSoftTop_layer.Length) ? absorbSoftTop_layer[j] : 0f;
-        layer_r1 = atm_X + bottom / atm_H;
-        layer_r2 = atm_X + top / atm_H;
+        layer_r1 = atm_Xref + bottom / atm_H;
+        layer_r2 = atm_Xref + top / atm_H;
         layer_soft1 = Mathf.Clamp(softBottom, 0f, halfThick) / atm_H;
         layer_soft2 = Mathf.Clamp(softTop, 0f, halfThick) / atm_H;
         Vector3 lt = absorbTau_layer[j];
@@ -3435,7 +3557,7 @@ public class StarSystemManager : UdonSharpBehaviour
             Vector3 tauV = layer_tau * (ratioV * density); //layer_tau は下の CalcLayersSunTau で書き換わるので、先に求める
 
             float hMid = Mathf.Max(atm_h0, 0.5f * (layer_r1 + layer_r2) - atm_X);
-            float frontCol = Mathf.Max(ChapmanColumn(atm_X, atm_h0, 1f) - ChapmanColumn(atm_X, hMid, 1f), 0f);
+            float frontCol = Mathf.Max(atm_colZenith - ChapmanColumn(atm_X, hMid, 1f), 0f);
 
             float hs = hMid;
             if (cosSun < 0f)
@@ -3738,6 +3860,8 @@ public class StarSystemManager : UdonSharpBehaviour
 
     //天体ごとの大気(Importer が書き込む)。観測者の天体が変わったら ApplyObsAtmosphere が上の atm* と absorb*_layer に写す
     //同じ AtmosphereAsset を使う天体は 1 つの大気の番号を共有する。吸収層は平坦化して layerIndex_atm(開始位置)・layerCount_atm(件数)で区切る
+    [HideInInspector] public Texture2D[] groundTex_planet; //惑星番号 → 地上から見た地表のテクスチャ(正距円筒図法。null なら地表を描かない)
+    [HideInInspector] public int[] refSurface_planet; //惑星番号 → 基準面(REF_SURFACE_*。固体表面以外は地表を描かず、高度0より下にも大気が続く)
     [HideInInspector] public int[] atmIndex_planet; //惑星番号 → 大気の番号(-1 は大気なし。今の大気のまま)
     [HideInInspector] public int[] atmIndexBody_planet; //惑星番号 → 宇宙から見た惑星に描く大気の番号(PlanetData.atmosphere を設定した天体だけ。-1 は描かない)
     [Tooltip("宇宙から見た惑星の大気の散乱光の明るさの倍率(1 で地表の拡散反射と同じ物理的な尺度)"), Range(0f, 10f)] public float planetAtmBrightness = 1f;
@@ -3769,6 +3893,9 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField] private float ambLightBrightness;
     [Range(0,10), Tooltip("大気密度の倍率(同期する。Importer の AtmosphereAsset の密度が初期値になる)")] public float atmOpacity = 1f;
     [SerializeField, Range(0,10)] private float atmHaze = 0.1f;
+    [SerializeField, Tooltip("ON: 霧(RenderSettings の指数フォグ)の密度を、観測者の高さでの大気の平均自由行程から求める(StEAtmosphere を使うときだけ。使えないときは atmHaze)。フォグのモードは Exponential にしておくこと")] private bool isUseFogMeanFreePath = true;
+    [SerializeField, Tooltip("霧の距離の換算(m / Unity の 1)。0 なら空のマテリアルの _AltitudeScale(高度と同じ換算)")] private float fogDistanceScale = 0f;
+    [SerializeField, Tooltip("表示用: 観測者の高さでの平均自由行程(km。大気 + 観測者のいる吸収層、輝度の重みの平均)。isUseFogMeanFreePath が ON のとき更新")] private float fogMeanFreePath;
     public Color L_ambColorBase_sky;
     public Color L_ambColorBase_equator, L_ambColorBase_ground;
     private Color atmColorTint;
@@ -4333,7 +4460,7 @@ public class StarSystemManager : UdonSharpBehaviour
         RenderSettings.ambientEquatorColor = ObsPurkinje(L_ambColorBase_equator * atmColorTint * brightnessCor);
         RenderSettings.ambientGroundColor = ObsPurkinje(L_ambColorBase_ground * atmColorTint * brightnessCor);
         RenderSettings.fogColor = ObsPurkinje(Color.Lerp(L_meanLightColor, L_ambColorBase_equator, 0.8f) * atmColorTint * brightnessCor);
-        RenderSettings.fogDensity = 0.01f * atmHaze;
+        RenderSettings.fogDensity = CalcFogDensity();
 
         //新しい大気(StEAtmosphere)は散乱と減衰をシェーダーで計算するので、光源と密度だけを渡す
         if (isUseStEAtmosphere)
@@ -4532,6 +4659,33 @@ public class StarSystemManager : UdonSharpBehaviour
         sky.SetFloat("_Brightness", count > 0 ? skyLightBase * CalcSkyExposure(totalFlux) : 0f);
 
         ApplyAbsorbLayers(sky);
+
+        //地表の投影の基準(真下の緯度・経度、度)。空の回転(RotationSet)と同じく自転軸の角度を緯度に足す
+        sky.SetVector("_GroundLatLon", new Vector4(latitude + rotationAxis, longitude, 0f, 0f));
+    }
+
+    /// <summary>
+    /// 観測者のいる天体の地表のテクスチャ(Importer が書き込んだ groundTex_planet)を空のマテリアルに設定する。
+    /// テクスチャのない天体・フリーモードでは地表を描かない(_GroundEnable = 0)。再インポート前(配列がない)はマテリアルの値のまま
+    /// </summary>
+    private void ApplyObsGround(int bodyIndex)
+    {
+        Material sky = RenderSettings.skybox;
+        if (sky == null) { return; }
+
+        //基準面(フリーモード・再インポート前は直前の値のまま)。固体表面以外は地表を描かず、高度0より下にも大気が続く
+        if (refSurface_planet != null && bodyIndex >= 0 && bodyIndex < refSurface_planet.Length)
+        {
+            obs_refSurface = refSurface_planet[bodyIndex];
+        }
+        sky.SetFloat("_SurfaceType", obs_refSurface);
+
+        if (groundTex_planet == null) { return; }
+        Texture2D tex = null;
+        if (bodyIndex >= 0 && bodyIndex < groundTex_planet.Length && obs_refSurface == REF_SURFACE_SOLID) { tex = groundTex_planet[bodyIndex]; }
+
+        if (tex != null) { sky.SetTexture("_GroundTex", tex); }
+        sky.SetFloat("_GroundEnable", tex != null ? 1f : 0f);
     }
 
     /// <summary>
@@ -5054,9 +5208,9 @@ public class StarSystemManager : UdonSharpBehaviour
         Vector3 sunOptical = atm_tauZ * (density * ChapmanColumn(atm_X, hs, cosSun));
 
         //天頂(光源との角の cos は cosSun)と、光源の方位の地平線(cos は sin(天頂角))
-        float zenith = SkyDirLuminance(ChapmanColumn(atm_X, atm_h0, 1f), cosSun, density, sunOptical, litRatio, mieRatio, mieG);
+        float zenith = SkyDirLuminance(atm_colZenith, cosSun, density, sunOptical, litRatio, mieRatio, mieG);
         float cosH = Mathf.Sqrt(Mathf.Clamp01(1f - cosSun * cosSun));
-        float horizon = SkyDirLuminance(ChapmanColumn(atm_X, atm_h0, 0f), cosH, density, sunOptical, litRatio, mieRatio, mieG);
+        float horizon = SkyDirLuminance(atm_colHorizon, cosH, density, sunOptical, litRatio, mieRatio, mieG);
 
         //消散層自身の散乱光(天頂方向)を足す(厚い層が光ったときに空が白く飛ばないように)
         zenith += EstimateLayerScatter(cosSun, density);
@@ -5132,6 +5286,19 @@ public class StarSystemManager : UdonSharpBehaviour
         //星空は従来どおり地表の全光量で決める(intensityAll は順応量を使うので、ここでは使わない)
         starMapMat.SetFloat("_brightness", 1 * LogScaling(fluxAllSurface) * atmCor);
         starMapMat.SetVector("_LightVector", currentLightVec);
+
+        //大気の透過率(シェーダーが視線ごとに空と同じ Chapman で求め、地面・見えない底に当たる視線は0にする)
+        //x 地面(固体表面のない天体は見えない底)の半径 / H、y 観測者の高さ / H(その面から)、z 密度、w 大気があれば1
+        //tauZ はその面から天頂方向の光学的厚さ(UpdateAtmParams で基準面・底を反映済み)。吸収層は含めない
+        if (atm_isValid)
+        {
+            starMapMat.SetVector("_StarAtm", new Vector4(atm_X, atm_h0, Mathf.Max(atmOpacity, 0f), 1f));
+            starMapMat.SetVector("_StarTauZ", new Vector4(atm_tauZ.x, atm_tauZ.y, atm_tauZ.z, 0f));
+        }
+        else
+        {
+            starMapMat.SetVector("_StarAtm", Vector4.zero); //StEAtmosphere を使わないときは減光しない
+        }
         //Debug.Log("starBrt" + 1 * (intensityAll * atmCor / intensityBase));
         starMap.SetPropertyBlock(starMapMat);
     }
@@ -5315,6 +5482,8 @@ namespace StellarEngine_Bodys
         public bool isUseSpike; //回折スパイクを使うか
         public bool isUsePSF; //回折スパイクにPSFテクスチャを使うか
         public Texture2D texture;
+        public Texture2D groundTexture; //地上から見た地表のテクスチャ(正距円筒図法。null なら地表を描かない)
+        public int referenceSurface; //基準面(StarSystemManager.REF_SURFACE_*)
 
         [Header("軌道特性")]
         public PlanetParentTypes parentType;

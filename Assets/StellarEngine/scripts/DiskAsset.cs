@@ -21,7 +21,7 @@ public class DiskAsset : ScriptableObject
     [Header("形")]
     [Tooltip("内側半径(km)")] public double innerRadius = 74500; //km
     [Tooltip("外側半径(km)")] public double outerRadius = 140220; //km
-    [Tooltip("V 軸 1 に当たる厚さ(km)。上下を合わせた全体の厚さで、中心面からの高さはその半分。実行時は外側半径の 1e-4 倍を下限にする(光学的厚さは変わらない)")] public double thickness = 100; //km
+    [Tooltip("V 軸 1 に当たる厚さ(km)。上下を合わせた全体の厚さで、中心面からの高さはその半分")] public double thickness = 100; //km
     [Tooltip("光学的厚さの倍率。A = 1 で V 軸の全体を埋めた柱の、鉛直方向の光学的厚さ(上下の合計)")] public float opticalDepthScale = 1f;
 
     [Header("色・温度")]

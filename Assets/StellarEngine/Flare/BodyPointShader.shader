@@ -51,7 +51,8 @@
 
         struct v2f
         {
-            float2 q : TEXCOORD0; //中心からの位置(光点・光芒それぞれの半径を1とした値)
+            float2 q : TEXCOORD0; //中心からの位置(光点・光芒それぞれの半径を1とした値) × pull。フラグメントで pull で割る
+            float pull : TEXCOORD1; //頂点を引き寄せた倍率(StE_PullToDistance)
             float4 vertex : SV_POSITION;
             UNITY_VERTEX_OUTPUT_STEREO
         };
@@ -89,13 +90,16 @@
         }
 
         //中心から半径 quadHalf(ビュー空間)のQuadを基底 right・up で作る。isVisible が偽なら頂点を1点にまとめて描かない
-        v2f BillboardVert(appdata v, float3 center, float3 right, float3 up, float quadHalf, bool isVisible)
+        //頂点は天体までの距離 dist まで引き寄せる(VRで大きなQuadの角がFarの外に出ないように)
+        v2f BillboardVert(appdata v, float3 center, float dist, float3 right, float3 up, float quadHalf, bool isVisible)
         {
             v2f o;
             UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
             float2 uv = v.uv * 2.0 - 1.0;
-            o.q = uv;
             center += isVisible ? (uv.x * right + uv.y * up) * quadHalf : float3(0, 0, 0);
+            float pull = StE_PullToDistance(center, dist);
+            o.q = uv * pull;
+            o.pull = pull;
             o.vertex = mul(UNITY_MATRIX_P, float4(center, 1.0));
             return o;
         }
@@ -122,14 +126,15 @@
                 float3 right, up;
                 float3 center = BillboardCenter(dist, pixelToView, right, up);
                 bool isVisible = _pointIntensity > 0 && _pointSize > 0;
-                return BillboardVert(v, center, right, up, _pointSize * pixelToView, isVisible);
+                return BillboardVert(v, center, dist, right, up, _pointSize * pixelToView, isVisible);
             }
 
             float4 frag (v2f i, out float outDepth : SV_Depth) : SV_Target
             {
-                float pr2 = dot(i.q, i.q);
+                float2 q = i.q / i.pull;
+                float pr2 = dot(q, q);
                 float core = exp(-pr2 / (2.0 * _coreSigma * _coreSigma));
-                float brightPoint = tex2D(_BrightPointTex, i.q * 0.5 + 0.5).a * _brightPointStrength;
+                float brightPoint = tex2D(_BrightPointTex, q * 0.5 + 0.5).a * _brightPointStrength;
                 float pointLight = (core + brightPoint) * saturate(1.0 - pr2) * _pointIntensity; //縁で0にする(四角く切れるのを防ぐ)
 
                 outDepth = OrderedDepth(i.vertex);
@@ -153,14 +158,14 @@
                 float3 right, up;
                 float3 center = BillboardCenter(dist, pixelToView, right, up);
                 bool isVisible = _glareIntensity > 0 && _glareAngularRadius > 0;
-                return BillboardVert(v, center, right, up, tan(min(_glareAngularRadius, MAX_ANGULAR_RADIUS)) * dist, isVisible);
+                return BillboardVert(v, center, dist, right, up, tan(min(_glareAngularRadius, MAX_ANGULAR_RADIUS)) * dist, isVisible);
             }
 
             float4 frag (v2f i, out float outDepth : SV_Depth) : SV_Target
             {
                 //天体と重なる所(中心から天体の角半径の内側)は、天体の縁と同じ一定の明るさにする(天体の上に明るいスポットが出ないように)
                 float xBody = tan(min(_bodyAngularRadius, MAX_ANGULAR_RADIUS)) / max(tan(min(_glareAngularRadius, MAX_ANGULAR_RADIUS)), 1e-9);
-                float x = saturate(max(length(i.q), xBody));
+                float x = saturate(max(length(i.q / i.pull), xBody));
                 float glare = exp(-x / max(_glareFalloff, 1e-3)) * (1.0 - x) * (1.0 - x) * _glareIntensity;
 
                 outDepth = OrderedDepth(i.vertex);

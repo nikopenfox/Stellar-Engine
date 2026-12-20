@@ -5,7 +5,7 @@
     //    幅 N × 高さ 1、u = 視線の天頂角 / 90°。太陽方向の位相関数と太陽側の透過率は焼き込みで取り除いてある
     //・空の色 = Σ光源 色 × 強さ × LUT(高度で補正した天頂角) × 密度の補正 × 位相関数 × 太陽側の透過率
     //  ・高度で補正した天頂角：観測者の高さでの視線の空気の量(その高さの鉛直方向を1とした比 m)と同じ比になる、海抜0での天頂角
-    //    Chapman 関数の近似(Schüler 2012) c / (c・μ + 1) を逆に解いて μ' = 1/m - 1/c(c = √(惑星半径 / H))
+    //    Chapman 関数を c / ((c - 1)・μ + 1)(c = √(π・惑星半径 / 2H)。真上と水平で厳密)で近似し、逆に解いて μ' = (c/m - 1) / (c - 1)
     //  ・密度の補正：(1 - e^(-実際の視線の光学的厚さ)) / (1 - e^(-海抜0で同じ角度の光学的厚さ))。観測者が高いほど、密度が小さいほど暗くなる
     //  ・位相関数 × 太陽側の透過率：Rayleigh と Mie(Henyey-Greenstein) を _MieRatio で混ぜる。位相関数は等方散乱を1とした値(4π倍)
     //    Rayleigh：散乱は視線上の各高さで起きるので、視線上で積分した透過率(上空ほど太陽光の通る空気が少なく、天頂付近の赤化は弱い)
@@ -26,6 +26,12 @@
     //・消散層の散乱(キーワード _LAYER_SCATTER。負荷が増えるので選べる)：層の τ を消散(吸収 + 散乱)の光学的厚さとし、
     //  単一散乱アルベド ω・非対称係数 g(_AbsorbScatter)で層自身の散乱光を足す(大気より光学的に厚い明るい層を表せる)。
     //  透過率には τ' = (1 - ω g) τ を使う(多重散乱の近似。厚い層の下が真っ暗にならない)。OFF なら従来どおり吸収だけ
+    //・基準面(_SurfaceType。StarSystemManager が観測者の天体の PlanetData.referenceSurface から設定)
+    //  0 固体表面：高度0 = 地表。地表(_GroundTex)を描き、海抜0より下は海抜0とみなす
+    //  1 気圧(1 bar)・2 光学的厚さ(τ = 2/3)：地表を描かず、高度0より下にも同じ指数分布で大気を続け、最も薄い色でも鉛直の光学的厚さが
+    //    STE_FLOOR_TAU になる深さに見えない底を置く(底まで届く視線は飽和するので、黒ではなく厚いガスの散乱光が見える)。
+    //    計算は底を地表とみなした大気にずらして行う(StE_AtmBasics)。2 は天頂の光学的厚さ × 密度を輝度の重みの平均で 2/3 にする
+    //    LUT を引く部分だけは焼いたときの大気(基準面が海抜0)で考えるので、LUT は焼き直さなくてよい
     Properties
     {
         _AtmLUT ("AtmosphereLUT", 2D) = "black" {} //AtmosphereLUTBaker で作る
@@ -74,11 +80,23 @@
         //Scatter：rgb 単一散乱アルベド ω(τ のうち散乱に回る割合)、a 位相関数の非対称係数 g
         //ON では、透過率に使う τ を τ' = (1 - ω g) τ に縮め(多重散乱の近似)、層自身の散乱光を足す。ω = 0 なら吸収だけの層と同じ
         [Toggle(_LAYER_SCATTER)] _LayerScatter ("Layer Scatter", Float) = 0
+        //デバッグ表示(調査用。通常は OFF)。Mode 1：無限大・NaN、Mode 2：負の値 になった中間値を色で表示する
+        //  R：Rayleigh の前半、G：Rayleigh の後半、B：太陽側の光学的厚さ、明るい白：空の色、シアン：密度の比の c、黄：視線の光学的厚さ
+        [Toggle(_STE_DEBUG)] _DebugView ("Debug View", Float) = 0
+        [Enum(NonFinite,1,Negative,2)] _DebugMode ("Debug Mode", Float) = 1
         _ScatterBrightness ("Scatter Brightness", Float) = 1 //層の散乱光の明るさ(物理モードの LUT の明るさに揃える)
         _AbsorbScatter0 ("Absorb Scatter 0", Vector) = (0,0,0,0)
         _AbsorbScatter1 ("Absorb Scatter 1", Vector) = (0,0,0,0)
         _AbsorbScatter2 ("Absorb Scatter 2", Vector) = (0,0,0,0)
         _AbsorbScatter3 ("Absorb Scatter 3", Vector) = (0,0,0,0)
+
+        //地表(視線が地面に当たる所に描く。StarSystemManager が観測者の天体の PlanetData.groundTex から設定する)
+        //テクスチャは正距円筒図法(中心が緯度0・経度0、右が東、上が北)。Wrap Mode は U を Repeat にする(経度±180°の継ぎ目)
+        _SurfaceType ("Surface Type (0 Solid / 1 Pressure / 2 Optical Depth)", Float) = 0 //基準面(StarSystemManager が設定)。1・2 は地表を描かず、高度0より下にも大気が続く
+        [MaterialToggle] _GroundEnable ("Ground Enable", Float) = 0 //0 なら地表を描かない(テクスチャのない天体)
+        [NoScaleOffset] _GroundTex ("Ground Texture (Equirectangular)", 2D) = "black" {}
+        _GroundLatLon ("Ground Lat/Lon (deg)", Vector) = (0,0,0,0) //x 真下の緯度、y 真下の経度(StarSystemManager が設定)
+        _GroundBrightness ("Ground Brightness", Float) = 1 //地表の明るさの倍率(仮の陰影用)
     }
     SubShader
     {
@@ -93,6 +111,7 @@
             #pragma fragment frag
             #pragma target 3.0
             #pragma shader_feature_local _LAYER_SCATTER
+            #pragma shader_feature_local _STE_DEBUG
 
             #include "UnityCG.cginc"
             #include "../Shaders/StEObserver.cginc" //観測者の見え方(感度・プルキンエ現象・白への飽和・明るさの上限)
@@ -139,6 +158,69 @@
 
             #include "StEAtmosphereCommon.cginc" //大気の計算(宇宙から見た惑星の大気 CelestialRenderer_New と共通)
 
+            float _GroundEnable;
+            float _DebugMode; //デバッグ表示の種類(_STE_DEBUG のときだけ使う)
+            sampler2D _GroundTex;
+            float4 _GroundLatLon;
+            float _GroundBrightness;
+
+            /// 観測者(up = (0,1,0)、地面からの高さ h0、H 単位)から向き dir の視線が地面(半径 X)に当たる点の、惑星の中心からの向き
+            /// 当たらない視線は地平線の接点の向きを返す(画素の間で連続にして、テクスチャの勾配を分岐の外で求めるため)
+            float3 GroundHitNormal(float3 dir, float h0, float X, out bool isHit)
+            {
+                float mu = dir.y;
+                float rObs = X + h0;
+                float tHit = StE_GroundHitDistance(X, h0, mu); //桁落ちしない形(StEAtmosphereCommon.cginc)
+                isHit = tHit >= 0;
+                //当たらない視線は最も近づく点(上向きは観測者の真下)。画素の間で連続にして、テクスチャの勾配を分岐の外で求めるため
+                float t = isHit ? tHit : max(-rObs * mu, 0.0);
+                return normalize(float3(0, rObs, 0) + dir * t);
+            }
+
+            /// 惑星の中心からの向き n(ワールド)を、地表のテクスチャの UV(正距円筒図法)にする
+            /// 真下(ワールドの +y)が緯度 φ・経度 λ(_GroundLatLon)の点、北はワールドの -z(空の回転 RotationSet と同じ向き)
+            /// ワールド → 惑星に固定した座標：Ry(-λ) × Rx(90° - φ)(StarSystemManager の view_surfaceQUnity の逆。自転のヨーイングは含まない)
+            /// 惑星に固定した座標では、緯度 φ・経度 λ の点は (-cosφ sinλ, sinφ, cosφ cosλ)
+            float2 GroundUV(float3 n)
+            {
+                float2 latLon = radians(_GroundLatLon.xy);
+                float sinP, cosP, sinL, cosL;
+                sincos(latLon.x, sinP, cosP);
+                sincos(latLon.y, sinL, cosL);
+
+                //Rx(90° - φ)
+                float y1 = n.y * sinP - n.z * cosP;
+                float z1 = n.y * cosP + n.z * sinP;
+                //Ry(-λ)
+                float3 b = float3(n.x * cosL - z1 * sinL, y1, n.x * sinL + z1 * cosL);
+
+                float lat = asin(clamp(b.y, -1.0, 1.0));
+                float lon = atan2(-b.x, b.z);
+                return float2(lon / UNITY_TWO_PI + 0.5, lat / UNITY_PI + 0.5);
+            }
+
+            /// 地表の輝度(仮：テクスチャの色をアルベドとしたランバート面。光学特性は後で差し替える)
+            /// 単位は空と同じ(放射照度 F の 1/(4π))。ランバート面の輝度 アルベド × F cosθ / π はその 4 倍
+            /// 視線側の透過率を掛けた値を返す(手前の大気の散乱光は別に足す)
+            float3 GroundRadiance(float3 n, float3 dir, float h0, float3 albedo)
+            {
+                float3 irradiance = 0;
+                [unroll]
+                for (int k = 0; k < MAX_LIGHT_SOURCE; k++)
+                {
+                    float3 lightDir;
+                    float3 lightCol;
+                    float intensity;
+                    if (!StE_GetAtmLight(k, lightDir, lightCol, intensity)) { continue; }
+
+                    float ndotl = dot(n, lightDir);
+                    if (ndotl <= 0) { continue; }
+                    irradiance += StE_Finite(lightCol * intensity * ndotl * StE_GroundSunTransmittance(n, lightDir));
+                }
+                float3 viewTrans = StE_GroundViewTransmittance(dir, float3(0, 1, 0), h0, n);
+                return StE_Finite(albedo * irradiance * viewTrans * 4.0 * _GroundBrightness);
+            }
+
             v2f vert (appdata v)
             {
                 v2f o;
@@ -154,11 +236,54 @@
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
 
                 float3 dir = normalize(i.viewDir);
-                float H = max(_ScaleHeight, 1e-3);
-                float h0 = max(0.0, (_WorldSpaceCameraPos.y - _SeaLevelY) * _AltitudeScale * 0.001) / H; //観測者の高さ / H
+
+                //大気の座標(固体表面のない天体は見えない底が基準。X は底の半径、Xref - X が基準面から底までの深さ)
+                float H, X, density;
+                float3 tauZ;
+                StE_AtmBasics(H, X, tauZ, density);
+                float floorH = max(_PlanetRadius, 1.0) / H - X;
+
+                //観測者の高さ / H(底から)。固体表面なら海抜0より下は海抜0、それ以外は高度0より下でも底まで大気の中
+                float alt = (_WorldSpaceCameraPos.y - _SeaLevelY) * _AltitudeScale * 0.001 / H;
+                float h0 = max(0.0, alt + floorH);
 
                 //観測者は惑星の中心の真上(鉛直上向きはワールドの y)
-                float3 col = StE_AtmRadiance(dir, float3(0, 1, 0), h0);
+                float3 col = StE_AtmRadiance(dir, float3(0, 1, 0), h0); //地面に当たる視線は地面までの散乱光
+
+                //地表：視線が地面に当たる点を緯度・経度にしてテクスチャを読む
+                //経度 ±180° の継ぎ目で UV が跳ぶので、継ぎ目をずらした u と比べて小さい方の勾配を使う(ミップの線が出ないように)
+                //勾配は分岐の外で求める(分岐の中の ddx・ddy は不定)
+                //固体表面のない天体(_SurfaceType ≠ 0)は地表を描かない(底は光学的に厚く見えないので、黒ではなく大気の散乱光だけになる)
+                bool isGroundHit;
+                float3 n = GroundHitNormal(dir, h0, X, isGroundHit);
+                float2 uv = GroundUV(n);
+                float2 uvDx = ddx(uv);
+                float2 uvDy = ddy(uv);
+                float uSeam = frac(uv.x + 0.5);
+                float uSeamDx = ddx(uSeam);
+                float uSeamDy = ddy(uSeam);
+                uvDx.x = abs(uSeamDx) < abs(uvDx.x) ? uSeamDx : uvDx.x;
+                uvDy.x = abs(uSeamDy) < abs(uvDy.x) ? uSeamDy : uvDy.x;
+                if (_GroundEnable > 0.5 && _SurfaceType < 0.5 && isGroundHit)
+                {
+                    float3 albedo = tex2Dgrad(_GroundTex, uv, uvDx, uvDy).rgb;
+                    col += GroundRadiance(n, dir, h0, albedo);
+                }
+#ifdef _STE_DEBUG
+                //デバッグ表示：記録した中間値の異常を色で出す(異常のない所は通常の色を暗くして出す)
+                {
+                    uint f = g_StEDebugFlags >> (_DebugMode > 1.5 ? 8 : 0);
+                    float3 dbg = 0;
+                    if (f & 1u) { dbg += float3(1, 0, 0); } //Rayleigh の前半
+                    if (f & 2u) { dbg += float3(0, 1, 0); } //Rayleigh の後半
+                    if (f & 4u) { dbg += float3(0, 0, 1); } //太陽側の光学的厚さ
+                    if (f & 8u) { dbg += float3(1, 1, 1); } //空の色
+                    if (f & 16u) { dbg += float3(0, 1, 1); } //密度の比の c
+                    if (f & 32u) { dbg += float3(1, 1, 0); } //視線の光学的厚さ
+                    if (any(dbg > 0)) { return float4(saturate(dbg), 1.0); }
+                    return float4(StE_ObserverSky(col * _Exposure * _Brightness) * 0.2, 1.0);
+                }
+#endif
                 return float4(StE_ObserverSky(col * _Exposure * _Brightness), 1.0); //空は WhiteKnee の圧縮をしない
             }
             ENDCG

@@ -20,15 +20,22 @@ MonoBehaviour:
     rad: 1287749
     teff: 8700
     lum: 17.6
+    referenceSurface: 2
     isUseSolarUnit: 0
+    isUseSpike: 1
+    isUsePSF: 1
   planetDatas:
   - name: Arkia
     nameJP: 
+    bodyType: 0
+    referenceSurface: 0
     tex: {fileID: 2800000, guid: 7736526e289e59b499197b1cdb963fb0, type: 3}
     texMeanColor: {r: 1, g: 1, b: 1, a: 0}
     smaInputType: 0
     mrInputType: 3
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: Lumium
     lightReferenceBodys: []
     isUseOcclusion: 1
@@ -48,24 +55,19 @@ MonoBehaviour:
     isTidalLock: 0
     obliquity: 0
     hapke: 0.20499999821186066
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 11400000, guid: 98df1745e6a99294cb027d94ba83069c, type: 2}
   - name: Mono
     nameJP: 
+    bodyType: 0
+    referenceSurface: 0
     tex: {fileID: 2800000, guid: a0a6cc63c9df6f046a71797343799ee9, type: 3}
     texMeanColor: {r: 0.9245283, g: 0.8458962, b: 0.33434182, a: 0}
     smaInputType: 1
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: Arkia
     lightReferenceBodys: []
     isUseOcclusion: 1
@@ -85,24 +87,19 @@ MonoBehaviour:
     isTidalLock: 1
     obliquity: 0
     hapke: 0.20499999821186066
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 0}
   - name: Nalu
     nameJP: 
+    bodyType: 0
+    referenceSurface: 0
     tex: {fileID: 2800000, guid: d7a1b69fc1fff98449c9cd3416086da1, type: 3}
     texMeanColor: {r: 0.38269836, g: 0.67618626, b: 0.9433962, a: 0}
     smaInputType: 1
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: Arkia
     lightReferenceBodys: []
     isUseOcclusion: 1
@@ -122,24 +119,19 @@ MonoBehaviour:
     isTidalLock: 1
     obliquity: 0
     hapke: 0.20499999821186066
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 0}
   - name: Ebolg
     nameJP: 
+    bodyType: 0
+    referenceSurface: 0
     tex: {fileID: 2800000, guid: d7a1b69fc1fff98449c9cd3416086da1, type: 3}
     texMeanColor: {r: 0.38269836, g: 0.67618626, b: 0.9433962, a: 0}
     smaInputType: 0
     mrInputType: 3
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: 
     lightReferenceBodys: []
     isUseOcclusion: 0
@@ -159,24 +151,19 @@ MonoBehaviour:
     isTidalLock: 1
     obliquity: 0
     hapke: 0.20499999821186066
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 11400000, guid: 98df1745e6a99294cb027d94ba83069c, type: 2}
   - name: Twain
     nameJP: 
+    bodyType: 0
+    referenceSurface: 0
     tex: {fileID: 2800000, guid: 7219f707656bdee47ac026e9e50b35c9, type: 3}
     texMeanColor: {r: 0.7528214, g: 0.37254906, b: 1, a: 0}
     smaInputType: 0
     mrInputType: 3
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: 
     lightReferenceBodys: []
     isUseOcclusion: 0
@@ -196,15 +183,8 @@ MonoBehaviour:
     isTidalLock: 1
     obliquity: 0
     hapke: 0.15600000321865082
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 11400000, guid: d15cb5e3b8dfa2c4ba2635aaa66e6e45, type: 2}
+  baryCenterDatas: []
+  diskDatas: []
   testFloat: 0
