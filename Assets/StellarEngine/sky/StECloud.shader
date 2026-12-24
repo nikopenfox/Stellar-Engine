@@ -16,7 +16,9 @@
     //    焼き込んでいない雲マップ(_CloudForm.w = 0)は σ がわからないので、ミップの段数で幅を広げる(CLOUD_LOD_SPREAD)
     //    高さ方向の分布は smoothstep の積分の閉じた式(CloudProfileIntegral)で、小区間の両端の高さの間を正確に平均する
     //    (点で読むと縁の当たり外れで段ができ、縞に見えるため。視線の最も低い点をまたぐ小区間は 2 つに分ける)。
-    //    光源側の雲の光学的厚さは、雲マップの値 × 柱の雲頂までの分布の積分 / cos(光源の天頂角) で近似する(光源側のレイマーチはしない)
+    //    光源側の雲の光学的厚さは、雲マップの値 × 柱の雲頂までの分布の積分 / cos(光源の天頂角) で近似する(光源側のレイマーチはしない)。
+    //    小区間の両端で求めてその間は直線とみなし、小区間の中の散乱光を解析的に積分する(StEDisk の体積描画と同じ。光学的に厚い雲では
+    //    散乱光が光源側の表面の薄い層から来るので、中央の 1 点で読むと小区間の区切りに沿った水平な線になる)
     //・柱の形：雲頂の高さは、層の厚さ × lerp(1, √(閾値からの雲マップの高さ), roundness) × lerp(1, 2 × フラクタルノイズ, ノイズの強さ)(_CloudForm)。
     //    閾値からの高さ = (A - (1 - 被覆率)) / 被覆率。被覆率の smoothstep の後の値は縁のすぐ内側で 1 に張り付き、平らな柱になるので使わない。
     //    雲底は平らで、縁ほど雲頂が低い(側面が鉛直に切り立たない)。roundness = 0・ノイズ 0 で鉛直な柱(オーロラ向き。docs/aurora_memo.md)
@@ -547,25 +549,37 @@
                     float4 col;
                     CloudSampleMap(CloudUV(p, Rref), lodS, 1.0 - smoothstep(0.6 * maxDist, maxDist, t), cov, col);
                     float dens = cov > 0 ? cov * CloudProfileAvg(ta, tb, ha, hb, rObs, mu, hObs, col) : 0.0;
+                    float hS = ha; //小区間の始点の高さ
                     ta = tb;
                     ha = hb;
                     if (dens <= 0) { continue; }
 
                     float tauStep = sigma * dens * dt;
-                    //光源側：小区間の中央からその柱の雲頂までの鉛直の光学的厚さ(雲マップの値は上まで同じとみなす。高さ方向は分布の積分の差)
-                    float above = sigma * cov * max(CloudProfileIntegral(col.y, col) - CloudProfileIntegral(h, col), 0.0) * sunTauScale;
+                    float a = 1.0 - exp(-min(tauStep, MAX_EXPONENT));
+                    //光源側：小区間の両端からその柱の雲頂までの鉛直の光学的厚さ(雲マップの値は上まで同じとみなす。高さ方向は分布の積分の差)
+                    //その間は直線とみなし、小区間の中の散乱光を解析的に積分する(StEDisk の体積描画と同じ)。
+                    //光学的に厚い雲では散乱光のほとんどが光源側の表面の薄い層から来るので、中央の 1 点で光源側の減衰を読むと、
+                    //どの小区間の中央が雲頂の近くに来るかで明るさが跳び、小区間の区切りに沿った水平な線になっていた
+                    float colTop = CloudProfileIntegral(col.y, col);
+                    float aboveS = sigma * cov * max(colTop - CloudProfileIntegral(hS, col), 0.0) * sunTauScale;
+                    float aboveE = sigma * cov * max(colTop - CloudProfileIntegral(hb, col), 0.0) * sunTauScale;
                     float3 inScatter = 0;
                     [unroll]
                     for (int k2 = 0; k2 < MAX_LIGHT_SOURCE; k2++)
                     {
-                        inScatter += lightIn[k2] * exp(-min(above / max(cosSunR[k2], CLOUD_MIN_COS_SUN), MAX_EXPONENT));
+                        float invCos = 1.0 / max(cosSunR[k2], CLOUD_MIN_COS_SUN);
+                        float tauA = aboveS * invCos;
+                        float tauB = aboveE * invCos;
+                        //∫0^ℓ ρ e^(-ρs) e^(-(τA + (τB - τA) s / ℓ)) ds = e^(-τA) τK (1 - e^(-x)) / x、x = τK + τB - τA(τK = ρℓ)
+                        float x = tauStep + tauB - tauA;
+                        float gK = abs(x) < 1e-4 ? tauStep * (1.0 - 0.5 * x) : tauStep * (1.0 - exp(-clamp(x, -MAX_EXPONENT, MAX_EXPONENT))) / x;
+                        inScatter += lightIn[k2] * (exp(-min(tauA, MAX_EXPONENT)) * gK);
                     }
-                    //環境光：雲の下側ほど弱い(上から来る空の光が雲を通る分)
+                    //環境光：雲の下側ほど弱い(上から来る空の光が雲を通る分。小区間の不透明度を掛ける)
                     float hFrac = saturate((h - col.x) / max(col.y - col.x, 1e-3));
-                    inScatter += ambient * (0.5 + 0.5 * hFrac);
+                    inScatter += ambient * (0.5 + 0.5 * hFrac) * a;
 
-                    float a = 1.0 - exp(-min(tauStep, MAX_EXPONENT));
-                    radiance += trans * albedo * inScatter * a;
+                    radiance += trans * albedo * StE_Finite(inScatter);
                     trans *= 1.0 - a;
                 }
 #else
