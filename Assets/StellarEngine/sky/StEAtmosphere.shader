@@ -43,6 +43,8 @@
         _Density ("Density", Float) = 1 //密度の倍率(StarSystemManager の atmOpacity)
         _SeaLevelY ("SeaLevelY(Unity)", Float) = 0 //海抜0のワールドのy
         _AltitudeScale ("AltitudeScale(m/Unity)", Float) = 1 //ワールドの1を何mとするか
+        [Toggle] _UseObserverY ("UseObserverY", Float) = 0 //1: 観測者の高さを _ObserverY から求める(StarSystemManager が天球 cSphere の y を設定)。0: カメラの y
+        _ObserverY ("ObserverY(Unity)", Float) = 0 //観測者(天球 cSphere)のワールドの y
         _Exposure ("Exposure", Float) = 1
         _Brightness ("Brightness", Float) = 1 //全体の明るさ(StarSystemManagerが設定)
 
@@ -95,7 +97,7 @@
         _SurfaceType ("Surface Type (0 Solid / 1 Pressure / 2 Optical Depth)", Float) = 0 //基準面(StarSystemManager が設定)。1・2 は地表を描かず、高度0より下にも大気が続く
         [MaterialToggle] _GroundEnable ("Ground Enable", Float) = 0 //0 なら地表を描かない(テクスチャのない天体)
         [NoScaleOffset] _GroundTex ("Ground Texture (Equirectangular)", 2D) = "black" {}
-        _GroundLatLon ("Ground Lat/Lon (deg)", Vector) = (0,0,0,0) //x 真下の緯度、y 真下の経度(StarSystemManager が設定)
+        _GroundLatLon ("Ground Lat/Lon (deg)", Vector) = (0,0,0,0) //x 真下の緯度、y 真下の経度、z 観測者の回転の水平方向(StarSystemManager が設定)
         _GroundBrightness ("Ground Brightness", Float) = 1 //地表の明るさの倍率(仮の陰影用)
     }
     SubShader
@@ -131,6 +133,8 @@
 
             float _SeaLevelY;
             float _AltitudeScale;
+            float _UseObserverY;
+            float _ObserverY;
             float _Exposure;
             float _Brightness;
 
@@ -188,6 +192,11 @@
                 sincos(latLon.x, sinP, cosP);
                 sincos(latLon.y, sinL, cosL);
 
+                //観測者の回転(水平方向)を戻す：Ry(z)。天球はこの逆に回っている(StarSystemManager の obs_rotation)
+                float sinH, cosH;
+                sincos(radians(_GroundLatLon.z), sinH, cosH);
+                n = float3(n.x * cosH + n.z * sinH, n.y, -n.x * sinH + n.z * cosH);
+
                 //Rx(90° - φ)
                 float y1 = n.y * sinP - n.z * cosP;
                 float z1 = n.y * cosP + n.z * sinP;
@@ -244,7 +253,9 @@
                 float floorH = max(_PlanetRadius, 1.0) / H - X;
 
                 //観測者の高さ / H(底から)。固体表面なら海抜0より下は海抜0、それ以外は高度0より下でも底まで大気の中
-                float alt = (_WorldSpaceCameraPos.y - _SeaLevelY) * _AltitudeScale * 0.001 / H;
+                //高さは天球(cSphere)の y で決める(シーンビュー・ベイクでもカメラによらずプレイモードと同じ空になる。Manager の UpdateAtmParams と同じ点)
+                float obsY = _UseObserverY > 0.5 ? _ObserverY : _WorldSpaceCameraPos.y;
+                float alt = (obsY - _SeaLevelY) * _AltitudeScale * 0.001 / H;
                 float h0 = max(0.0, alt + floorH);
 
                 //観測者は惑星の中心の真上(鉛直上向きはワールドの y)

@@ -1,0 +1,38 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 5402a0d7ae21c6a4eb66000f01e3d055, type: 3}
+  m_Name: SkyLightmapBakeData
+  m_EditorClassIdentifier: 
+  mode: 1
+  lightingData: {fileID: 112000000, guid: 398e61bfd7ca4ba48ab439d4e23dcee5, type: 2}
+  indoorLightmaps:
+  - {fileID: 2800000, guid: 5571254cb710ec3439ed9141c696e5bf, type: 3}
+  indoorHashes:
+  - 1A-F4-71-58-36-DB-B1-E4-94-B4-69-79-DF-CF-EE-E1
+  settings: "\u89E3\u50CF\u5EA6 10.0\u3001\u6700\u5927\u30B5\u30A4\u30BA 1024\u3001\u7A7A\u306E\u30B5\u30F3\u30D7\u30EB\u6570
+    1024\u3001\u53CD\u5C04 2 \u56DE"
+  sceneName: VRCDefaultWorldScene
+  samples:
+  - label: "\u663C"
+    slot: 1
+    sDate: 49038799
+    sunAltitude: 90
+    sunDir: {x: -0.0002514152, y: 1, z: 0}
+    ambient: {r: 0.23467539, g: 0.14420478, b: 0.22650854, a: 0}
+    openSky: {x: 0.2832986, y: 0.26495272, z: 0.2589912}
+    lightmaps:
+    - {fileID: 2800000, guid: e7bc6a6d40d94fe42a65946adc70cd96, type: 3}
+  renderers:
+  - objectId: GlobalObjectId_V1-2-a2586e0b95acb524fa65e55c634988fc-7606902903243430485-0
+    lightmapIndex: 0
+    originalMaterials:
+    - {fileID: 2100000, guid: f9986e76fd64e774fa5053ccb92969c7, type: 2}

@@ -40,6 +40,7 @@ Shader "StellarEngine/StEDisk"
     float4 _DiskAtm;      // rgb: 観測者の大気の透過(色 × 減光)× 明るさの倍率
     float _DiskExposure;  // 中心天体の露出(ダイナミックレンジ・下限の補正・planetBrightness)
     float _DiskVolumeAll; // 1: 全体を体積描画
+    float4 _DiskGround;   // 地上から見る円盤(観測者のいる天体の円盤): xyz 観測者より上の鉛直の光学的厚さ・w Chapman 関数の近似の c(0 なら使わない)
     float _VolumeMu;
     float _ShadowSoft;
     float _MinPixel; // 体積描画の厚さの下限(画素。横から見たときに細すぎてちらつくのを防ぐ)
@@ -519,6 +520,15 @@ Shader "StellarEngine/StEDisk"
 
         float3 L = res.radiance * _DiskAtm.rgb;
         float S = res.refLevel * Lum(_DiskAtm.rgb);
+        if (_DiskGround.w > 0)
+        {
+            // 地上から見るとき: 視線ごとの大気の透過率(空気の量は Chapman 関数を c/((c−1)μ+1) で近似。地平線より下は地平線の値)
+            float c = _DiskGround.w;
+            float mu = max(dirW.y, 0);
+            float3 tg = exp(-min(_DiskGround.xyz * (c / ((c - 1) * mu + 1)), DISK_MAX_EXP));
+            L *= tg;
+            S *= Lum(tg);
+        }
         float3 c = S > 1e-30 ? L * (LogScaling(S) / S) : 0;
         o.col = float4(StE_ObserverOutput(c * _DiskExposure * _DiskTint.rgb), 0);
         return o;

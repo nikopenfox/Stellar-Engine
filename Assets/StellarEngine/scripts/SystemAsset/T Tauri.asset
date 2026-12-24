@@ -1,0 +1,35 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 25a58ae1e3c3e514aad04d8662f20307, type: 3}
+  m_Name: T Tauri
+  m_EditorClassIdentifier: 
+  starDatas:
+  - name: T Tauri N
+    nameJP: 
+    specClass: 
+    mass: 2.4
+    rad: 2.89
+    teff: 5112
+    lum: 5.11
+    referenceSurface: 2
+    isUseSolarUnit: 1
+    isUseSpike: 1
+    isUsePSF: 1
+  planetDatas: []
+  baryCenterDatas: []
+  diskDatas:
+  - name: CircumStellarDisk
+    hostBody: T Tauri N
+    disk: {fileID: 11400000, guid: a702c51807a3fce48bfef5aec546a436, type: 2}
+    inclination: 0
+    ascendingNode: 0
+  testFloat: 0

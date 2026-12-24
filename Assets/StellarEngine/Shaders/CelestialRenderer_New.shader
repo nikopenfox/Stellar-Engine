@@ -172,6 +172,8 @@ Shader "Custom/CelestialRenderer_New"
             sampler2D _MainTex;
             float4 _MainTex_ST;
             fixed4 _Color;
+            //テクスチャの座標(StarSystemManager.SetBodyFrame)。ワールド → 天体に固定した座標の行。X の w = 1 で有効(未設定ならメッシュの UV)
+            float4 _BodyFrameX, _BodyFrameY, _BodyFrameZ;
 
             v2f vert (appdata v)
             {
@@ -232,7 +234,23 @@ Shader "Custom/CelestialRenderer_New"
 
                 diffuse *= _lightColor.rgb;
 
-                fixed4 col = tex2D(_MainTex, i.uv);
+                fixed4 col;
+                if (_BodyFrameX.w > 0.5)
+                {
+                    //天体に固定した座標での向きから、空の地表(StEAtmosphere の GroundUV)と同じ正距円筒図法の UV を求める(中心が緯度0・経度0、右が東)
+                    float3 b = float3(dot(_BodyFrameX.xyz, n), dot(_BodyFrameY.xyz, n), dot(_BodyFrameZ.xyz, n));
+                    float2 uvB = float2(atan2(-b.x, b.z) / UNITY_TWO_PI + 0.5, asin(clamp(b.y, -1.0, 1.0)) / UNITY_PI + 0.5);
+                    //経度 ±180° の継ぎ目：ずらした u との小さい方の勾配を使う
+                    float2 dx = ddx(uvB), dy = ddy(uvB);
+                    float2 uvS = float2(frac(uvB.x + 0.5), uvB.y);
+                    float2 dxS = ddx(uvS), dyS = ddy(uvS);
+                    if (dot(dxS, dxS) + dot(dyS, dyS) < dot(dx, dx) + dot(dy, dy)) { dx = dxS; dy = dyS; }
+                    col = tex2Dgrad(_MainTex, uvB, dx, dy);
+                }
+                else
+                {
+                    col = tex2D(_MainTex, i.uv);
+                }
                 float3 rgb = (diffuse + opposition) * col.rgb * _Color.rgb * _surfaceB * _brightness2 * viewTrans;
                 float4 tex = float4(rgb, 1.0) + _localAmbientLight;
                 //描画順が設定されていれば、天体全体を描画順の深度値にする

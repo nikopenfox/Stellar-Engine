@@ -62,6 +62,7 @@ public class StarSystemUIManager : UdonSharpBehaviour
     private const string DISPLAY1_NAME = "Display1";
     private const string DISPLAY2_NAME = "Display2";
     private const double DISTANCE_AU_THRESHOLD = 0.05; //距離がこれ(AU)未満なら km か m で出す
+    private const double LIGHT_YEAR_KM = 9.4607305E+12; //1光年(km)
 
     private float updateTimer;
     void Start()
@@ -210,6 +211,17 @@ public class StarSystemUIManager : UdonSharpBehaviour
         {
             bool isLanded = mn.isLanded != null && pi < mn.isLanded.Length && mn.isLanded[pi];
 
+            //他の星系の惑星は計算していないので、質量と半径だけを出す
+            if (!mn.IsPlanetInCurrentSystem(pi))
+            {
+                bodyDisplay1.text = "名前\n質量\n半径\n距離";
+                bodyDisplay2.text = mn.name_planet[pi]
+                    + "\n" + FormatValue(mn.mass_planet, pi, 1.0 / (scale * scale * scale), "0.000E+00", " kg")
+                    + "\n" + FormatValue(mn.rad_planet, pi, 1.0 / scale, "#,0", " km")
+                    + "\n別の星系の天体";
+                return;
+            }
+
             //distance_planet はスケール済みkm
             double distKm = (mn.distance_planet != null && pi < mn.distance_planet.Length) ? mn.distance_planet[pi] / scale : -1;
 
@@ -273,10 +285,11 @@ public class StarSystemUIManager : UdonSharpBehaviour
         return magn.ToString("0.00") + " 等";
     }
 
-    //距離(km)を、0.05AU 以上なら AU、1km 以上なら km、それ未満なら m で出す
+    //距離(km)を、0.1光年 以上なら 光年、0.05AU 以上なら AU、1km 以上なら km、それ未満なら m で出す
     private string FormatDistance(double km, double auKm)
     {
         if (km < 0) { return "-"; }
+        if (km >= LIGHT_YEAR_KM * 0.1) { return (km / LIGHT_YEAR_KM).ToString("0.000") + " 光年"; }
         if (auKm > 0 && km >= auKm * DISTANCE_AU_THRESHOLD) { return (km / auKm).ToString("0.0000") + " AU"; }
         if (km >= 1.0) { return km.ToString("#,0") + " km"; }
         return (km * 1000.0).ToString("#,0") + " m";
@@ -365,7 +378,7 @@ public class StarSystemUIManager : UdonSharpBehaviour
         {
             bool isLanded = mn.isLanded != null && i < mn.isLanded.Length && mn.isLanded[i];
             double obsMagn = mn.GetObsMagnitudePlanet(i);
-            bool isShow = isUseMarker && !isLanded && IsMarkerMagnVisible(obsMagn);
+            bool isShow = isUseMarker && !isLanded && mn.IsPlanetInCurrentSystem(i) && IsMarkerMagnVisible(obsMagn);
             SetMarkerVisible(marker_planet[i], markerVisible_planet, i, isShow);
             if (!isShow) { continue; }
 

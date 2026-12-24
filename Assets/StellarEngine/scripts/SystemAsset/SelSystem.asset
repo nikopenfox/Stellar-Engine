@@ -68,7 +68,7 @@ MonoBehaviour:
     mrInputType: 0
     isUseLight: 1
     isUseSpike: 0
-    isUsePSF: 0
+    isUsePSF: 1
     parentBody: Sel
     lightReferenceBodys:
     - Sel

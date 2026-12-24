@@ -20,6 +20,7 @@ MonoBehaviour:
     rad: 0.936
     teff: 5636
     lum: 0.84
+    referenceSurface: 2
     isUseSolarUnit: 1
     isUseSpike: 1
     isUsePSF: 1
@@ -30,12 +31,15 @@ MonoBehaviour:
     rad: 0.338
     teff: 3357
     lum: 0.014
+    referenceSurface: 2
     isUseSolarUnit: 1
     isUseSpike: 1
     isUsePSF: 1
   planetDatas:
   - name: Kepler-47b
     nameJP: 
+    bodyType: 0
+    referenceSurface: 0
     tex: {fileID: 2800000, guid: 1f4e85482dea15b47af3bdfe8d28dbb5, type: 3}
     texMeanColor: {r: 0.40101254, g: 0.66208076, b: 0.9308176, a: 0}
     smaInputType: 0
@@ -62,19 +66,12 @@ MonoBehaviour:
     isTidalLock: 1
     obliquity: 0
     hapke: 0
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 11400000, guid: 98df1745e6a99294cb027d94ba83069c, type: 2}
   - name: Kepler-47c
     nameJP: 
+    bodyType: 0
+    referenceSurface: 0
     tex: {fileID: 2800000, guid: 1f4e85482dea15b47af3bdfe8d28dbb5, type: 3}
     texMeanColor: {r: 0.7327044, g: 0.88165474, b: 1, a: 0}
     smaInputType: 0
@@ -101,19 +98,12 @@ MonoBehaviour:
     isTidalLock: 0
     obliquity: 0
     hapke: 0
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 11400000, guid: 98df1745e6a99294cb027d94ba83069c, type: 2}
   - name: Kepler-47d
     nameJP: 
+    bodyType: 0
+    referenceSurface: 0
     tex: {fileID: 2800000, guid: 1f4e85482dea15b47af3bdfe8d28dbb5, type: 3}
     texMeanColor: {r: 1, g: 1, b: 1, a: 0}
     smaInputType: 0
@@ -140,17 +130,8 @@ MonoBehaviour:
     isTidalLock: 0
     obliquity: 0
     hapke: 0
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 11400000, guid: 98df1745e6a99294cb027d94ba83069c, type: 2}
   baryCenterDatas:
   - name: Kepler-47
     bodyA: Kepler-47A
@@ -168,4 +149,5 @@ MonoBehaviour:
     parentArgOfPeri: 0
     parentPeriodInputType: 0
     parentOrbitalPeriod: 0
+  diskDatas: []
   testFloat: 0

@@ -20,15 +20,22 @@ MonoBehaviour:
     rad: 690000
     teff: 5780
     lum: 1
+    referenceSurface: 2
     isUseSolarUnit: 0
+    isUseSpike: 1
+    isUsePSF: 1
   planetDatas:
   - name: Mercury
     nameJP: 
+    bodyType: 0
+    referenceSurface: 0
     tex: {fileID: 2800000, guid: 5c26e5fbb4937e44883e7ba816fb3085, type: 3}
     texMeanColor: {r: 1, g: 1, b: 1, a: 0}
     smaInputType: 0
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: 
     lightReferenceBodys: []
     isUseOcclusion: 1
@@ -48,24 +55,19 @@ MonoBehaviour:
     isTidalLock: 0
     obliquity: 0
     hapke: 1
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 0}
   - name: Venus
     nameJP: 
-    tex: {fileID: 0}
+    bodyType: 0
+    referenceSurface: 0
+    tex: {fileID: 2800000, guid: 280e3bf22f06f274fa12e43940e06e2c, type: 3}
     texMeanColor: {r: 1, g: 1, b: 1, a: 0}
     smaInputType: 0
     mrInputType: 3
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: Sun
     lightReferenceBodys: []
     isUseOcclusion: 1
@@ -85,24 +87,19 @@ MonoBehaviour:
     isTidalLock: 0
     obliquity: 0
     hapke: 0
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 11400000, guid: d15cb5e3b8dfa2c4ba2635aaa66e6e45, type: 2}
   - name: Earth
     nameJP: 
-    tex: {fileID: 0}
+    bodyType: 0
+    referenceSurface: 0
+    tex: {fileID: 2800000, guid: 8d2842913538c6440a01b669af74f9e6, type: 3}
     texMeanColor: {r: 1, g: 1, b: 1, a: 0}
     smaInputType: 0
     mrInputType: 3
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: 
     lightReferenceBodys: []
     isUseOcclusion: 1
@@ -122,24 +119,19 @@ MonoBehaviour:
     isTidalLock: 0
     obliquity: 0
     hapke: 0
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 11400000, guid: 98df1745e6a99294cb027d94ba83069c, type: 2}
   - name: Mars
     nameJP: 
-    tex: {fileID: 2800000, guid: c314283c9da57fd47aad138e809f8780, type: 3}
+    bodyType: 0
+    referenceSurface: 0
+    tex: {fileID: 2800000, guid: e754d5d930452224fab6086b59074fa2, type: 3}
     texMeanColor: {r: 1, g: 1, b: 1, a: 0}
     smaInputType: 0
     mrInputType: 3
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: 
     lightReferenceBodys: []
     isUseOcclusion: 1
@@ -159,24 +151,19 @@ MonoBehaviour:
     isTidalLock: 0
     obliquity: 0
     hapke: 1
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 11400000, guid: aca08e34f093d344b8a344f064bfce6c, type: 2}
   - name: Jupiter
     nameJP: 
+    bodyType: 0
+    referenceSurface: 0
     tex: {fileID: 2800000, guid: c314283c9da57fd47aad138e809f8780, type: 3}
     texMeanColor: {r: 1, g: 1, b: 1, a: 0}
     smaInputType: 0
     mrInputType: 2
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: Sun
     lightReferenceBodys: []
     isUseOcclusion: 1
@@ -196,24 +183,19 @@ MonoBehaviour:
     isTidalLock: 0
     obliquity: 0
     hapke: 1
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 11400000, guid: d15cb5e3b8dfa2c4ba2635aaa66e6e45, type: 2}
   - name: Saturn
     nameJP: 
-    tex: {fileID: 2800000, guid: 5c26e5fbb4937e44883e7ba816fb3085, type: 3}
+    bodyType: 0
+    referenceSurface: 0
+    tex: {fileID: 2800000, guid: 19e8054ec67195c4da9987ff59ab196a, type: 3}
     texMeanColor: {r: 1, g: 1, b: 1, a: 0}
     smaInputType: 0
     mrInputType: 2
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: 
     lightReferenceBodys: []
     isUseOcclusion: 1
@@ -233,24 +215,19 @@ MonoBehaviour:
     isTidalLock: 0
     obliquity: 0
     hapke: 1
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 11400000, guid: d15cb5e3b8dfa2c4ba2635aaa66e6e45, type: 2}
   - name: Pluto
     nameJP: 
+    bodyType: 0
+    referenceSurface: 0
     tex: {fileID: 2800000, guid: 5c26e5fbb4937e44883e7ba816fb3085, type: 3}
     texMeanColor: {r: 1, g: 1, b: 1, a: 0}
     smaInputType: 0
     mrInputType: 0
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: 
     lightReferenceBodys: []
     isUseOcclusion: 1
@@ -270,24 +247,19 @@ MonoBehaviour:
     isTidalLock: 0
     obliquity: 0
     hapke: 1
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 0}
   - name: Moon
     nameJP: 
+    bodyType: 0
+    referenceSurface: 0
     tex: {fileID: 2800000, guid: 5c26e5fbb4937e44883e7ba816fb3085, type: 3}
     texMeanColor: {r: 1, g: 1, b: 1, a: 0}
     smaInputType: 1
     mrInputType: 4
     isUseLight: 1
+    isUseSpike: 0
+    isUsePSF: 0
     parentBody: Earth
     lightReferenceBodys: []
     isUseOcclusion: 1
@@ -307,15 +279,8 @@ MonoBehaviour:
     isTidalLock: 1
     obliquity: 0
     hapke: 1
-    atmPreset: 0
-    atmPressure: 0
-    atmHeight: 0
-    atmBrightness: 0
-    atmAdv:
-      forward: 0
-      opacity: 0
-      reyleigh: 0
-      reyleighR: 0
-      reyleighG: 0
-      reyleighB: 0
+    groundTex: {fileID: 0}
+    atmosphere: {fileID: 0}
+  baryCenterDatas: []
+  diskDatas: []
   testFloat: 258
