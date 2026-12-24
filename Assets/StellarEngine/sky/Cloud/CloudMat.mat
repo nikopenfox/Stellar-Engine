@@ -29,7 +29,7 @@ Material:
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     - _CloudMap:
-        m_Texture: {fileID: 0}
+        m_Texture: {fileID: 2800000, guid: 6c310e85d4e08454cb47111121044bf9, type: 3}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     - _DetailAlbedoMap:
@@ -67,7 +67,7 @@ Material:
     m_Ints: []
     m_Floats:
     - _AbsorbLayerCount: 0
-    - _AltitudeScale: 1
+    - _AltitudeScale: 1000
     - _Brightness: 1
     - _BumpScale: 1
     - _CloudBrightness: 1
@@ -91,7 +91,7 @@ Material:
     - _LightIntensity3: 0
     - _Metallic: 0
     - _MieG: 0.76
-    - _MieRatio: 0.1
+    - _MieRatio: 0.105
     - _Mode: 0
     - _ObserverY: 0
     - _OcclusionStrength: 1

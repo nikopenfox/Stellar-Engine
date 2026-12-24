@@ -1137,6 +1137,7 @@ public class StarSystemImporter : MonoBehaviour
         manager.scatter_cloud = new Vector4[cloudCount];
         manager.light_cloud = new Vector4[cloudCount];
         manager.wind_cloud = new Vector2[cloudCount];
+        manager.form_cloud = new Vector4[cloudCount];
         for (int c = 0; c < cloudCount; c++)
         {
             CloudAsset cloud = clouds[c];
@@ -1163,6 +1164,7 @@ public class StarSystemImporter : MonoBehaviour
             manager.scatter_cloud[c] = new Vector4(Mathf.Clamp01(cloud.albedo.x), Mathf.Clamp01(cloud.albedo.y), Mathf.Clamp01(cloud.albedo.z), Mathf.Clamp(cloud.phaseG, -0.99f, 0.99f));
             manager.light_cloud[c] = new Vector4(Mathf.Clamp01(cloud.isotropicRatio), Mathf.Max(cloud.ambientScale, 0f), Mathf.Max(cloud.maxDistance, 0.001f), 0f);
             manager.wind_cloud[c] = new Vector2(-Mathf.Sin(dir) * speed, -Mathf.Cos(dir) * speed);
+            manager.form_cloud[c] = new Vector4(Mathf.Clamp01(cloud.roundness), Mathf.Clamp01(cloud.topNoise), Mathf.Max(cloud.topNoiseSize, 0.001f), 0f);
         }
         manager.ResetCloudCurrent();
 
