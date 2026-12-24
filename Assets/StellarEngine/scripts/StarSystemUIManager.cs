@@ -3,6 +3,7 @@ using Newtonsoft.Json;
 using TMPro;
 using UdonSharp;
 using UnityEngine;
+using UnityEngine.UI;
 using VRC.SDKBase;
 using VRC.Udon;
 
@@ -38,6 +39,7 @@ public class StarSystemUIManager : UdonSharpBehaviour
 
     [Header("天体マーカー")]
     [SerializeField, Tooltip("天体マーカーを出すか")] private bool isUseMarker = true;
+    [SerializeField, Tooltip("マーカーの表示を切り替えるトグル(任意。OnValueChanged で OnMarkerToggleChanged を呼ぶ)。Start で isUseMarker に合わせる")] private Toggle markerToggle;
     [SerializeField, Tooltip("マーカーのテンプレート(3D の TextMeshPro。非アクティブにしておく)。Start で恒星・惑星の数だけ複製する。フォント・マテリアル・大きさ・揃え(左揃え)はテンプレートで設定する(U# から変えられないため)。ZTest Always にするには TextMeshPro/Distance Field Overlay シェーダーのマテリアルを使う")] private GameObject markerTemplate;
     [SerializeField, Tooltip("文字の色")] private Color markerColor = Color.white;
     [SerializeField, Range(0.01f, 1000f), Tooltip("文字の大きさ(テンプレートの Scale に対する倍率)。マーカーは天球(distUnity)のすぐ内側に置くので、テンプレートの大きさのままだと小さく見える")] private float markerScale = 30f;
@@ -308,6 +310,7 @@ public class StarSystemUIManager : UdonSharpBehaviour
     //テンプレートを恒星・惑星の数だけ複製し、色を設定する(フォント・マテリアル・大きさ・揃えはテンプレートのまま)
     private void InitMarkers()
     {
+        SyncMarkerToggle();
         if (markerTemplate == null || mn == null) { Debug.Log("StE_UI: マーカーのテンプレート(markerTemplate)か Manager が未設定です"); return; }
         if (markerTemplate.GetComponent<TextMeshPro>() == null) { Debug.Log("StE_UI: マーカーのテンプレートに TextMeshPro(3D)がありません。UI の TextMeshProUGUI では使えません"); return; }
 
@@ -351,6 +354,33 @@ public class StarSystemUIManager : UdonSharpBehaviour
         if (rt != null) { rt.pivot = new Vector2(0f, 0.5f); } //左端を基点に、天体の右へ伸ばす
         tmp.text = "";
         return obj;
+    }
+
+    //マーカーの表示の切り替え(UI のボタン・トグルから SendCustomEvent で呼ぶ)。ローカルだけで、同期はしない
+    public void ToggleMarker() { SetUseMarker(!isUseMarker); }
+    public void ShowMarker() { SetUseMarker(true); }
+    public void HideMarker() { SetUseMarker(false); }
+
+    //トグル(markerToggle)の OnValueChanged から呼ぶ
+    public void OnMarkerToggleChanged()
+    {
+        if (markerToggle == null) { return; }
+        SetUseMarker(markerToggle.isOn);
+    }
+
+    //切り替えたらすぐに表示へ反映し、トグルの見た目も合わせる
+    private void SetUseMarker(bool isUse)
+    {
+        if (isUseMarker == isUse) { return; }
+        isUseMarker = isUse;
+        SyncMarkerToggle();
+        UpdateMarkers();
+    }
+
+    //トグルの見た目を isUseMarker に合わせる(isOn を書き換えると OnMarkerToggleChanged が呼ばれるが、同じ値なので何も起きない)
+    private void SyncMarkerToggle()
+    {
+        if (markerToggle != null && markerToggle.isOn != isUseMarker) { markerToggle.isOn = isUseMarker; }
     }
 
     //表示・非表示と文字の更新(updateInterval ごと)
