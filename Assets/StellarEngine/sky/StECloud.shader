@@ -185,18 +185,38 @@
             }
 
             //レイ(中心からの距離 r0、鉛直方向との内積 mu)と半径 R の球の交点の距離(km)。当たらなければ false
-            //r0² - R² は桁落ちしないよう (r0 - R)(r0 + R) で計算する
-            bool CloudSphereHit(float r0, float mu, float R, out float tNear, out float tFar)
+            //dr = r0 - R は呼ぶ側が高さの差から桁落ちなく求めて渡す(r0 も R も 6000 km 台なので、float で引くと 0.4 m ほどずれる)
+            //解の公式は桁落ちしない形(大きい方の解を -b ∓ √D で求め、もう一方は解の積 c = dr (r0 + R) から)
+            bool CloudSphereHit(float r0, float mu, float dr, float R, out float tNear, out float tFar)
             {
                 float b = r0 * mu;
-                float D = b * b - (r0 - R) * (r0 + R);
+                float c = dr * (r0 + R);
+                float D = b * b - c;
                 tNear = 0.0;
                 tFar = 0.0;
                 if (D < 0) { return false; }
-                float s = sqrt(D);
-                tNear = -b - s;
-                tFar = -b + s;
+                float sq = sqrt(D);
+                if (b >= 0)
+                {
+                    tNear = -b - sq;
+                    tFar = abs(tNear) > 1e-12 ? c / tNear : 0.0;
+                }
+                else
+                {
+                    tFar = -b + sq;
+                    tNear = abs(tFar) > 1e-12 ? c / tFar : 0.0;
+                }
                 return true;
+            }
+
+            //視線上の距離 t(km)の点の高さ(km、海抜0基準)。hObs は観測者の高さ(km)
+            //length(p) - 惑星の半径 は、6000 km 台の数の差で 0.4 m ほどに丸まり、高さが一定の面に沿った細い縞になるので使わない。
+            //|p|² = rObs² + q(q = t (2 rObs μ + t))から、高さ = hObs + q / (|p| + rObs) で求める
+            float CloudHeightAt(float t, float rObs, float mu, float hObs)
+            {
+                float q = t * (2.0 * rObs * mu + t);
+                float r = sqrt(max(rObs * rObs + q, 0.0));
+                return hObs + q / max(r + rObs, 1e-3);
             }
 
             //柱ごとの高さ方向の分布。x 下端・y 雲頂・z 下側の縁・w 上側の縁(km、海抜0基準)
@@ -228,18 +248,19 @@
             float CloudProfileAvgLinear(float ha, float hb, float4 col)
             {
                 float dh = hb - ha;
-                if (abs(dh) < 1e-4) { return CloudHeightProfile(0.5 * (ha + hb), col); }
+                if (abs(dh) < 1e-3) { return CloudHeightProfile(0.5 * (ha + hb), col); } //1 m 未満は中央の値(積分の差の桁落ちを避ける)
                 return saturate((CloudProfileIntegral(hb, col) - CloudProfileIntegral(ha, col)) / dh);
             }
 
             //視線の区間 [ta, tb](高さ ha, hb)での高さ方向の分布の平均(区間の両端の高さから閉じた式で積分する。点で読まないので縞が出ない)
             //区間の中に視線の最も低い点(t* = -rObs μ)があれば、そこで 2 つに分けて長さで重み付けする(高さが行って戻るため)
-            float CloudProfileAvg(float ta, float tb, float ha, float hb, float rObs, float mu, float Rref, float4 col)
+            float CloudProfileAvg(float ta, float tb, float ha, float hb, float rObs, float mu, float hObs, float4 col)
             {
                 float tMin = -rObs * mu;
                 if (tMin > ta && tMin < tb)
                 {
-                    float hMin = rObs * sqrt(saturate(1.0 - mu * mu)) - Rref;
+                    //最も低い点の高さ = hObs - rObs (1 - √(1 - μ²)) = hObs - rObs μ² / (1 + √(1 - μ²))(桁落ちしない形)
+                    float hMin = hObs - rObs * mu * mu / (1.0 + sqrt(saturate(1.0 - mu * mu)));
                     float w0 = tMin - ta;
                     float w1 = tb - tMin;
                     return (w0 * CloudProfileAvgLinear(ha, hMin, col) + w1 * CloudProfileAvgLinear(hMin, hb, col)) / max(w0 + w1, 1e-6);
@@ -383,6 +404,7 @@
                 float h0 = max(0.0, alt + floorH);
                 float rObsH = X + h0;
                 float rObs = rObsH * H; //観測者の中心からの距離 km
+                float hObs = max(alt, -floorH) * H; //観測者の高さ km(海抜0基準。rObs - Rref は桁落ちするので alt から求める)
 
                 //地面(見えない底)に当たる距離 km
                 float tGroundH = StE_GroundHitDistance(X, h0, mu);
@@ -391,18 +413,19 @@
 
                 //視線が雲の殻 [Rb, Rt] を通る最初の区間 [tS, tE]
                 float Rb = Rref + _CloudShape.x;
-                float Rt = Rref + max(_CloudShape.y, _CloudShape.x + 1e-3);
+                float topH = max(_CloudShape.y, _CloudShape.x + 1e-3); //上端の高さ km(Rt - Rref は桁落ちするので直接持つ)
+                float Rt = Rref + topH;
                 float bN, bF, tN, tF;
-                bool hasB = CloudSphereHit(rObs, mu, Rb, bN, bF);
-                bool hasT = CloudSphereHit(rObs, mu, Rt, tN, tF);
+                bool hasB = CloudSphereHit(rObs, mu, hObs - _CloudShape.x, Rb, bN, bF);
+                bool hasT = CloudSphereHit(rObs, mu, hObs - topH, Rt, tN, tF);
                 float tS = 0.0;
                 float tE = 0.0;
-                if (rObs < Rb) //雲の下：内側の球を出てから外側の球を出るまで
+                if (hObs < _CloudShape.x) //雲の下：内側の球を出てから外側の球を出るまで
                 {
                     tS = bF;
                     tE = tF;
                 }
-                else if (rObs <= Rt) //雲の中：内側の球に当たるか外側の球を出るまで
+                else if (hObs <= topH) //雲の中：内側の球に当たるか外側の球を出るまで
                 {
                     tE = (hasB && bN > 0) ? bN : tF;
                 }
@@ -422,9 +445,9 @@
                 {
                     float Rm = 0.5 * (Rb + Rt);
                     float mN, mF;
-                    if (CloudSphereHit(rObs, mu, Rm, mN, mF))
+                    if (CloudSphereHit(rObs, mu, hObs - (0.5 * (_CloudShape.x + topH)), Rm, mN, mF))
                     {
-                        float tm = (rObs < Rm) ? mF : mN;
+                        float tm = (hObs < 0.5 * (_CloudShape.x + topH)) ? mF : mN;
                         if (tm >= tS && tm <= tE) { tR = tm; }
                     }
                 }
@@ -439,7 +462,7 @@
                 if (!isHit || _CloudCover.x <= 0) { return 0; }
 
                 //消散係数(km⁻¹)。高さ方向の分布の積分(実効の厚さ)で割り、鉛直の合計を光学的厚さにする
-                float thick = Rt - Rb;
+                float thick = topH - _CloudShape.x;
                 float thickEff = max(thick - 0.5 * (min(_CloudShape.z, 0.5 * thick) + min(_CloudShape.w, 0.5 * thick)), 1e-3);
                 float sigma = max(_CloudCover.z, 0.0) / thickEff;
 
@@ -500,18 +523,18 @@
                 float texN = max(max(_CloudMap_TexelSize.z, _CloudMap_TexelSize.w), 1.0);
                 float lodPerKm = texN / max(_CloudCover.w, 1e-3); //1 km あたりのミップ 0 のテクセル数
                 float ta = tS;
-                float ha = length(o3 + dir * ta) - Rref;
+                float ha = CloudHeightAt(ta, rObs, mu, hObs);
                 [loop]
                 for (int si = 0; si < CLOUD_MAX_SAMPLES; si++)
                 {
                     if (si >= n || trans < CLOUD_MIN_TRANS) { break; }
                     int gi = hasNear ? si : si + 1; //等比の番号(終点 tA × ratio^gi)
                     float tb = (si == n - 1) ? tE : ((hasNear && si == 0) ? tA : tA * exp(log(ratio) * gi));
-                    float hb = length(o3 + dir * tb) - Rref;
+                    float hb = CloudHeightAt(tb, rObs, mu, hObs);
                     float dt = tb - ta;
                     float t = 0.5 * (ta + tb);
                     float3 p = o3 + dir * t;
-                    float h = length(p) - Rref;
+                    float h = CloudHeightAt(t, rObs, mu, hObs);
 
                     //雲マップのミップ：画面の画素の大きさ(代表点のミップを距離の比で直す)と、小区間が水平に進む距離の大きい方
                     float cosV = dot(dir, p) / max(length(p), 1e-3);
@@ -523,7 +546,7 @@
                     float cov;
                     float4 col;
                     CloudSampleMap(CloudUV(p, Rref), lodS, 1.0 - smoothstep(0.6 * maxDist, maxDist, t), cov, col);
-                    float dens = cov > 0 ? cov * CloudProfileAvg(ta, tb, ha, hb, rObs, mu, Rref, col) : 0.0;
+                    float dens = cov > 0 ? cov * CloudProfileAvg(ta, tb, ha, hb, rObs, mu, hObs, col) : 0.0;
                     ta = tb;
                     ha = hb;
                     if (dens <= 0) { continue; }
