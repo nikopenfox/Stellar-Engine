@@ -160,6 +160,65 @@ public class StarSystemManager : UdonSharpBehaviour
     public Vector3 obs_position;
     [SerializeField] private float altitude = 0f;
 
+    //観測者の位置は「基準の天体 + オフセット」で持つ。天体との相対位置は (天体の位置 - obs_base) - obs_offset で求める
+    //(float の座標は 1AU で約 13km 刻みなので、obs_position を直接引くと、ジャンプで地表に近づいたときに景色が震える)
+    private Vector3 obs_base, obs_offset;
+    private int obs_refBody = -1, obs_refSys; //基準の天体(-1 は星系の原点)と、その星系
+    private Vector3 obs_refOffset; //基準の天体からのオフセット(ジャンプ中に行き先を変えたときの出発点に使う)
+
+    [Header("多星系")]
+    [SerializeField, Min(0f), Tooltip("フリーモードで最寄りの星系を調べる間隔(秒)。ジャンプ中は毎回調べる")] private float systemCheckInterval = 0.5f;
+    [SerializeField, Range(0f, 0.5f), Tooltip("星系の切り替えのヒステリシス。他の星系が今の星系よりこの割合だけ近くなったら切り替える(境界で行き来しないように)")] private float systemHysteresis = 0.05f;
+    [SerializeField, Range(1, 64), Tooltip("1回の更新で明るさを計算し直す背景恒星(他の星系の恒星)の数。位置は毎回求める")] private int bgStarsPerTick = 4;
+    private float systemCheckTime;
+    private bool isSystemReady; //範囲と背景恒星の準備ができたか
+    //現在の星系の範囲 [start, end)。天体のループはこの範囲だけを回す
+    private int curSystem;
+    private int curStarStart, curStarEnd, curPlanetStart, curPlanetEnd;
+    private int[] L_active; //現在の星系のライト番号(L_lightObj の番号)の一覧。最大の長さで1度だけ確保する
+    private int L_activeCount;
+    private int[] bg_idx; //背景恒星の恒星番号の一覧
+    private int bg_count, bg_cursor;
+    private Vector3[] bg_base; //背景恒星の、現在の星系の原点から見た位置(恒星番号。切り替えのときに求める)
+
+    //星系(Importer が書き込む)。天体・公転の計算順は星系ごとに連続して並ぶ
+    [HideInInspector] public string[] name_sys;
+    [HideInInspector] public double[] posX_sys, posY_sys, posZ_sys; //系の位置(スケール済みkm。軌道面が xy)
+    [HideInInspector] public int[] starStart_sys, starEnd_sys, planetStart_sys, planetEnd_sys, orbitStart_sys, orbitEnd_sys;
+    [HideInInspector] public int[] system_star, system_planet; //天体 → 星系の番号
+
+    [Header("ジャンプ")]
+    [SerializeField, Tooltip("ON: 観測者の天体を変えたときに、目的の天体まで飛んでいく。OFF: 一瞬で移動する")] private bool isUseJump = true;
+    [SerializeField, Tooltip("対数: 加速と減速が同じ速さ / 漸減: 加速が早く減速がゆっくり")] private JumpMode jumpMode = JumpMode.Log;
+    [SerializeField, Range(1f, 60f), Tooltip("ジャンプの所要時間(秒、実時間)")] private float jumpDuration = 12f;
+    [SerializeField, Range(0f, 0.3f), Tooltip("漸減モードの出だしの加速区間(全体に対する割合。0 なら出だしが最速)")] private float jumpAccelRatio = 0.05f;
+    [SerializeField, Range(0f, 0.9f), Tooltip("視点が着地点の姿勢へ回り始める行程の割合。回転は大気に入る前に終わるので、必要ならこれより早く始まる")] private float jumpRotationStart = 0.6f;
+    [SerializeField, Min(0.1f), Tooltip("ジャンプの始めと終わりの高度(m)。目線の高さなど")] private float jumpMinAltitude = 2f;
+    [SerializeField, Tooltip("ON: 元いた天体が同じ星系にあれば、それが空に見える緯度・経度に着地する(緯度・経度を書き換える)。すでに見えるなら変えない")] private bool isJumpSelectLanding = true;
+    [SerializeField, Range(5f, 85f), Tooltip("着地したときに、元いた天体を少なくともこの高度(度)に置く")] private float jumpOriginAltitude = 35f;
+    [SerializeField, Tooltip("ON: 着地したときに、元いた天体がプレイヤーの正面に来るよう観測者の回転を決める")] private bool isJumpFaceOrigin = true;
+
+    private bool isJumping;
+    private int jump_from = -1, jump_to = -1; //出発した天体(-1 は何もない所)・目的の天体
+    private float jump_time, jump_prevTime; //始めてからの時間(秒)・前回の Time.time
+    private int jump_fromRef = -1, jump_fromSys; //出発点の基準の天体と星系
+    private Vector3 jump_fromOffset;
+    private float jump_fromAxis, jump_fromLat, jump_fromLon, jump_fromYaw;
+    private Quaternion jump_fromRot = Quaternion.identity, jump_fromView = Quaternion.identity;
+    private bool jump_isSkyTo; //空の大気・地表を目的の天体に切り替えたか
+    private bool jump_isSpace; //大気の外(空を描かず、惑星はメッシュで描く)
+    private bool jump_isForceLight; //空とメッシュを切り替えたので、ライト・空をすぐに更新する
+    private int jump_landedBody = -1; //地表に近く、空で描いている天体(メッシュを隠す)
+    private float jump_altKm; //空の観測者の高さに足す高度(km)
+    private float jump_atmFade = 1f; //環境光・雲の強さ(大気の外で 0)
+    private bool jump_isRemote; //同期で始まったジャンプ(着地点は受け取った値を使う)
+    private bool jump_isSkipNext; //次の天体の変更は一瞬で移動する(途中から入ったとき)
+    private float jump_pendingTime; //同期で始まるジャンプの、すでに過ぎた時間(秒)
+    //ジャンプ・天体の変更の前の姿勢(RotationSet が、天体が決まっているときに覚える)
+    private float obs_lastAxis, obs_lastLat, obs_lastLon, obs_lastYaw;
+    private Quaternion obs_lastRot = Quaternion.identity, obs_lastView = Quaternion.identity;
+    private const double JUMP_ATM_TOP_H = 12.0; //この高度(スケールハイトの倍数)より上は、空ではなく惑星のメッシュで描く
+
     [Header("重力")]
     [SerializeField, Tooltip("観測者のいる惑星の重力をプレイヤーに適用する(OFF なら変えない)")] private bool isUseGravity = true;
     [SerializeField, Tooltip("フリーモード(惑星にいないとき)の重力の倍率(1 で地球の標準重力)"), Range(0f, 10f)] private float gravityFree = 1f;
@@ -174,6 +233,7 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField, Tooltip("緯度"), Range(-90, 90)] private float latitude;
     [SerializeField, Tooltip("経度"), Range(-180, 180)] private float longitude;
     [SerializeField, Tooltip("ヨーイング(回転)"), Range(0, 360)] private float yawing;
+    [SerializeField, Tooltip("観測者の回転。天球全体をこの逆に回す(固定天体の有無によらない)。水平方向以外に回すと、空の地平線と天体の位置がずれる")] private Quaternion obs_rotation = Quaternion.identity;
     private Quaternion rotQ, view_rotQ;
     private Quaternion lat_lonQ, view_lat_lonQ;
     private Quaternion surfaceQ, view_surfaceQUnity;
@@ -201,6 +261,12 @@ public class StarSystemManager : UdonSharpBehaviour
     private double sync_prevTimeFactor;
     private float sync_prevRotationAxis, sync_prevLatitude, sync_prevLongitude, sync_prevAtmOpacity;
     private string sync_prevObsBodyName;
+    private Quaternion sync_prevObsRotation = Quaternion.identity;
+    private bool sync_isApplied; //オーナーの値を一度でも当てたか(初回は天体が違ってもジャンプしない)
+    [SerializeField, UdonSynced] private int onr_obsSystem; //惑星にいないときの、座標の基準の星系
+    [SerializeField, UdonSynced] private Quaternion onr_obsRotation = Quaternion.identity; //観測者の回転
+    [SerializeField, UdonSynced] private bool onr_isJump; //ジャンプ中か
+    [SerializeField, UdonSynced] private double onr_jumpStart; //ジャンプを始めたサーバー時刻(秒)
     [SerializeField, UdonSynced] private long onr_sDate; //送信時のsDate
     [SerializeField, UdonSynced] private double onr_serverTime; //送信時のサーバー時刻(秒)。受信側で遅延の分の経過時間を補正する
     [SerializeField, UdonSynced] private double onr_timeFactor;
@@ -454,9 +520,11 @@ public class StarSystemManager : UdonSharpBehaviour
         //スクリプトの再コンパイル(ドメインのリロード)では private の値は引き継がれるが、VRCShader の許可リストは消えるので、
         //プロパティIDを取り直す(取り直さないと SetGlobal* が「Cannot set a global property」で失敗する)
         obs_isPropInit = false;
+        skyLM_isPropInit = false;
 
-        //光源リストの確認用ログ
-        if (lightSourceType_planet == null || lightSourceIndex_planet == null)
+        //光源リストの確認用ログ(ライトベイクで何度も呼ぶときは出さない)
+        if (editor_isQuiet) { }
+        else if (lightSourceType_planet == null || lightSourceIndex_planet == null)
         {
             Debug.Log("StE_LightSource: 光源リストが未初期化です");
         }
@@ -510,6 +578,13 @@ public class StarSystemManager : UdonSharpBehaviour
             }
         }
 
+        //現在の星系の範囲(観測者の天体がある星系)
+        isJumping = false;
+        jump_isSpace = false;
+        jump_altKm = 0f;
+        jump_atmFade = 1f;
+        InitSystems();
+
         UpdateYawing(FindPlanetIndex(obs_body_name));
         RotationSet();
 
@@ -529,9 +604,13 @@ public class StarSystemManager : UdonSharpBehaviour
         //(呼ばないとシーンに保存された obs_position のままになり、シーンビューの天体の見え方がプレイモードと食い違う)
         if (name_planet != null && body_planet != null && isLanded != null && position_planet != null)
         {
+            //エディタでは前回値が残っていても必ず isLanded を設定し直す(Importer が isLanded を全部 false で作り直すため。
+            //設定しないと観測者の天体が観測者と同じ位置の天体として描かれ、距離0で位置が NaN・大きさが Infinity になる)
+            obs_body_name_prev = null;
             UpdateObserverBody();
         }
         LightInit();
+        InitBackgroundStars();
 
         UpdatePlanet();
         UpdateStar();
@@ -544,6 +623,7 @@ public class StarSystemManager : UdonSharpBehaviour
         //空のプレビュー用に、光源の向き・放射束・色を求める(LightInit で0に戻るため。Light の Transform や強さは変えない)
         UpdateSkyPreview();
         UpdateAtmosphere();
+        UpdateCloud(); //雲のプレビュー(空のマテリアルに設定した値を写す)
 
 
 
@@ -573,10 +653,12 @@ public class StarSystemManager : UdonSharpBehaviour
     private void Start()
     {
         ApplyObserverProfile(true);
+        InitSystems();
         InitLighting();
         LightInit();
         InitRenderQueue();
         InitDisk();
+        InitBackgroundStars();
 
         UpdateStar();
         UpdatePlanetLightning();
@@ -595,6 +677,9 @@ public class StarSystemManager : UdonSharpBehaviour
             nowDate = GetJ2000Seconds(DateTime.Now);
             sDate = (long)nowDate * sd_res;
         }
+
+        //時刻が決まったので、他の星系の恒星の位置(固定)を求め直す
+        InitBackgroundStars();
 
         //Debug.Log("now: " + nowDate);
 
@@ -630,6 +715,8 @@ public class StarSystemManager : UdonSharpBehaviour
             altitude = playerPos.y;
 
         }
+        //空の観測者の高さは天球の y(頭は毎フレーム動くので、ライトの更新を待たずに渡す)
+        ApplySkyObserverY();
 
         //リアルタイム更新しない場合処理を終了
         if (!isRealTimeMode)
@@ -654,7 +741,8 @@ public class StarSystemManager : UdonSharpBehaviour
             LightModuleUpdate();
         }
 
-        if (time < updateInterval)
+        //ジャンプ中は景色が速く動くので、毎回更新する
+        if (time < updateInterval && !isJumping)
         {
             //天体の更新がないフレームで、光点の段の惑星の測光を数個ずつ行う
             if (isUsePointRoundRobin)
@@ -740,6 +828,11 @@ public class StarSystemManager : UdonSharpBehaviour
         //観測者の位置は、天体の相対位置を求める前(UpdatePlanet・UpdateStar の前)に、今の時刻の軌道の位置にする
         //(後に置くと 1 回前の更新の位置を使い、時間を加速すると観測者の移動量だけ天体がずれた軌道を通る)
         UpdateObserverBody();
+        if (isJumping)
+        {
+            UpdatePointBodiesRoundRobin(); //ジャンプ中は天体の更新がない FixedUpdate がないので、ここで行う
+            if (starMap != null) { starMap.transform.rotation = view_surfaceQUnity; } //星空はライトの更新でしか回らないので、天体に合わせる
+        }
         prof = ProfileAdd(PROF_ORBIT, prof);
         UpdatePlanet();
         //超低頻度ティック: 小さくなった惑星を光点の段に下げる(上げるのは UpdatePlanet ですぐに行う)
@@ -779,6 +872,16 @@ public class StarSystemManager : UdonSharpBehaviour
 
         //Light Module
 
+        //ジャンプで空と惑星のメッシュを切り替えたときは、両方が重なって見えないよう同じフレームで空も更新する
+        if (jump_isForceLight)
+        {
+            jump_isForceLight = false;
+            isLightTickPending = false;
+            L_time = 0;
+            LightModuleUpdate();
+            return;
+        }
+
         if (L_time < lightUpdateInterval)
         {
             return;
@@ -799,35 +902,761 @@ public class StarSystemManager : UdonSharpBehaviour
 
     //観測者の天体と位置を設定する(PlanetPositionUpdate の直後に呼ぶ)
     //番号は名前が変わったときだけ探す(文字列の比較のループと、フリーモードで毎回出る「見つかりませんでした」のログを避ける)
+    //天体が変わったら、isUseJump ならジャンプを始め、そうでなければ(最初・エディタ・フリーモードにするときも)一瞬で移動する
     private void UpdateObserverBody()
     {
         if (obs_body_name != obs_body_name_prev)
         {
+            bool isFirst = obs_body_name_prev == null;
+            int from = isJumping ? -1 : obs_lastBody;
             obs_body_name_prev = obs_body_name;
-            obs_body_index = (obs_body_name == null || obs_body_name == "") ? -1 : FindPlanetIndex(obs_body_name);
+            int to = (obs_body_name == null || obs_body_name == "") ? -1 : FindPlanetIndex(obs_body_name);
 
-            //フリーモード(-1)では従来どおり isLanded を変えない
-            if (obs_body_index != -1)
-            {
-                for (int i = 0; i < body_planet.Length; i++)
-                {
-                    isLanded[i] = i == obs_body_index;
-                }
-            }
+            bool isStarted = false;
+            if (isUseJump && !isFirst && !jump_isSkipNext && to != -1) { isStarted = StartJump(from, to); }
+            if (!isStarted) { LandOn(to); }
+            jump_isSkipNext = false;
+            jump_pendingTime = 0f;
+            return;
+        }
 
-            //観測者の天体・その親・遮蔽天体は常にフル更新にする
-            EnsureTierArrays();
-            RebuildForceFull();
-
-            //観測者の天体の大気に切り替える(大気密度も大気の初期値に戻す)
-            ApplyObsAtmosphere(obs_body_index, true);
-            ApplyObsGround(obs_body_index);
+        if (isJumping)
+        {
+            UpdateJump();
+            return;
         }
 
         if (obs_body_index != -1)
         {
-            obs_position = position_planet[obs_body_index];
+            SetObserverRef(obs_body_index, curSystem, Vector3.zero);
+            return;
         }
+
+        //フリーモード: 座標(現在の星系の原点から)は星系図のマーカー・同期で決まる。最寄りの星系が変わったら切り替える
+        //(他のプレイヤーはオーナーの星系に合わせる)
+        systemCheckTime += Mathf.Max(Time.deltaTime, updateInterval);
+        if (systemCheckTime >= systemCheckInterval)
+        {
+            systemCheckTime = 0f;
+            if (IsSyncOwner()) { SwitchSystem(FindNearestSystem()); }
+        }
+        SetObserverRef(-1, curSystem, obs_position);
+    }
+
+    private int obs_lastBody = -1; //今いる(最後に着いた)天体。-1 はフリーモード
+
+    /// <summary>
+    /// 観測者を天体 to に固定する(-1 ならフリーモード)。天体の属する星系に切り替え、大気・地表も切り替える。
+    /// </summary>
+    private void LandOn(int to)
+    {
+        bool wasJumping = isJumping;
+        isJumping = false;
+        jump_isSpace = false;
+        jump_altKm = 0f;
+        jump_atmFade = 1f;
+        jump_landedBody = -1;
+        if (wasJumping) { jump_isForceLight = true; }
+
+        obs_body_index = to;
+        obs_lastBody = to;
+        if (to != -1)
+        {
+            SwitchSystem(system_planet[to]);
+            SetLandedBody(to);
+        }
+        else if (wasJumping)
+        {
+            SetLandedBody(-1);
+        }
+        //(ジャンプ中でなければ、フリーモード(-1)では従来どおり isLanded を変えない)
+
+        //観測者の天体・その親・遮蔽天体は常にフル更新にする
+        EnsureTierArrays();
+        RebuildForceFull();
+
+        //観測者の天体の大気に切り替える(大気密度も大気の初期値に戻す)
+        ApplyObsAtmosphere(to, true);
+        ApplyObsGround(to);
+        KeepSyncedOpacity();
+        jump_isRemote = false;
+
+        if (to != -1) { SetObserverRef(to, curSystem, Vector3.zero); }
+        else { SetObserverRef(-1, curSystem, obs_position); }
+
+        //着いた天体の自転で、天球の向きを求め直す
+        UpdateYawing(to);
+        RotationSet();
+        sky_isObserverYSet = false;
+        ApplySkyObserverY();
+    }
+
+    //地表で描く天体(メッシュを隠す)を設定する。-1 ならなし
+    private void SetLandedBody(int index)
+    {
+        for (int i = 0; i < isLanded.Length; i++)
+        {
+            isLanded[i] = i == index;
+        }
+    }
+
+    //同期で始まった移動で大気密度が初期値に変わったときに、自分の操作とみなしてオーナーを取らないようにする
+    private void KeepSyncedOpacity()
+    {
+        if (jump_isRemote && !IsSyncOwner()) { sync_prevAtmOpacity = atmOpacity; }
+    }
+
+    /// <summary>
+    /// 観測者の位置を、星系 refSys の天体 refBody(-1 なら星系の原点)からのオフセット(スケール済みkm)で設定する。
+    /// 現在の星系と違う星系の天体でもよい(系の位置の差は double で計算する)
+    /// </summary>
+    private void SetObserverRef(int refBody, int refSys, Vector3 offset)
+    {
+        obs_refBody = refBody;
+        obs_refSys = refSys;
+        obs_refOffset = offset;
+        Vector3 p = refBody >= 0 ? position_planet[refBody] : Vector3.zero;
+        if (refSys == curSystem)
+        {
+            obs_base = p;
+            obs_offset = offset;
+        }
+        else
+        {
+            obs_base = Vector3.zero;
+            obs_offset = new Vector3(
+                (float)(posX_sys[refSys] - posX_sys[curSystem] + p.x + offset.x),
+                (float)(posY_sys[refSys] - posY_sys[curSystem] + p.y + offset.y),
+                (float)(posZ_sys[refSys] - posZ_sys[curSystem] + p.z + offset.z));
+        }
+        obs_position = obs_base + obs_offset;
+    }
+
+    //---------------- 多星系 ----------------
+    //計算するのは現在の星系の天体だけ。他の星系は恒星だけを、位置を固定した光点(背景恒星)として描く
+
+    /// <summary>
+    /// 星系の配列を確かめ(再インポート前・長さが合わないときは全体を1つの星系とみなす)、観測者の天体がある星系を現在の星系にする。
+    /// ライト・描画の初期化より前に呼ぶ
+    /// </summary>
+    private void InitSystems()
+    {
+        isSystemReady = false;
+        int starNum = name_star != null ? name_star.Length : 0;
+        int planetNum = name_planet != null ? name_planet.Length : 0;
+        int orbitNum = orbitOrderType != null ? orbitOrderType.Length : 0;
+        int n = name_sys != null ? name_sys.Length : 0;
+
+        bool isValid = n > 0 && system_star != null && system_star.Length == starNum && system_planet != null && system_planet.Length == planetNum
+            && posX_sys != null && posX_sys.Length == n && posY_sys != null && posY_sys.Length == n && posZ_sys != null && posZ_sys.Length == n
+            && starStart_sys != null && starStart_sys.Length == n && starEnd_sys != null && starEnd_sys.Length == n
+            && planetStart_sys != null && planetStart_sys.Length == n && planetEnd_sys != null && planetEnd_sys.Length == n
+            && orbitStart_sys != null && orbitStart_sys.Length == n && orbitEnd_sys != null && orbitEnd_sys.Length == n;
+        if (isValid) { isValid = starEnd_sys[n - 1] == starNum && planetEnd_sys[n - 1] == planetNum && orbitEnd_sys[n - 1] == orbitNum; }
+        if (!isValid)
+        {
+            name_sys = new string[] { "" };
+            posX_sys = new double[1];
+            posY_sys = new double[1];
+            posZ_sys = new double[1];
+            starStart_sys = new int[1];
+            starEnd_sys = new int[] { starNum };
+            planetStart_sys = new int[1];
+            planetEnd_sys = new int[] { planetNum };
+            orbitStart_sys = new int[1];
+            orbitEnd_sys = new int[] { orbitNum };
+            system_star = new int[starNum];
+            system_planet = new int[planetNum];
+        }
+
+        int sys = 0;
+        for (int i = 0; i < planetNum; i++)
+        {
+            if (name_planet[i] == obs_body_name) { sys = system_planet[i]; break; }
+        }
+        SetCurrentSystem(sys);
+
+        //最初の UpdateObserverBody までは、保存された位置を使う(未設定だと恒星との距離が0になる)
+        obs_refBody = -1;
+        obs_refSys = sys;
+        obs_refOffset = obs_position;
+        obs_base = Vector3.zero;
+        obs_offset = obs_position;
+    }
+
+    //現在の星系の範囲 [start, end) を差し替える
+    private void SetCurrentSystem(int sys)
+    {
+        curSystem = sys;
+        curStarStart = starStart_sys[sys];
+        curStarEnd = starEnd_sys[sys];
+        curPlanetStart = planetStart_sys[sys];
+        curPlanetEnd = planetEnd_sys[sys];
+        pointCursor = curPlanetStart;
+        pointRemaining = 0;
+    }
+
+    //現在の星系のライト番号の一覧を作る(LightInit の最後と、星系を切り替えたとき)
+    private void BuildActiveLights()
+    {
+        if (L_active == null || L_active.Length != L_lightObj.Length) { L_active = new int[L_lightObj.Length]; }
+        L_activeCount = 0;
+        for (int i = curStarStart; i < curStarEnd; i++)
+        {
+            L_active[L_activeCount] = i; //恒星 i のライト番号は i
+            L_activeCount++;
+        }
+        for (int i = curPlanetStart; i < curPlanetEnd; i++)
+        {
+            if (!isUseLight[i]) { continue; }
+            L_active[L_activeCount] = lightIndex_planet[i];
+            L_activeCount++;
+        }
+    }
+
+    /// <summary>
+    /// すべての星系の天体の位置を1度だけ求め(他の星系の恒星はこの位置で固定する)、他の星系の天体を止めて、背景恒星の一覧を作る。
+    /// LightInit・InitRenderQueue の後に呼ぶ
+    /// </summary>
+    private void InitBackgroundStars()
+    {
+        if (orbitOrderType != null && orbitOrderIndex != null && orbitOrderType.Length == orbitOrderIndex.Length)
+        {
+            UpdateOrbitRange(0, orbitOrderType.Length, GetSimSeconds());
+        }
+        EnsurePointBlocks();
+        for (int s = 0; s < name_sys.Length; s++)
+        {
+            if (s != curSystem) { DeactivateSystem(s); }
+        }
+        BuildBackgroundStars();
+        isSystemReady = true;
+    }
+
+    /// <summary>
+    /// 現在の星系を切り替える(切り替えの処理はここにまとめる)。元の星系の惑星を止め、恒星を背景恒星にし、移った先の星系を計算の範囲にする。
+    /// フリーモードなら観測者の座標も新しい星系の原点からに付け替える(ジャンプ中・天体にいるときは基準の天体から求めるので不要)
+    /// </summary>
+    private void SwitchSystem(int next)
+    {
+        if (next == curSystem || next < 0 || next >= name_sys.Length) { return; }
+        int prev = curSystem;
+
+        if (obs_body_index == -1 && !isJumping)
+        {
+            obs_position = new Vector3(
+                (float)(obs_position.x + (posX_sys[prev] - posX_sys[next])),
+                (float)(obs_position.y + (posY_sys[prev] - posY_sys[next])),
+                (float)(obs_position.z + (posZ_sys[prev] - posZ_sys[next])));
+        }
+
+        SetCurrentSystem(next);
+        DeactivateSystem(prev);
+        PlanetPositionUpdate();
+        BuildActiveLights();
+        UpdateStarColorCache();
+        BuildBackgroundStars();
+        Debug.Log("StE_System: 星系を切り替えました " + name_sys[prev] + " → " + name_sys[next]);
+    }
+
+    //観測者から最も近い星系。現在の星系より systemHysteresis の割合だけ近いものがなければ現在の星系のまま
+    private int FindNearestSystem()
+    {
+        int best = curSystem;
+        double bestDist = CalcSystemDistance(curSystem) / (1.0 + systemHysteresis);
+        for (int s = 0; s < name_sys.Length; s++)
+        {
+            if (s == curSystem) { continue; }
+            double d = CalcSystemDistance(s);
+            if (d < bestDist) { best = s; bestDist = d; }
+        }
+        return best;
+    }
+
+    private double CalcSystemDistance(int s)
+    {
+        double x = posX_sys[s] - posX_sys[curSystem] - obs_position.x;
+        double y = posY_sys[s] - posY_sys[curSystem] - obs_position.y;
+        double z = posZ_sys[s] - posZ_sys[curSystem] - obs_position.z;
+        return Math.Sqrt(x * x + y * y + z * z);
+    }
+
+    //星系 s の天体を止める。惑星は非表示、恒星はメッシュ・回折スパイク・ライトを切る(光点は UpdateBackgroundStars が描く)
+    private void DeactivateSystem(int s)
+    {
+        bool hasLight = L_flux != null && L_lightObj != null && L_flux.Length == L_lightObj.Length;
+
+        for (int i = planetStart_sys[s]; i < planetEnd_sys[s]; i++)
+        {
+            if (body_planet[i] != null && body_planet[i].activeSelf) { body_planet[i].SetActive(false); }
+            isLanded[i] = false;
+            distance_planet[i] = -1; //GetRenderDistance・表示では対象外
+            appDiameter_planet[i] = 0;
+            flux_planet_obs[i] = MIN_F;
+            flux_planet_obs_surface[i] = MIN_F;
+            if (bodyTier != null && i < bodyTier.Length) { bodyTier[i] = BODY_TIER_FULL; } //戻ったときは最初からフル更新にする
+            if (spikeIntensity_planet != null && i < spikeIntensity_planet.Length) { spikeIntensity_planet[i] = 0f; }
+            if (hasLight && isUseLight[i]) { ClearLight(lightIndex_planet[i]); }
+        }
+
+        for (int i = starStart_sys[s]; i < starEnd_sys[s]; i++)
+        {
+            if (mesh_star[i] != null && mesh_star[i].enabled) { mesh_star[i].enabled = false; }
+            MeshRenderer spike = GetRenderer(spike_star, i);
+            if (spike != null && spike.enabled) { spike.enabled = false; }
+            if (spikeIntensity_star != null && i < spikeIntensity_star.Length) { spikeIntensity_star[i] = 0f; }
+            if (lightObj_star[i] != null && lightObj_star[i].enabled) { lightObj_star[i].enabled = false; }
+            if (hasLight) { ClearLight(i); }
+
+            //光点は現在の星系のどの天体よりも奥の深度で描く(深度の順位 -1)
+            if (mat_star != null)
+            {
+                renderQueue_star[i] = -1; //戻ったときに必ず設定し直す
+                depthRank_star[i] = -1;
+                SetOrderedDepthIfExists(GetRenderer(point_star, i), GetBlock(pointBlock_star, i), -1);
+            }
+        }
+    }
+
+    private void ClearLight(int li)
+    {
+        L_flux[li] = 0f;
+        L_fluxBol[li] = 0f;
+        L_flux_light[li] = 0f;
+        L_flux_surface[li] = 0f;
+        L_surfaceBrightness[li] = 0f;
+        L_fluxRatio[li] = 0f;
+        L_fluxRatio_light[li] = 0f;
+        L_fluxRatio_surface[li] = 0f;
+    }
+
+    //背景恒星の一覧と、現在の星系の原点から見た位置を作る(恒星の、系の中での位置は最後に計算したもので固定)
+    private void BuildBackgroundStars()
+    {
+        int n = name_star.Length;
+        if (bg_idx == null || bg_idx.Length != n)
+        {
+            bg_idx = new int[n];
+            bg_base = new Vector3[n];
+        }
+        bg_count = 0;
+        bg_cursor = 0;
+        for (int i = 0; i < n; i++)
+        {
+            int s = system_star[i];
+            if (s == curSystem) { continue; }
+            bg_idx[bg_count] = i;
+            bg_count++;
+            bg_base[i] = new Vector3(
+                (float)(posX_sys[s] - posX_sys[curSystem] + position_star[i].x),
+                (float)(posY_sys[s] - posY_sys[curSystem] + position_star[i].y),
+                (float)(posZ_sys[s] - posZ_sys[curSystem] + position_star[i].z));
+        }
+        bg_isPhotoAll = true;
+    }
+
+    private bool bg_isPhotoAll; //次の更新で、すべての背景恒星の明るさを求める
+
+    /// <summary>
+    /// 背景恒星: 方向・距離は毎回、明るさ(等級・大気減光・光点)は bgStarsPerTick 個ずつ順番に求める(isAll なら全部)。
+    /// </summary>
+    private void UpdateBackgroundStars(bool isAll)
+    {
+        if (bg_count <= 0) { return; }
+        if (bg_isPhotoAll) { isAll = true; }
+        bg_isPhotoAll = false;
+
+        Vector3 center = cSphere.transform.position;
+        int photoStart = bg_cursor;
+        for (int n = 0; n < bg_count; n++)
+        {
+            int i = bg_idx[n];
+            Vector3 rel = (bg_base[i] - obs_base) - obs_offset;
+            float dist = rel.magnitude;
+            if (!(dist > 0f)) { continue; }
+            Vector3 dir = rel / dist;
+
+            positionRelative_star[i] = rel;
+            distance_star[i] = (float)(dist / scaledAU); //AU
+            view_position_starUnity[i] = view_surfaceQUnity * (new Vector3(dir.x, dir.z, dir.y) * (float)distUnity);
+            Transform tr = body_star[i].transform;
+            tr.position = center + view_position_starUnity[i];
+
+            int order = n - photoStart;
+            if (order < 0) { order += bg_count; }
+            if (!isAll && order >= bgStarsPerTick) { continue; }
+
+            float diameterDeg = 2f * Mathf.Rad2Deg * Mathf.Atan((float)rad_star[i] / dist);
+            appDiameter_star[i] = diameterDeg;
+            float bodyScale = (float)(rad_star[i] * distUnity / dist);
+            tr.localScale = new Vector3(bodyScale, bodyScale, bodyScale);
+
+            obsFlux_star[i] = lum[i] / ((double)distance_star[i] * distance_star[i]);
+            obsFlux_star_vis[i] = obsFlux_star[i] * TempToFlux(profile_teff, profile_visibleLightRatio, profile_count[currentPresetIndex], profile_index[currentPresetIndex], (float)teff_star[i]);
+            appMagn_star[i] = CalcVisMagnitude(obsFlux_star_vis[i]);
+
+            height_star[i] = Vector3.Dot(surfaceVec, dir);
+            height_star_angle[i] = Mathf.Rad2Deg * Mathf.Asin(Mathf.Clamp(height_star[i], -1f, 1f));
+
+            //大気減光・地平線(現在の星系の恒星と同じ式)
+            float airmass = (float)CalcAirMass(height_star[i], diameterDeg, false);
+            Vector3 trans = atm_isValid ? CalcStETransmittance(height_star[i]) : Vector3.one;
+            float surfaceFlux = CalcSurfaceFlux(obsFlux_star_vis[i], airmass, trans);
+            float exposureness = jump_isSpace ? 1f : CalcExposureness(height_star_angle[i], diameterDeg, 0f);
+            obsFlux_star_surface[i] = Mathf.Lerp(surfaceFlux * atmOpacity * atmOpacity, surfaceFlux, exposureness);
+
+            Color col = ObsTempToColor((float)teff_star[i]) * GetAtmReddening(airmass, trans);
+            UpdatePoint(GetRenderer(point_star, i), GetBlock(pointBlock_star, i), null, null,
+                diameterDeg, CalcVisMagnitude(obsFlux_star_surface[i]), col, Vector4.zero, false);
+        }
+        if (!isAll) { bg_cursor = (bg_cursor + bgStarsPerTick) % bg_count; }
+    }
+
+    //---------------- ジャンプ ----------------
+    //固定を外して目的の天体まで動かし、着いたら固定する。行程の割合から、出発点か目的地の表面までの距離(対数)を決める。
+    //目的の天体は公転・自転を続けるので、毎回今の位置・姿勢に向かって求め直す(着いたときにぴったり合う)。
+    //地表に近い間(JUMP_ATM_TOP_H)は空(StEAtmosphere)で、それより上は惑星のメッシュで描く。
+    //空は真上がワールドの上なので、視点の回転は目的地の大気に入る前に終える
+
+    //着陸・離陸の天体ごとの高度(スケール済みkm)。CalcJumpAltitudes が求める
+    private double jump_far, jump_near; //上空での向きの切り替えの範囲(この間で、相手の天体の方向 ⇔ 着地点の真上)
+    private double jump_top; //空で描く高度の上限
+
+    private void CalcJumpAltitudes(int body, double gap)
+    {
+        double half = gap * 0.5;
+        if (body < 0)
+        {
+            jump_far = half;
+            jump_near = half * 0.5;
+            jump_top = 0;
+            return;
+        }
+        double h = atmScaleHeight; //km
+        if (atmIndex_planet != null && scaleHeight_atm != null && body < atmIndex_planet.Length)
+        {
+            int a = atmIndex_planet[body];
+            if (a >= 0 && a < scaleHeight_atm.Length) { h = scaleHeight_atm[a]; }
+        }
+        double top = Math.Max(JUMP_ATM_TOP_H * h * scale, 0.01 * rad_planet[body]);
+        jump_far = Math.Min(20.0 * rad_planet[body], half);
+        jump_near = Math.Min(1.5 * top, jump_far * 0.5);
+        jump_top = jump_near / 1.5;
+    }
+
+    //x が a のとき 0、b のとき 1 になる、対数での割合(0〜1)
+    private float LogRatio(double a, double b, double x)
+    {
+        if (!(a > 0) || !(b > 0) || !(x > 0) || a == b) { return 0f; }
+        return Mathf.Clamp01((float)(Math.Log(x / a) / Math.Log(b / a)));
+    }
+
+    private float SmoothRatio(float t)
+    {
+        t = Mathf.Clamp01(t);
+        return t * t * (3f - 2f * t);
+    }
+
+    /// <summary>
+    /// 現在の星系にない惑星の位置を、親をたどって求める(position_* に入れる。現在の星系の惑星は計算済みなので何もしない)。
+    /// </summary>
+    private void UpdateBodyChain(int planet)
+    {
+        if (planet < 0 || system_planet[planet] == curSystem) { return; }
+        if (jump_chainType == null)
+        {
+            jump_chainType = new int[16];
+            jump_chainIndex = new int[16];
+        }
+        int count = 0;
+        int type = (int)PlanetParentTypes.Planet;
+        int idx = planet;
+        while (idx >= 0 && count < jump_chainType.Length)
+        {
+            jump_chainType[count] = type;
+            jump_chainIndex[count] = idx;
+            count++;
+            if (type == (int)PlanetParentTypes.Planet) { type = (int)parentType_planet[idx]; idx = parentIndex_planet[idx]; }
+            else if (type == (int)PlanetParentTypes.Star) { type = (int)parentType_star[idx]; idx = parentIndex_star[idx]; }
+            else if (type == (int)PlanetParentTypes.BaryCenter) { type = (int)parentType_bary[idx]; idx = parentIndex_bary[idx]; }
+            else { idx = -1; }
+        }
+        double simSeconds = GetSimSeconds();
+        for (int k = count - 1; k >= 0; k--)
+        {
+            if (jump_chainType[k] == (int)PlanetParentTypes.Planet) { UpdatePlanetOrbit(jump_chainIndex[k], simSeconds); }
+            else if (jump_chainType[k] == (int)PlanetParentTypes.Star) { UpdateStarOrbit(jump_chainIndex[k], simSeconds); }
+            else if (jump_chainType[k] == (int)PlanetParentTypes.BaryCenter) { UpdateBaryOrbit(jump_chainIndex[k], simSeconds); }
+        }
+    }
+    private int[] jump_chainType, jump_chainIndex;
+
+    //出発点から目的の天体への向き jump_dir と、中心どうしの距離 jump_dist(スケール済みkm)
+    private Vector3 jump_dir;
+    private double jump_dist;
+    private void CalcJumpLine()
+    {
+        UpdateBodyChain(jump_fromRef);
+        UpdateBodyChain(jump_to);
+        int sysTo = system_planet[jump_to];
+        Vector3 rel = position_planet[jump_to] - (jump_fromRef >= 0 ? position_planet[jump_fromRef] : Vector3.zero);
+        rel = rel - jump_fromOffset;
+        double x = posX_sys[sysTo] - posX_sys[jump_fromSys] + rel.x;
+        double y = posY_sys[sysTo] - posY_sys[jump_fromSys] + rel.y;
+        double z = posZ_sys[sysTo] - posZ_sys[jump_fromSys] + rel.z;
+        jump_dist = Math.Sqrt(x * x + y * y + z * z);
+        jump_dir = jump_dist > 0 ? new Vector3((float)(x / jump_dist), (float)(y / jump_dist), (float)(z / jump_dist)) : Vector3.up;
+    }
+
+    /// <summary>
+    /// ジャンプを始める。from は今いる天体(-1 はフリーモード・ジャンプの途中で、今の位置から飛ぶ)。
+    /// 目的の天体の中にいるなど、飛べないときは false(呼び出し側で一瞬で移動する)
+    /// </summary>
+    private bool StartJump(int from, int to)
+    {
+        if (from == to || (from >= 0 && system_planet[from] != curSystem)) { return false; }
+
+        jump_from = from;
+        jump_to = to;
+        if (from >= 0)
+        {
+            jump_fromRef = from;
+            jump_fromSys = system_planet[from];
+            jump_fromOffset = Vector3.zero;
+        }
+        else if (isJumping)
+        {
+            jump_fromRef = obs_refBody;
+            jump_fromSys = obs_refSys;
+            jump_fromOffset = obs_refOffset;
+        }
+        else
+        {
+            jump_fromRef = -1;
+            jump_fromSys = curSystem;
+            jump_fromOffset = obs_position;
+        }
+        jump_fromAxis = obs_lastAxis;
+        jump_fromLat = obs_lastLat;
+        jump_fromLon = obs_lastLon;
+        jump_fromYaw = obs_lastYaw;
+        jump_fromRot = obs_lastRot;
+        jump_fromView = obs_lastView;
+
+        CalcJumpLine();
+        if (!(jump_dist > rad_planet[to] * 1.0001)) { return false; }
+
+        //着地点。同期で始まったときは、オーナーが決めた緯度・経度・回転を受け取っている
+        if (!jump_isRemote) { ChooseLanding(); }
+
+        isJumping = true;
+        jump_time = jump_pendingTime;
+        jump_prevTime = Time.time;
+        jump_isSkyTo = false;
+        jump_landedBody = from;
+        SetLandedBody(from);
+        obs_body_index = -1;
+        obs_lastBody = -1;
+        EnsureTierArrays();
+        RebuildForceFull();
+        UpdateJump();
+        return true;
+    }
+
+    /// <summary>
+    /// 着地点を選ぶ: 元いた天体が同じ星系にあれば、到着する時刻にそれが高度 jumpOriginAltitude 以上に見える、今の緯度・経度から最も近い所にする。
+    /// isJumpFaceOrigin なら、元いた天体がプレイヤーの正面に来るよう観測者の回転も決める。別の星系からなら今の緯度・経度のまま
+    /// </summary>
+    private void ChooseLanding()
+    {
+        if (jump_from < 0 || system_planet[jump_to] != jump_fromSys) { return; }
+        if (!isJumpSelectLanding && !isJumpFaceOrigin) { return; }
+
+        //到着する時刻での位置・自転
+        long save = sDate;
+        long res = sd_res > 0 ? sd_res : 1000L;
+        sDate = save + (long)Math.Round(res * (double)jumpDuration * timeFactor);
+        PlanetPositionUpdate();
+        Vector3 toOrigin = (position_planet[jump_from] - position_planet[jump_to]).normalized;
+        float yaw = CalcYawing(jump_to, yawing);
+        sDate = save;
+        PlanetPositionUpdate();
+
+        Vector3 up = CalcUpVector(CalcSurfaceView(rotationAxis, latitude, yaw + longitude));
+        if (isJumpSelectLanding && Vector3.Dot(up, toOrigin) < Mathf.Sin(jumpOriginAltitude * Mathf.Deg2Rad))
+        {
+            //今の真上から、元いた天体の方向へ必要な分だけ傾ける
+            Vector3 side = up - Vector3.Dot(up, toOrigin) * toOrigin;
+            if (side.sqrMagnitude < 1e-8f) { side = Vector3.Cross(toOrigin, Mathf.Abs(toOrigin.z) < 0.9f ? Vector3.forward : Vector3.right); }
+            float ang = (90f - jumpOriginAltitude) * Mathf.Deg2Rad;
+            up = toOrigin * Mathf.Cos(ang) + side.normalized * Mathf.Sin(ang);
+
+            //真上のベクトル(-cosφ sinψ, cosφ cosψ, sinφ)から、φ = 自転軸 + 緯度、ψ = ヨーイング + 経度 を求める
+            float phi = Mathf.Asin(Mathf.Clamp(up.z, -1f, 1f)) * Mathf.Rad2Deg;
+            float psi = Mathf.Atan2(-up.x, up.y) * Mathf.Rad2Deg;
+            float lat = WrapDegree(phi - rotationAxis);
+            float lat2 = WrapDegree(180f - phi - rotationAxis); //同じ点の別の表し方(極をまたぐ)
+            if (Mathf.Abs(lat2) < Mathf.Abs(lat))
+            {
+                lat = lat2;
+                psi += 180f;
+            }
+            latitude = Mathf.Clamp(lat, -90f, 90f);
+            longitude = WrapDegree(psi - yaw);
+            SetRotationSliders();
+        }
+
+        if (isJumpFaceOrigin)
+        {
+            //観測者の回転がないときの、元いた天体の方位
+            Vector3 v = CalcSurfaceView(rotationAxis, latitude, yaw + longitude) * new Vector3(toOrigin.x, toOrigin.z, toOrigin.y);
+            float headYaw = 0f;
+            VRCPlayerApi local = Networking.LocalPlayer;
+            if (Utilities.IsValid(local))
+            {
+                Vector3 f = local.GetTrackingData(VRCPlayerApi.TrackingDataType.Head).rotation * Vector3.forward;
+                headYaw = Mathf.Atan2(f.x, f.z) * Mathf.Rad2Deg;
+            }
+            obs_rotation = Quaternion.Euler(0f, Mathf.Atan2(v.x, v.z) * Mathf.Rad2Deg - headYaw, 0f);
+        }
+    }
+
+    //角度(度)を -180〜180 にする
+    private float WrapDegree(float deg)
+    {
+        return deg - Mathf.Floor((deg + 180f) / 360f) * 360f;
+    }
+
+    /// <summary>
+    /// ジャンプを進めて、観測者の位置と天球の向きを求める(天体の更新ごと。PlanetPositionUpdate の後)。
+    /// </summary>
+    private void UpdateJump()
+    {
+        float now = Time.time;
+        jump_time += Mathf.Max(now - jump_prevTime, 0f);
+        jump_prevTime = now;
+        float p = jump_time / Mathf.Max(jumpDuration, 0.1f);
+        if (p >= 1f)
+        {
+            LandOn(jump_to);
+            return;
+        }
+
+        CalcJumpLine();
+        double radA = jump_from >= 0 ? rad_planet[jump_from] : 0;
+        double radB = rad_planet[jump_to];
+        double gap = Math.Max(jump_dist - radA - radB, 1e-3 * radB); //表面どうしの間隔
+        double half = gap * 0.5;
+        double hB = Math.Min(jumpMinAltitude * 0.001 * scale, gap * 0.01); //始めと終わりの高度
+        double hA = jump_from >= 0 ? hB : gap * 0.001; //何もない所から飛ぶときは、高度の代わりに間隔の 1/1000 から始める
+
+        //行程の割合 s から、出発点の側か目的地の側かと、その表面からの距離 alt を決める
+        double s = p;
+        bool isFromSide;
+        double alt;
+        if (jumpMode == JumpMode.Decay)
+        {
+            //目的地までの距離を対数で縮める。出だしだけ加速区間を入れる
+            double a = jumpAccelRatio;
+            if (a > 0) { s = p < a ? p * p / (2.0 * a) / (1.0 - 0.5 * a) : (p - 0.5 * a) / (1.0 - 0.5 * a); }
+            alt = hB * Math.Pow(gap / hB, 1.0 - s);
+            isFromSide = alt > half;
+            if (isFromSide) { alt = Math.Max(gap - alt, hA); }
+        }
+        else
+        {
+            isFromSide = s < 0.5;
+            if (isFromSide) { alt = hA * Math.Pow(half / hA, 2.0 * s); }
+            else { alt = hB * Math.Pow(half / hB, 2.0 * (1.0 - s)); }
+        }
+
+        //視点の回転の区間 [rot0, rot1]。出発点の大気を出てから、目的地の大気に入る前まで
+        CalcJumpAltitudes(jump_from, gap);
+        double leave = 0;
+        if (jump_from >= 0)
+        {
+            leave = jumpMode == JumpMode.Decay ? 1.0 - Math.Log((gap - jump_near) / hB) / Math.Log(gap / hB) : 0.5 * LogRatio(hA, half, jump_near);
+        }
+        CalcJumpAltitudes(jump_to, gap);
+        double rot1 = jumpMode == JumpMode.Decay ? 1.0 - LogRatio(hB, gap, jump_near) : 1.0 - 0.5 * LogRatio(hB, half, jump_near);
+        double rot0 = Math.Max(leave, Math.Min(jumpRotationStart, rot1 - 0.25));
+        rot1 = Math.Max(rot1, rot0 + 0.02);
+        float turn = SmoothRatio((float)((s - rot0) / (rot1 - rot0)));
+
+        //出発点・目的地の姿勢(自転を続ける)
+        Quaternion viewA = jump_fromView;
+        if (jump_from >= 0)
+        {
+            viewA = Quaternion.Inverse(jump_fromRot) * CalcSurfaceView(jump_fromAxis, jump_fromLat, CalcYawing(jump_from, jump_fromYaw) + jump_fromLon);
+        }
+        Quaternion viewB = Quaternion.Inverse(obs_rotation) * CalcSurfaceView(rotationAxis, latitude, CalcYawing(jump_to, yawing) + longitude);
+
+        //近い方の天体の表面からの高度・向き。地表の近くでは真上、遠くでは相手の天体の方向
+        int body = isFromSide ? jump_from : jump_to;
+        if (isFromSide) { CalcJumpAltitudes(jump_from, gap); }
+        Vector3 dirOut = isFromSide ? jump_dir : -jump_dir;
+        Vector3 dir = dirOut;
+        Vector3 offset;
+        bool isSpace = true;
+        if (body >= 0)
+        {
+            float vertical = SmoothRatio(LogRatio(jump_far, jump_near, alt));
+            if (vertical > 0f) { dir = Vector3.Slerp(dirOut, CalcUpVector(isFromSide ? viewA : viewB), vertical).normalized; }
+
+            isSpace = alt > jump_top;
+            //固定中の観測者は天体の中心にいるものとして計算しているので、地表の近くで半径の分を滑らかに0にする
+            float center = isSpace ? 1f : SmoothRatio(LogRatio(hB, jump_top, alt));
+            offset = dir * (float)(((isFromSide ? radA : radB) + alt) * center);
+            jump_altKm = isSpace ? 0f : (float)((alt - hB) / scale);
+            jump_atmFade = isSpace ? 0f : 1f - SmoothRatio((float)(alt / jump_top));
+        }
+        else
+        {
+            offset = dir * (float)alt;
+            jump_altKm = 0f;
+            jump_atmFade = 0f;
+        }
+
+        //空と惑星のメッシュの切り替え
+        int landed = isSpace ? -1 : body;
+        if (landed != jump_landedBody)
+        {
+            jump_landedBody = landed;
+            SetLandedBody(landed);
+            jump_isForceLight = true;
+        }
+        if (isSpace != jump_isSpace)
+        {
+            jump_isSpace = isSpace;
+            jump_isForceLight = true;
+        }
+        if (!isFromSide && !jump_isSkyTo)
+        {
+            //目的の天体の大気・地表に切り替える(普通は大気の外にいる間なので見えない)
+            jump_isSkyTo = true;
+            ApplyObsAtmosphere(jump_to, true);
+            ApplyObsGround(jump_to);
+            KeepSyncedOpacity();
+            jump_isForceLight = true;
+        }
+
+        //位置。最寄りの星系が変わったら切り替え、新しい星系の座標で求め直す
+        int refBody = isFromSide ? jump_fromRef : jump_to;
+        int refSys = isFromSide ? jump_fromSys : system_planet[jump_to];
+        if (isFromSide) { offset += jump_fromOffset; }
+        SetObserverRef(refBody, refSys, offset);
+        int nearest = FindNearestSystem();
+        if (nearest != curSystem)
+        {
+            SwitchSystem(nearest);
+            SetObserverRef(refBody, refSys, offset);
+        }
+
+        //天球の向き
+        SetViewRotation(Quaternion.Slerp(viewA, viewB, turn));
+        obs_lastView = view_surfaceQUnity;
+
+        ApplySkyObserverY();
     }
 
     //ライト・大気・雲・星空の更新(lightUpdateInterval ごと)
@@ -970,8 +1799,8 @@ public class StarSystemManager : UdonSharpBehaviour
 
         if (bodyName != "" && !HasPlanetName(bodyName)) { return false; }
 
-        obs_body_name = bodyName;
-        obs_body_index = bodyName == "" ? -1 : FindPlanetIndex(bodyName);
+        if (bodyName != obs_body_name) { jump_isRemote = false; } //自分の操作なので、着地点を選ぶ
+        obs_body_name = bodyName; //番号・位置は次の天体の更新(UpdateObserverBody)で変える(ジャンプなら飛び始める)
         return true;
     }
 
@@ -1024,18 +1853,31 @@ public class StarSystemManager : UdonSharpBehaviour
         return CalcVisMagnitude(flux_planet_obs_surface[i]);
     }
 
+    //惑星が現在の星系にあるか(他の星系の惑星は計算も描画もしない)
+    public bool IsPlanetInCurrentSystem(int i)
+    {
+        return i >= curPlanetStart && i < curPlanetEnd;
+    }
+
+    //ジャンプの行程の割合(0〜1)。ジャンプしていなければ -1
+    public float GetJumpProgress()
+    {
+        return isJumping ? Mathf.Clamp01(jump_time / Mathf.Max(jumpDuration, 0.1f)) : -1f;
+    }
+
     //惑星の位相角(度、恒星-惑星-観測者)。0で満月(満ちている)、180で新月。観測者のいる惑星などで求められないときは -1
     public float GetPhaseAnglePlanet(int i)
     {
         if (position_planet == null || i < 0 || i >= position_planet.Length) { return -1f; }
         if (isLanded != null && i < isLanded.Length && isLanded[i]) { return -1f; }
+        if (!IsPlanetInCurrentSystem(i)) { return -1f; }
 
         int rootStar = GetRootStarIndex(i);
         if (rootStar < 0 || position_star == null || rootStar >= position_star.Length) { return -1f; }
 
         //UpdatePlanet の cosPhase と同じ向き(恒星→惑星、観測者→惑星)
         Vector3 stp = (position_planet[i] - position_star[rootStar]).normalized;
-        Vector3 otp = (position_planet[i] - obs_position).normalized;
+        Vector3 otp = ((position_planet[i] - obs_base) - obs_offset).normalized;
         return Mathf.Acos(Mathf.Clamp(Vector3.Dot(stp, otp), -1f, 1f)) * Mathf.Rad2Deg;
     }
 
@@ -1044,14 +1886,16 @@ public class StarSystemManager : UdonSharpBehaviour
     {
         if (position_planet == null || i < 0 || i >= position_planet.Length) { return -1f; }
         if (isLanded != null && i < isLanded.Length && isLanded[i]) { return -1f; }
+        if (!IsPlanetInCurrentSystem(i)) { return -1f; }
 
         int rootStar = GetRootStarIndex(i);
         if (rootStar < 0 || position_star == null || rootStar >= position_star.Length) { return -1f; }
 
         //UpdatePlanetPhoto と同じ sinRho・cosα
         Vector3 stp = (position_planet[i] - position_star[rootStar]).normalized;
-        Vector3 otp = (position_planet[i] - obs_position).normalized;
-        float dist = (position_planet[i] - obs_position).magnitude;
+        Vector3 rel = (position_planet[i] - obs_base) - obs_offset;
+        Vector3 otp = rel.normalized;
+        float dist = rel.magnitude;
         float sinRho = dist > 0 ? Mathf.Clamp01((float)(rad_planet[i] / dist)) : 1f;
         return ObserverPhase(sinRho, Vector3.Dot(stp, otp));
     }
@@ -1095,12 +1939,16 @@ public class StarSystemManager : UdonSharpBehaviour
         //オーナー以外は、オーナーの値を受け取るまでは比べない(初期値の違いでオーナーを奪わないように)
         if (!isOwner && !isSynced) { return; }
 
+        //天体の変更は、UpdateObserverBody が処理した(着地点・ジャンプの開始時刻が決まった)後に送る
+        bool isBodyChanged = (!isRealTimeMode || obs_body_name == obs_body_name_prev) && obs_body_name != sync_prevObsBodyName;
+
         bool isChanged = timeFactor != sync_prevTimeFactor
             || IsSyncValueChanged(rotationAxis, sync_prevRotationAxis)
             || IsSyncValueChanged(latitude, sync_prevLatitude)
             || IsSyncValueChanged(longitude, sync_prevLongitude)
             || IsSyncValueChanged(atmOpacity, sync_prevAtmOpacity)
-            || obs_body_name != sync_prevObsBodyName;
+            || IsRotationChanged(obs_rotation, sync_prevObsRotation)
+            || isBodyChanged;
 
         if (!isOwner)
         {
@@ -1112,7 +1960,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
 
         //フリーモード(惑星にいない)のときは一定間隔で座標を送る
-        if (!isChanged && obs_body_index == -1)
+        if (!isChanged && obs_body_index == -1 && !isJumping)
         {
             sync_freeTime += Time.deltaTime;
             isChanged = sync_freeTime >= FREE_SYNC_INTERVAL;
@@ -1130,6 +1978,18 @@ public class StarSystemManager : UdonSharpBehaviour
         return Mathf.Abs(current - prev) > SYNC_EPSILON;
     }
 
+    private bool IsRotationChanged(Quaternion a, Quaternion b)
+    {
+        return Mathf.Abs(a.x - b.x) + Mathf.Abs(a.y - b.y) + Mathf.Abs(a.z - b.z) + Mathf.Abs(a.w - b.w) > SYNC_EPSILON;
+    }
+
+    //送る天体の名前。変更をまだ処理していなければ、変更前の名前(行き先だけ先に届いて、着地点と食い違わないように)
+    private string GetSyncBodyName()
+    {
+        string n = (isRealTimeMode && obs_body_name_prev != null) ? obs_body_name_prev : obs_body_name;
+        return n == null ? "" : n;
+    }
+
     //変化の検出用に、今の値を覚えておく
     private void RecordSyncPrev()
     {
@@ -1138,7 +1998,8 @@ public class StarSystemManager : UdonSharpBehaviour
         sync_prevLatitude = latitude;
         sync_prevLongitude = longitude;
         sync_prevAtmOpacity = atmOpacity;
-        sync_prevObsBodyName = obs_body_name;
+        sync_prevObsRotation = obs_rotation;
+        sync_prevObsBodyName = GetSyncBodyName();
     }
 
     //送信の直前に、オーナーの値を同期変数にコピーする
@@ -1147,7 +2008,11 @@ public class StarSystemManager : UdonSharpBehaviour
         onr_sDate = sDate;
         onr_serverTime = Networking.GetServerTimeInSeconds();
         onr_timeFactor = timeFactor;
-        onr_obsBodyName = obs_body_name == null ? "" : obs_body_name;
+        onr_obsBodyName = GetSyncBodyName();
+        onr_obsSystem = curSystem;
+        onr_obsRotation = obs_rotation;
+        onr_isJump = isJumping;
+        onr_jumpStart = onr_serverTime - jump_time;
         onr_obsPosition = obs_position;
         onr_rotationAxis = rotationAxis;
         onr_latitude = latitude;
@@ -1174,18 +2039,38 @@ public class StarSystemManager : UdonSharpBehaviour
         sDate = onr_sDate + (long)Math.Round(res * elapsed * onr_timeFactor);
 
         timeFactor = onr_timeFactor;
+        bool isFirstSync = !sync_isApplied;
+        sync_isApplied = true;
         obs_body_name = onr_obsBodyName;
-        obs_body_index = FindPlanetIndex(obs_body_name);
-        if (obs_body_index == -1)
+        bool isJumpPending = false;
+        if (obs_body_name != obs_body_name_prev) //次の UpdateObserverBody で天体を変える
         {
+            //ジャンプの途中なら、過ぎた時間の分だけ進めて一緒に飛ぶ。途中から入ったとき・もう着いているときは一瞬で移動する
+            double jumpElapsed = Networking.GetServerTimeInSeconds() - onr_jumpStart;
+            if (jumpElapsed < 0) { jumpElapsed = 0; }
+            isJumpPending = isUseJump && !isFirstSync && onr_isJump && jumpElapsed < jumpDuration;
+            jump_isRemote = true;
+            jump_isSkipNext = !isJumpPending;
+            jump_pendingTime = isJumpPending ? (float)jumpElapsed : 0f;
+        }
+        int syncBodyIndex = (obs_body_name == null || obs_body_name == "") ? -1 : FindPlanetIndex(obs_body_name);
+        if (syncBodyIndex == -1)
+        {
+            if (isSystemReady) { SwitchSystem(onr_obsSystem); }
             obs_position = onr_obsPosition;
         }
+        if (!isJumpPending && !isJumping) { obs_body_index = syncBodyIndex; }
         rotationAxis = onr_rotationAxis;
         latitude = onr_latitude;
         longitude = onr_longitude;
         //大気を先に切り替えてから、オーナーの大気密度を使う(後で天体の変化を検出したときに初期値へ戻さないように)
-        ApplyObsAtmosphere(obs_body_index, false);
-        ApplyObsGround(obs_body_index);
+        //(ジャンプで行く天体の大気には、途中で UpdateJump が切り替える)
+        if (!isJumpPending && !isJumping)
+        {
+            ApplyObsAtmosphere(obs_body_index, false);
+            ApplyObsGround(obs_body_index);
+        }
+        obs_rotation = NormalizeRotation(onr_obsRotation);
         atmOpacity = onr_atmOpacity;
 
         //デバッグUIのスライダーも合わせる(スライダーから値を読み直しても同じ値になるように)
@@ -1194,6 +2079,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
         //受け取った値を基準にする(ここから変わったら自分の操作とみなしてオーナーを取る)
         RecordSyncPrev();
+        sync_prevObsBodyName = obs_body_name;
     }
 
     //自転軸・緯度・経度のスライダーを今の値に合わせる
@@ -1275,7 +2161,13 @@ public class StarSystemManager : UdonSharpBehaviour
     //負の自転周期は逆行自転として逆向きに回る
     private void UpdateYawing(int bodyIndex)
     {
-        if (bodyIndex < 0 || rotationPeriod_planet == null || bodyIndex >= rotationPeriod_planet.Length) { return; }
+        yawing = CalcYawing(bodyIndex, yawing);
+    }
+
+    //惑星のヨーイング(度)。自転周期が0・惑星でなければ fallback
+    private float CalcYawing(int bodyIndex, float fallback)
+    {
+        if (bodyIndex < 0 || rotationPeriod_planet == null || bodyIndex >= rotationPeriod_planet.Length) { return fallback; }
 
         //潮汐固定：平均近点角に合わせて一様に自転する(離心率があれば秤動する)
         //緯度0・経度0の地点で主星が天頂に来るように90度ずらす(近点が+x、自転0度で地表が+y向きのため)
@@ -1287,16 +2179,15 @@ public class StarSystemManager : UdonSharpBehaviour
             //連星の天体A(軌道長半径が負)は重心をはさんで反対側にいるので、向きも反転する
             if (semiMajorAxis_planet != null && bodyIndex < semiMajorAxis_planet.Length && semiMajorAxis_planet[bodyIndex] < 0) { y += 180.0; }
             y -= Math.Floor(y / 360.0) * 360.0;
-            yawing = (float)y;
-            return;
+            return (float)y;
         }
 
         double period = rotationPeriod_planet[bodyIndex];
-        if (period == 0) { return; }
+        if (period == 0) { return fallback; }
 
         double phase = GetSimSeconds() / period;
         phase -= Math.Floor(phase); //周回数を除いて精度を保つ
-        yawing = (float)(phase * 360.0);
+        return (float)(phase * 360.0);
     }
 
     //観測者のいる惑星の重力をローカルプレイヤーに設定する
@@ -1309,7 +2200,8 @@ public class StarSystemManager : UdonSharpBehaviour
         VRCPlayerApi player = Networking.LocalPlayer;
         if (!Utilities.IsValid(player)) { return; }
 
-        int b = obs_body_index;
+        //ジャンプ中は、空が目的の天体に切り替わるまで出発した天体の重力のままにする
+        int b = isJumping ? (jump_isSkyTo ? jump_to : jump_from) : obs_body_index;
         float strength = gravityFree;
         if (b >= 0 && surfaceGravity_planet != null && b < surfaceGravity_planet.Length && rad_planet != null && b < rad_planet.Length)
         {
@@ -1353,18 +2245,54 @@ public class StarSystemManager : UdonSharpBehaviour
         view_lat_lonQ = view_rotQ * Quaternion.Euler(latitude-90, 0, 0);
         //ヨーイング
         surfaceQ = lat_lonQ * Quaternion.Euler(0, 0, yawing + longitude) * Quaternion.Euler(0,0,90);
-        view_surfaceQUnity = view_lat_lonQ * Quaternion.Euler(0, yawing + longitude, 0);
-        //地表面ベクトルを計算
-        //スタック汚染対策として一度Vector3に変換
-        Vector3 axis = lat_lonQ * Vector3.forward;
-        surfaceVec = Quaternion.AngleAxis(yawing + longitude, Vector3.forward) * axis;
+        //天体の自転・緯度経度の後(一番内側)に観測者の回転を掛ける。地表面ベクトル(観測者の真上)もここで求める
+        obs_rotation = NormalizeRotation(obs_rotation);
+        SetViewRotation(Quaternion.Inverse(obs_rotation) * (view_lat_lonQ * Quaternion.Euler(0, yawing + longitude, 0)));
 
-        view_surfaceVecUnity = view_surfaceQUnity * Vector3.forward;
+        //天体の変更・ジャンプの出発時の姿勢として覚える(変更を処理する前・ジャンプ中は変えない)
+        if (!isJumping && obs_body_name == obs_body_name_prev)
+        {
+            obs_lastAxis = rotationAxis;
+            obs_lastLat = latitude;
+            obs_lastLon = longitude;
+            obs_lastYaw = yawing;
+            obs_lastRot = obs_rotation;
+            obs_lastView = view_surfaceQUnity;
+        }
 
         //Debug.Log("sq:" + surfaceQ);
 
         bodys_baseRotationQ = Quaternion.Euler(bodys_baseRotation.x, bodys_baseRotation.y, bodys_baseRotation.z);
 
+    }
+
+    //長さを1に直す(誤差の蓄積を防ぐ)。未設定(すべて0)なら回転なし
+    private Quaternion NormalizeRotation(Quaternion q)
+    {
+        float len = Mathf.Sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+        if (!(len > 1e-3f)) { return Quaternion.identity; }
+        return new Quaternion(q.x / len, q.y / len, q.z / len, q.w / len);
+    }
+
+    //地表の座標系(星系の座標(y と z を入れ替えたもの) → ワールド)の回転。RotationSet と同じ式
+    private Quaternion CalcSurfaceView(float axis, float lat, float lon)
+    {
+        return Quaternion.Euler(axis, 0, 0) * Quaternion.Euler(lat - 90, 0, 0) * Quaternion.Euler(0, lon, 0);
+    }
+
+    //天球の回転と、星系の座標での観測者の真上を設定する
+    private void SetViewRotation(Quaternion view)
+    {
+        view_surfaceQUnity = view;
+        surfaceVec = CalcUpVector(view);
+        view_surfaceVecUnity = view * Vector3.forward;
+    }
+
+    //天球の回転から、ワールドの上を星系の座標に直す
+    private Vector3 CalcUpVector(Quaternion view)
+    {
+        Vector3 up = Quaternion.Inverse(view) * Vector3.up;
+        return new Vector3(up.x, up.z, up.y);
     }
 
     public void StarInit()
@@ -1375,7 +2303,7 @@ public class StarSystemManager : UdonSharpBehaviour
             return;
         }
 
-        for (int i = 0; i < name_star.Length; i++)
+        for (int i = curStarStart; i < curStarEnd; i++)
         {
             //恒星の位置は PlanetPositionUpdate が決める(共通重心に入っていなければ原点)
             positionRelative_star[i] = position_star[i] - obs_position; //相対位置を求める
@@ -1465,7 +2393,14 @@ public class StarSystemManager : UdonSharpBehaviour
             return;
         }
 
-        for (int k = 0; k < orbitOrderType.Length; k++)
+        //現在の星系の範囲だけを計算する
+        UpdateOrbitRange(orbitStart_sys[curSystem], orbitEnd_sys[curSystem], simSeconds);
+    }
+
+    //公転の計算順 [start, end) の天体の位置を求める
+    private void UpdateOrbitRange(int start, int end, double simSeconds)
+    {
+        for (int k = start; k < end; k++)
         {
             int type = orbitOrderType[k];
             int idx = orbitOrderIndex[k];
@@ -1601,12 +2536,22 @@ public class StarSystemManager : UdonSharpBehaviour
         EnsurePointBlocks();
         EnsureTierArrays();
 
-        for (int i = 0;i < name_planet.Length;i++)
+        for (int i = curPlanetStart; i < curPlanetEnd; i++)
         {
             //着陸時の処理
             if (isLanded[i])
             {
                 body_planet[i].SetActive(false);
+
+                //壊れた Transform(以前の距離0の計算で NaN・Infinity になったもの)を戻す。NaN・無限大は x - x が 0 にならない
+                Transform bt = body_planet[i].transform;
+                Vector3 bp = bt.position;
+                Vector3 bs = bt.localScale;
+                if (!(bp.x - bp.x == 0f && bp.y - bp.y == 0f && bp.z - bp.z == 0f && bs.x - bs.x == 0f && bs.y - bs.y == 0f && bs.z - bs.z == 0f))
+                {
+                    bt.position = cSphere != null ? cSphere.transform.position : Vector3.zero;
+                    bt.localScale = Vector3.one;
+                }
 
                 occlusion_planet[i] = 1f;
 
@@ -1673,7 +2618,7 @@ public class StarSystemManager : UdonSharpBehaviour
     {
         if (!body_planet[i].activeSelf) { body_planet[i].SetActive(true); }
 
-        positionRelative_planet[i] = position_planet[i] - obs_position; //相対位置を求める
+        positionRelative_planet[i] = (position_planet[i] - obs_base) - obs_offset; //相対位置を求める(基準の天体を先に引いて桁落ちを防ぐ)
 
         distance_planet[i] = positionRelative_planet[i].magnitude;
 
@@ -1698,9 +2643,10 @@ public class StarSystemManager : UdonSharpBehaviour
         view_rotation_planetUnity[i] =  rotation_planet[i] * view_surfaceQUnity * bodys_baseRotationQ;
 
         tr.rotation = view_rotation_planetUnity[i];
+        SetBodyFrame(i);
 
         //高度の計算(観測者→惑星)
-        Vector3 otp = (position_planet[i] - obs_position).normalized;
+        Vector3 otp = positionRelative_planet[i].normalized;
         height_planet[i] = Vector3.Dot(surfaceVec, otp);
         height_planet_angle[i] = (180 / Mathf.PI) * Mathf.Asin(Mathf.Clamp(height_planet[i], -1f, 1f)); //内積は誤差で1を超えることがある
     }
@@ -1726,7 +2672,7 @@ public class StarSystemManager : UdonSharpBehaviour
         //太陽→惑星
         var stp = (position_planet[i] - position_star[rootStar]).normalized;
         //観測者→惑星
-        var otp = (position_planet[i] - obs_position).normalized;
+        var otp = positionRelative_planet[i].normalized;
 
         //位相: 満ちている面積の割合ではなく、ランベルト球を有限の距離から見たときの近似(ObserverFactor / sinRho^2)
         float sinRho = distance_planet[i] > 0 ? Mathf.Clamp01((float)(rad_planet[i] / distance_planet[i])) : 1f;
@@ -1743,7 +2689,7 @@ public class StarSystemManager : UdonSharpBehaviour
         ProfileAdd(PROF_SUB_TRANS, profSub);
         //大気密度による地平線下での散乱強さ
         float scatterDensity = atmOpacity * atmOpacity;
-        float exposureness = CalcExposureness(height_planet_angle[i], appDiameter_planet[i], 0f);
+        float exposureness = jump_isSpace ? 1f : CalcExposureness(height_planet_angle[i], appDiameter_planet[i], 0f); //大気の外では地平線に隠れない
         //位相を掛ける前の地表の放射束(満ちているときの値。メッシュの表面輝度 L_flux_light に使う)
         //位相で割り戻すと、輝面比 0(三日月の先)で 0 になり、夜面の惑星照までメッシュごと消えるので、先に求めてから位相を掛ける(大気の減光は放射束に比例)
         float surfaceFluxFull = CalcSurfaceFlux(flux, airmass, trans);
@@ -1860,7 +2806,23 @@ public class StarSystemManager : UdonSharpBehaviour
             }
         }
 
-        int obs = obs_body_index;
+        MarkForceFull(obs_body_index, n);
+        if (isJumping)
+        {
+            MarkForceFull(jump_from, n);
+            MarkForceFull(jump_to, n);
+        }
+
+        if (bodyTier == null || bodyTier.Length != n) { return; }
+        for (int i = 0; i < n; i++)
+        {
+            if (isForceFull_planet[i]) { bodyTier[i] = BODY_TIER_FULL; }
+        }
+    }
+
+    //観測者の天体(ジャンプ中は出発・目的の天体)とその親・遮蔽天体に、常にフル更新にする印を付ける
+    private void MarkForceFull(int obs, int n)
+    {
         if (obs >= 0 && obs < n)
         {
             //観測者の天体とその親(循環参照で無限ループしないよう、惑星数で打ち切る)
@@ -1882,12 +2844,6 @@ public class StarSystemManager : UdonSharpBehaviour
                 }
             }
         }
-
-        if (bodyTier == null || bodyTier.Length != n) { return; }
-        for (int i = 0; i < n; i++)
-        {
-            if (isForceFull_planet[i]) { bodyTier[i] = BODY_TIER_FULL; }
-        }
     }
 
     /// <summary>
@@ -1897,7 +2853,7 @@ public class StarSystemManager : UdonSharpBehaviour
     private void SlowTickClassifyBodies()
     {
         EnsureTierArrays();
-        for (int i = 0; i < name_planet.Length; i++)
+        for (int i = curPlanetStart; i < curPlanetEnd; i++)
         {
             if (bodyTier[i] != BODY_TIER_FULL) { continue; }
             if (!isUsePointRoundRobin || isLanded[i] || isForceFull_planet[i]) { continue; }
@@ -1915,9 +2871,9 @@ public class StarSystemManager : UdonSharpBehaviour
     private void UpdatePointBodiesRoundRobin()
     {
         if (bodyTier == null) { return; }
-        int n = bodyTier.Length;
-        if (n == 0 || n != name_planet.Length) { return; }
-        if (pointCursor >= n) { pointCursor = 0; }
+        int n = curPlanetEnd - curPlanetStart;
+        if (n <= 0 || bodyTier.Length != name_planet.Length) { return; }
+        if (pointCursor < curPlanetStart || pointCursor >= curPlanetEnd) { pointCursor = curPlanetStart; }
 
         if (pointRemaining <= 0) { return; } //この周期の分は済んでいる
 
@@ -1925,7 +2881,8 @@ public class StarSystemManager : UdonSharpBehaviour
         for (int step = 0; step < n && processed < pointBodiesPerFrame && pointRemaining > 0; step++)
         {
             int i = pointCursor;
-            pointCursor = (pointCursor + 1) % n;
+            pointCursor++;
+            if (pointCursor >= curPlanetEnd) { pointCursor = curPlanetStart; }
 
             if (bodyTier[i] == BODY_TIER_FULL || isLanded[i]) { continue; }
 
@@ -1943,7 +2900,7 @@ public class StarSystemManager : UdonSharpBehaviour
     {
         pointRemaining = 0;
         if (bodyTier == null) { return; }
-        for (int i = 0; i < bodyTier.Length; i++)
+        for (int i = curPlanetStart; i < curPlanetEnd; i++)
         {
             if (bodyTier[i] != BODY_TIER_FULL && !isLanded[i]) { pointRemaining++; }
         }
@@ -1960,7 +2917,7 @@ public class StarSystemManager : UdonSharpBehaviour
             mesh_planet[i].GetPropertyBlock(mesh_planet_block[i]);
 
             mesh_planet_block[i].SetFloat("_hapke", hapke[i]);
-            mesh_planet_block[i].SetTexture("_MainTex", tex_planet[i]);
+            mesh_planet_block[i].SetTexture("_MainTex", tex_planet[i]); //tex、なければ groundTex(Importer が決める)
 
             mesh_planet[i].SetPropertyBlock(mesh_planet_block[i]);
         }
@@ -2110,10 +3067,10 @@ public class StarSystemManager : UdonSharpBehaviour
         UpdateAtmParams(); //地上の光の透過率を空(StEAtmosphere)と同じ大気で求めるため
         EnsurePointBlocks();
 
-        for (int i = 0; i < name_star.Length; i++)
+        for (int i = curStarStart; i < curStarEnd; i++)
         {
             //恒星の位置は PlanetPositionUpdate が決める(共通重心に入っていなければ原点)
-            positionRelative_star[i] = position_star[i] - obs_position; //相対位置を求める
+            positionRelative_star[i] = (position_star[i] - obs_base) - obs_offset; //相対位置を求める
 
 
 
@@ -2150,7 +3107,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
 
             //高度の計算
-            var ots = (position_star[i] - obs_position).normalized;
+            var ots = positionRelative_star[i].normalized;
             //ots = new Vector3 (ots.x, ots.z, ots.y);
             sunVecObj.rotation = Quaternion.LookRotation(ots);
             height_star[i] = Vector3.Dot(surfaceVec, ots);
@@ -2164,7 +3121,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
             //大気密度による地平線下での散乱強さ
             float scatterDensity = atmOpacity * atmOpacity;
-            float exposureness = CalcExposureness(height_star_angle[i], appDiameter_star[i], 0f);
+            float exposureness = jump_isSpace ? 1f : CalcExposureness(height_star_angle[i], appDiameter_star[i], 0f); //大気の外では地平線に隠れない
             float surfaceFlux = CalcSurfaceFlux(obsFlux_star_vis[i], airmass, trans);
 
             obsFlux_star_surface[i] = Mathf.Lerp(surfaceFlux * scatterDensity, surfaceFlux, exposureness);
@@ -2211,6 +3168,9 @@ public class StarSystemManager : UdonSharpBehaviour
 
             //Debug.Log("obsFlux: " + obsFlux_star[i]);
         }
+
+        //他の星系の恒星(背景恒星)。エディタのプレビュー・ジャンプ中は明るさもすべて求め直す
+        UpdateBackgroundStars(mat_star == null || isJumping);
 
         //回折スパイクの天体どうしの遮蔽判定(惑星・恒星の位置がすべて決まった後に行う)
         double profOcc = ProfileNow();
@@ -2275,20 +3235,25 @@ public class StarSystemManager : UdonSharpBehaviour
     {
         if (mat_planet == null || mat_star == null) { return; }
 
+        //現在の星系の天体だけを並べる。a・b は GetRenderDistance の通し番号(背景恒星は最も遠い深度で固定)
         int planetNum = name_planet.Length;
-        int total = planetNum + name_star.Length;
+        int planetCount = curPlanetEnd - curPlanetStart;
+        int starBase = planetNum + curStarStart - planetCount;
+        int total = planetCount + curStarEnd - curStarStart;
 
-        for (int a = 0; a < total; a++)
+        for (int ka = 0; ka < total; ka++)
         {
+            int a = ka < planetCount ? curPlanetStart + ka : starBase + ka;
             double distA = GetRenderDistance(a);
             if (distA < 0) { continue; }
 
             //自分より近い天体の数(描画順)と遠い天体の数(深度の順位)。同じ距離なら番号の小さい方を遠いとみなす
             int nearer = 0;
             int farther = 0;
-            for (int b = 0; b < total; b++)
+            for (int kb = 0; kb < total; kb++)
             {
-                if (b == a) { continue; }
+                if (kb == ka) { continue; }
+                int b = kb < planetCount ? curPlanetStart + kb : starBase + kb;
                 double distB = GetRenderDistance(b);
                 if (distB < 0) { continue; }
                 if (distB > distA || (distB == distA && b < a)) { farther++; }
@@ -2355,6 +3320,48 @@ public class StarSystemManager : UdonSharpBehaviour
     private float[] diskExposure_star, diskExposure_planet; //UpdateLight が求める中心天体の露出(ダイナミックレンジ × 下限の補正)
     private string[] diskProp_lightDir, diskProp_lightRad;
 
+    private Transform[] disk_parent; //元の親(中心天体の body)
+    private Vector3[] disk_localPos, disk_localScale;
+    private Quaternion[] disk_localRot;
+    private bool[] disk_isGround; //地上から描くために天球の側へ付け替えているか
+    private const float DISK_GROUND_DIST = 0.5f; //地上から描くとき、中心天体の中心を置く距離(distUnity に対する割合。カメラの Far の内側に収める)
+
+    /// <summary>
+    /// 地上から見る円盤を天球(頭)の子に付け替え、観測者が中心天体の地表(ジャンプ中はその高度)にいるように置く。
+    /// 戻り値は Unity の 1 単位あたりの中心天体の半径の数の逆数(中心天体の半径 R が Unity の何単位か)。isGround でなければ元の親に戻して 0
+    /// </summary>
+    private float PlaceDiskGround(int d, bool isGround, double rad)
+    {
+        if (disk_isGround == null || d >= disk_isGround.Length) { return 0f; }
+        Transform tr = mesh_disk[d].transform;
+        if (!isGround)
+        {
+            if (disk_isGround[d])
+            {
+                disk_isGround[d] = false;
+                tr.SetParent(disk_parent[d], false);
+                tr.localPosition = disk_localPos[d];
+                tr.localRotation = disk_localRot[d];
+                tr.localScale = disk_localScale[d];
+            }
+            return 0f;
+        }
+
+        Transform head = cSphere.transform;
+        if (!disk_isGround[d])
+        {
+            disk_isGround[d] = true;
+            tr.SetParent(head, true);
+        }
+        float hR = rad > 0 ? Mathf.Max(jump_altKm, 0f) * (float)(scale / rad) : 0f; //高度(R 単位)
+        float unit = (float)(DISK_GROUND_DIST * distUnity) / (1f + hR);
+        tr.position = head.position - Vector3.up * (unit * (1f + hR));
+        float ls = head.lossyScale.x;
+        if (!(ls > 0f)) { ls = 1f; }
+        tr.localScale = disk_localScale[d] * (unit / ls); //元の大きさは R を 1 とした倍率
+        return unit;
+    }
+
     /// <summary>
     /// 塵円盤の MaterialPropertyBlock を作り、変わらない値(形・材質・LUT・深度の定数)を設定する(Start)。
     /// </summary>
@@ -2376,6 +3383,20 @@ public class StarSystemManager : UdonSharpBehaviour
 
         int n = mesh_disk != null ? mesh_disk.Length : 0;
         block_disk = new MaterialPropertyBlock[n];
+        disk_parent = new Transform[n];
+        disk_localPos = new Vector3[n];
+        disk_localScale = new Vector3[n];
+        disk_localRot = new Quaternion[n];
+        disk_isGround = new bool[n];
+        for (int d = 0; d < n; d++)
+        {
+            if (mesh_disk[d] == null) { continue; }
+            Transform tr = mesh_disk[d].transform;
+            disk_parent[d] = tr.parent;
+            disk_localPos[d] = tr.localPosition;
+            disk_localRot[d] = tr.localRotation;
+            disk_localScale[d] = tr.localScale;
+        }
         for (int d = 0; d < n; d++)
         {
             block_disk[d] = new MaterialPropertyBlock();
@@ -2426,9 +3447,11 @@ public class StarSystemManager : UdonSharpBehaviour
 
         //深度の判定に使う天体の距離(UpdateRenderQueue と同じ GetRenderDistance。観測者のいる天体は除く)
         int bodyCount = 0;
-        int total = name_planet.Length + name_star.Length;
-        for (int k = 0; k < total && bodyCount < MAX_DISK_BODY; k++)
+        int planetCount = curPlanetEnd - curPlanetStart;
+        int total = planetCount + curStarEnd - curStarStart;
+        for (int kn = 0; kn < total && bodyCount < MAX_DISK_BODY; kn++)
         {
+            int k = kn < planetCount ? curPlanetStart + kn : name_planet.Length + curStarStart + kn - planetCount;
             double dk = GetRenderDistance(k);
             if (dk < 0) { continue; }
             diskBodyDist[bodyCount] = (float)dk;
@@ -2444,8 +3467,15 @@ public class StarSystemManager : UdonSharpBehaviour
 
             int h = hostIndex_disk[d];
             bool isStarHost = hostType_disk[d] == (int)PlanetParentTypes.Star;
+            //他の星系の円盤は描かない
+            if (isStarHost ? (h < curStarStart || h >= curStarEnd) : !IsPlanetInCurrentSystem(h))
+            {
+                if (mr.enabled) { mr.enabled = false; }
+                continue;
+            }
             double dist, rad, height, appDiameterHost, atten;
             Quaternion hostRot;
+            bool isGround = false; //観測者のいる天体(ジャンプで空を描いている天体を含む)の円盤を、地上から描く
             if (isStarHost)
             {
                 dist = positionRelative_star[h].magnitude;
@@ -2457,18 +3487,22 @@ public class StarSystemManager : UdonSharpBehaviour
             }
             else
             {
-                dist = isLanded[h] ? -1 : distance_planet[h];
+                isGround = isLanded[h];
+                dist = isGround ? -1 : distance_planet[h];
                 rad = rad_planet[h];
                 height = height_planet[h];
                 appDiameterHost = appDiameter_planet[h];
-                hostRot = view_rotation_planetUnity[h];
+                //地上から見るときもメッシュと同じ式(ジャンプで空とメッシュを切り替えても向きが変わらない)。降りた天体は UpdatePlanetGeom を通らないのでここで求める
+                hostRot = isGround ? rotation_planet[h] * view_surfaceQUnity * bodys_baseRotationQ : view_rotation_planetUnity[h];
                 atten = flux_planet_obs[h] > 0 ? flux_planet_obs_surface[h] / flux_planet_obs[h] : 0;
             }
 
             //外側の視直径が小さい円盤・観測者のいる天体の円盤は描かない
             float outer = shape_disk[d].y;
             float appDiameterDeg = dist > 0 ? 2f * Mathf.Rad2Deg * Mathf.Atan((float)(outer * rad / dist)) : 180f;
-            bool isVisible = isUseDisk && dist > 0 && !(appDiameterDeg * 60f <= meshCullDiameter);
+            bool isVisible = isUseDisk && (isGround || (dist > 0 && !(appDiameterDeg * 60f <= meshCullDiameter)));
+            //地上から見るときは天球(頭)の側に付け替えて置く(中心天体の body は降りている間は非表示のため)。それ以外は元の親に戻す
+            float groundUnit = PlaceDiskGround(d, isGround && isVisible, rad);
             if (mr.enabled != isVisible) { mr.enabled = isVisible; }
             if (!isVisible) { continue; }
 
@@ -2480,6 +3514,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
             //光源
             int lightCount = 0;
+            double groundPower = 0; //地上から見るときの露出の見積もりに使う、中心天体が受ける光の合計
             if (isStarHost)
             {
                 //中心の恒星: r = 1(恒星の半径)での値。シェーダーが 1/r^2 で減らす
@@ -2527,6 +3562,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
                     Vector3 lw = view_surfaceQUnity * new Vector3(dirSys.x, dirSys.z, dirSys.y);
                     Vector3 ld = invRot * lw.normalized; //円盤の座標(R を 1 とした等方なスケールなので向きは回転だけ)
+                    groundPower += power;
                     Color rc = col * (float)(power * radSun2);
                     b.SetVector(diskProp_lightDir[j], new Vector4(ld.x, ld.y, ld.z, 0f));
                     b.SetVector(diskProp_lightRad[j], new Vector4(rc.r, rc.g, rc.b, 0f));
@@ -2539,15 +3575,37 @@ public class StarSystemManager : UdonSharpBehaviour
             double airmass = CalcAirMass(height, appDiameterHost, false);
             Vector3 trans = atm_isValid ? CalcStETransmittance((float)height) : Vector3.one;
             Color red = GetAtmReddening((float)airmass, trans) * (float)atten * diskBrightness;
+            if (isGround)
+            {
+                //地上から見るときは、視線ごとにシェーダーが大気の透過率を掛ける(観測者より上の鉛直の光学的厚さ × Chapman 関数の近似)
+                red = new Color(diskBrightness, diskBrightness, diskBrightness);
+                Vector4 g = Vector4.zero;
+                if (atm_isValid && !jump_isSpace)
+                {
+                    Vector3 tauUp = atm_tauZ * (Mathf.Max(atmOpacity, 0f) * Mathf.Exp(-atm_h0));
+                    g = new Vector4(tauUp.x, tauUp.y, tauUp.z, Mathf.Max(Mathf.Sqrt(Mathf.PI * (atm_X + atm_h0) * 0.5f), 1.001f));
+                }
+                b.SetVector("_DiskGround", g);
+            }
+            else
+            {
+                b.SetVector("_DiskGround", Vector4.zero);
+            }
             b.SetVector("_DiskAtm", new Vector4(red.r, red.g, red.b, 0f));
 
             //露出(中心天体と同じ。円盤は反射体なので planetBrightness を掛ける)
             float[] expArr = isStarHost ? diskExposure_star : diskExposure_planet;
             float exposure = (expArr != null && h < expArr.Length) ? expArr[h] : 1f;
+            if (isGround)
+            {
+                //地上から見るとき: 中心天体が受ける光と地上の全光量の比で、ほかの天体と同じダイナミックレンジの露出にする(夜は明るく、昼は空と同程度)
+                float ratio = fluxAllSurface > 0f ? (float)(groundPower / fluxAllSurface) : 100f;
+                exposure = LogScaling(CalcDynamicRangeRatio(ratio)) * obs_exposureCor;
+            }
             b.SetFloat("_DiskExposure", exposure * planetBrightness);
 
             b.SetFloat("_DiskVolumeAll", appDiameterDeg > diskVolumeDiameter ? 1f : 0f);
-            b.SetFloat("_HostDistScale", (float)(dist / distUnity));
+            b.SetFloat("_HostDistScale", isGround ? (float)(rad / groundUnit) : (float)(dist / distUnity));
             b.SetFloatArray("_BodyDist", diskBodyDist);
             b.SetFloat("_BodyCount", bodyCount);
 
@@ -2629,9 +3687,12 @@ public class StarSystemManager : UdonSharpBehaviour
     private void UpdateSpikeOcclusion()
     {
         int planetNum = name_planet.Length;
-        int total = planetNum + name_star.Length;
-        for (int a = 0; a < total; a++)
+        int planetCount = curPlanetEnd - curPlanetStart;
+        int starBase = planetNum + curStarStart - planetCount;
+        int total = planetCount + curStarEnd - curStarStart;
+        for (int ka = 0; ka < total; ka++)
         {
+            int a = ka < planetCount ? curPlanetStart + ka : starBase + ka;
             bool isPlanet = a < planetNum;
             int idx = isPlanet ? a : a - planetNum;
             MeshRenderer spike = isPlanet ? GetRenderer(spike_planet, idx) : GetRenderer(spike_star, idx);
@@ -2643,9 +3704,10 @@ public class StarSystemManager : UdonSharpBehaviour
             {
                 Vector3 dir = isPlanet ? spikeDir_planet[idx] : spikeDir_star[idx];
                 double distA = GetRenderDistance(a);
-                for (int b = 0; b < total; b++)
+                for (int kb = 0; kb < total; kb++)
                 {
-                    if (b == a) { continue; }
+                    if (kb == ka) { continue; }
+                    int b = kb < planetCount ? curPlanetStart + kb : starBase + kb;
                     double distB = GetRenderDistance(b);
                     if (distB < 0 || distB >= distA) { continue; } //手前の天体だけ
                     bool isPlanetB = b < planetNum;
@@ -2906,18 +3968,10 @@ public class StarSystemManager : UdonSharpBehaviour
     private void UpdatePlanetLightning()
     {
         EnsureOcclusionArrays();
-
-        if (starColorCache == null || starColorCache.Length != name_star.Length)
-        {
-            starColorCache = new Color[name_star.Length];
-        }
-        for (int s = 0; s < name_star.Length; s++)
-        {
-            starColorCache[s] = GetStarColor(s);
-        }
+        UpdateStarColorCache();
 
         EnsureTierArrays();
-        for (int i = 0; i < name_planet.Length;i++)
+        for (int i = curPlanetStart; i < curPlanetEnd; i++)
         {
             //光点の段の天体はメッシュを描かない(視直径が meshCullDiameter 以下)ので、メッシュの光源を設定しない(フル更新に上げたときに設定する)
             if (bodyTier[i] != BODY_TIER_FULL) { continue; }
@@ -2929,6 +3983,52 @@ public class StarSystemManager : UdonSharpBehaviour
         //view_lightDir_planet[0] = position_star[parentBodyIdx[0]] - position_planet[0];
         //body_planet[0].
 
+    }
+
+    /// <summary>
+    /// 惑星のテクスチャの座標(天体に固定した座標)を、メッシュのシェーダーに渡す(_BodyFrameX/Y/Z: ワールド → 天体に固定した座標の行。X の w = 1 で有効)。
+    /// 空の地表(StEAtmosphere の GroundUV)と同じく、天体に固定した座標 = Ry(その天体のヨーイング) × Inverse(天球の回転) × ワールド なので、
+    /// 宇宙から見た模様と、その天体に降りたときの地表の模様が一致する
+    /// </summary>
+    private void SetBodyFrame(int i)
+    {
+        if (mesh_planet_block == null || i >= mesh_planet_block.Length || mesh_planet_block[i] == null) { return; }
+        MeshRenderer mr = mesh_planet[i];
+        if (mr == null || !mr.enabled) { return; }
+
+        float yaw = CalcYawing(i, GetBodyYawFallback(i));
+        Quaternion toWorld = view_surfaceQUnity * Quaternion.Euler(0f, -yaw, 0f); //天体に固定した座標 → ワールド(行列の行はこれで各軸を写したもの)
+        Vector3 rx = toWorld * Vector3.right;
+        Vector3 ry = toWorld * Vector3.up;
+        Vector3 rz = toWorld * Vector3.forward;
+
+        MaterialPropertyBlock b = mesh_planet_block[i];
+        mr.GetPropertyBlock(b);
+        b.SetVector("_BodyFrameX", new Vector4(rx.x, rx.y, rx.z, 1f));
+        b.SetVector("_BodyFrameY", new Vector4(ry.x, ry.y, ry.z, 0f));
+        b.SetVector("_BodyFrameZ", new Vector4(rz.x, rz.y, rz.z, 0f));
+        mr.SetPropertyBlock(b);
+    }
+
+    //自転周期 0 の天体のヨーイング。観測者の天体(ジャンプの目的地を含む)はスライダーの値、ジャンプの出発点は出発時の値(空の向きと揃える)、ほかは 0
+    private float GetBodyYawFallback(int i)
+    {
+        if (isJumping && i == jump_from) { return jump_fromYaw; }
+        if (i == obs_body_index || (isJumping && i == jump_to)) { return yawing; }
+        return 0f;
+    }
+
+    //現在の星系の恒星の色を求めておく(星系を切り替えたときも呼ぶ)
+    private void UpdateStarColorCache()
+    {
+        if (starColorCache == null || starColorCache.Length != name_star.Length)
+        {
+            starColorCache = new Color[name_star.Length];
+        }
+        for (int s = curStarStart; s < curStarEnd; s++)
+        {
+            starColorCache[s] = GetStarColor(s);
+        }
     }
 
     //恒星の色(UpdatePlanetLightning の最初に求めたもの。まだなければその場で求める)
@@ -3049,7 +4149,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
 
         //フリーモードの座標はオーナーのマーカーで決め、他のプレイヤーは同期した値を使う
-        if (isDebug && obs_body_index == -1 && IsSyncOwner())
+        if (isDebug && obs_body_index == -1 && !isJumping && IsSyncOwner())
         {
             obs_position = new Vector3(-obsMarkerPos.x, -obsMarkerPos.z, -obsMarkerPos.y);
 
@@ -3129,6 +4229,8 @@ public class StarSystemManager : UdonSharpBehaviour
             idx = parentIndex_planet[idx];
         }
 
+        //たどれないときは、その惑星の星系の最初の恒星
+        if (system_planet != null && starStart_sys != null && planetIndex < system_planet.Length) { return starStart_sys[system_planet[planetIndex]]; }
         return 0;
     }
 
@@ -3261,6 +4363,7 @@ public class StarSystemManager : UdonSharpBehaviour
         double am = 0;
         float r = (float)700;
         float c = (float)hSin;
+        if (jump_isSpace) { return 0; } //ジャンプ中で大気の外
         if (!isSimpleMethod)
         {
             am = Mathf.Sqrt(r * r * c * c + 2.0f * r + 1.0f) - r * c;
@@ -3338,7 +4441,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
 
         //観測者の高さ(/H、底から)。固体表面なら海抜0より下は海抜0、それ以外は底まで下がれる
-        float camY = cSphere != null ? cSphere.transform.position.y : 0f;
+        float camY = GetSkyObserverY(sky);
         float alt = (camY - sky.GetFloat("_SeaLevelY")) * sky.GetFloat("_AltitudeScale") * 0.001f / atm_H;
         atm_h0 = Mathf.Max(0f, alt + atm_floorH);
 
@@ -3405,6 +4508,7 @@ public class StarSystemManager : UdonSharpBehaviour
     /// </summary>
     private float CalcFogDensity()
     {
+        if (jump_isSpace) { return 0f; } //ジャンプ中で大気の外
         if (!isUseFogMeanFreePath || !atm_isValid) { return 0.01f * atmHaze; }
         float density = Mathf.Max(atmOpacity, 0f);
 
@@ -3456,6 +4560,7 @@ public class StarSystemManager : UdonSharpBehaviour
     /// </summary>
     private Vector3 CalcStETransmittance(float cosSun)
     {
+        if (jump_isSpace) { return Vector3.one; } //ジャンプ中で大気の外
         float density = Mathf.Max(atmOpacity, 0f);
         Vector3 tau = atm_tauZ * (density * ChapmanColumn(atm_X, atm_h0, cosSun));
 
@@ -3815,6 +4920,8 @@ public class StarSystemManager : UdonSharpBehaviour
     private float skyLightEffMax; //skyLightEff の最大
     private float skyLightFluxAll; //空の光源の候補すべての大気上端の放射束の合計(順応なしの明るさに使う)
     private bool isSkyLightFluxOrder; //true: 見積もりが使えないので大気上端の放射束の順で選んでいる(順応しない)
+    private int sky_lightCount; //空に渡したライトの数(UpdateStEAtmosphere)
+    private float sky_lightTotalFlux; //空に渡したライトの大気上端の放射束の合計(UpdateStEAtmosphere)
     private string[] skyProp_lightVector, skyProp_lightColor, skyProp_lightWeight;
     private string[] skyProp_lightIntensity; //StEAtmosphere の _LightIntensity0〜3
     private string[] skyProp_skyLightColor; //StEAtmosphere の _SkyLightColor0〜3(_LightColor0 は Unity 組み込みの名前で、描画時に Light の色に上書きされるため使わない)
@@ -3900,10 +5007,33 @@ public class StarSystemManager : UdonSharpBehaviour
     public Color L_ambColorBase_equator, L_ambColorBase_ground;
     private Color atmColorTint;
 
+    //雲(sky/StECloud.shader)。惑星を囲む球殻の雲を、天球(cSphere)の子の内向きの球に描く(フラグメントは視線の向きだけを使う)
+    //形・光学特性は天体ごとの CloudAsset(Importer が *_cloud に展開し、観測者の天体が変わると ApplyObsCloud が今の雲に写す)
+    //描き方とサンプル数は負荷の設定なので、ここで全体に 1 つ持つ
+    public const int CLOUD_MODE_OFF = 0;
+    public const int CLOUD_MODE_2D = 1;
+    public const int CLOUD_MODE_VOLUME = 2;
+    private const int CLOUD_STEPS_MIN = 2; //シェーダーのレイマーチのサンプル数の範囲(シェーダーの CLOUD_MAX_STEPS と揃える)
+    private const int CLOUD_STEPS_MAX = 10;
     [Header("雲")]
-    public MeshRenderer cloudMesh;
+    [Tooltip("雲を描くメッシュ(天球 cSphere の子の内向きの球。マテリアルは StECloud)")] public MeshRenderer cloudMesh;
     [HideInInspector]public MaterialPropertyBlock cloudMaterialBlock;
-    [SerializeField, Range(0f,2f)] private float coverage;
+    [SerializeField, Tooltip("雲の描き方(0 描かない / 1 2D(殻の中央の高さの 1 枚) / 2 ボリューメトリック(レイマーチ))")] private int cloudMode = CLOUD_MODE_VOLUME;
+    [SerializeField, Range(CLOUD_STEPS_MIN, CLOUD_STEPS_MAX), Tooltip("ボリューメトリック雲のレイマーチのサンプル数(視線が雲の層を通る区間を何点に分けるか)")] private int cloudSteps = 4;
+    [SerializeField, Range(0f,2f), Tooltip("被覆率の倍率(CloudAsset の被覆率に掛ける。1 で Asset のまま)")] private float coverage = 1f;
+    [SerializeField, Range(0f, 4f), Tooltip("雲の明るさの倍率(空の明るさ _Brightness に対する倍率)")] private float cloudBrightness = 1f;
+
+    //天体ごとの雲(Importer が書き込む)。同じ CloudAsset を使う天体は 1 つの雲の番号を共有する
+    [HideInInspector] public int[] cloudIndex_planet; //惑星番号 → 雲の番号(-1 は雲なし)
+    [HideInInspector] public string[] name_cloud; //CloudAsset の名前(ログ用)
+    [HideInInspector] public Texture2D[] map_cloud; //雲マップ(A が雲の濃さ)
+    [HideInInspector] public Vector4[] shape_cloud; //x 下端・y 上端・z 下側の縁・w 上側の縁(km、海抜0基準)
+    [HideInInspector] public Vector4[] cover_cloud; //x 被覆率・y 境界の幅・z 鉛直の光学的厚さ・w 雲マップ 1 枚の大きさ(km)
+    [HideInInspector] public Vector4[] scatter_cloud; //rgb 単一散乱アルベド ω・a HG の g
+    [HideInInspector] public Vector4[] light_cloud; //x 等方散乱の割合・y 環境光の倍率・z 最大の距離(km)
+    [HideInInspector] public Vector2[] wind_cloud; //風の速度(km/s。ワールドの x, z)
+    private int cloud_current = -1; //今の雲の番号(-1 は雲なし)
+    private int cloud_modePrev = -1; //マテリアルのキーワードに最後に設定した描き方
 
     private MaterialPropertyBlock starMapMat;
     [Header("星空")]
@@ -4072,7 +5202,8 @@ public class StarSystemManager : UdonSharpBehaviour
                 currentLightIdx++;
             }
         }
-        
+
+        BuildActiveLights();
     }
 
     //ライト-惑星関係表に追加するメソッド
@@ -4176,8 +5307,9 @@ public class StarSystemManager : UdonSharpBehaviour
 
         float fxSurf = 0f;
         Vector3 center = cSphere.transform.position;
-        for (int i = 0; i < L_lightObj.Length; i++)
+        for (int ai = 0; ai < L_activeCount; ai++)
         {
+            int i = L_active[ai];
             if (L_lightObj[i] == null) { continue; }
             L_lightVector[i] = Vector3.Normalize(L_lightObj[i].transform.position - center);
 
@@ -4214,8 +5346,9 @@ public class StarSystemManager : UdonSharpBehaviour
 
 
 
-        for (int i = 0; i < L_lightObj.Length; i++)
+        for (int ai = 0; ai < L_activeCount; ai++)
         {
+            int i = L_active[ai]; //現在の星系のライトだけ
             //光源の向きは位置から求める(Light の向き(LookAt)と色は、点いているライトだけ後のループで設定する)
             L_lightVector[i] = Vector3.Normalize(L_lightObj[i].transform.position - cSphere.transform.position);
 
@@ -4234,7 +5367,7 @@ public class StarSystemManager : UdonSharpBehaviour
                 //可視光フラックス計算
                 L_flux[i] = L_fluxBol[i] * TempToFlux(profile_teff, profile_visibleLightRatio, profile_count[currentPresetIndex], profile_index[currentPresetIndex], L_teff[i]);
                 //L_absLum_v[i] = L_absLum[i] * TempToFlux(profile_teff, profile_visibleLightRatio, profile_count[currentPresetIndex], profile_index[currentPresetIndex], L_teff[i]); ;
-                appMagn_star[0] = CalcVisMagnitude(L_flux[0]);
+                appMagn_star[i] = CalcVisMagnitude(L_flux[i]);
 
 
             }
@@ -4289,8 +5422,9 @@ public class StarSystemManager : UdonSharpBehaviour
         //感度 × 残像による低下を掛け、明順応限界を超えたら対数圧縮をやめて線形に明るくする
         intensityAll = intensityBase * obs_gain * ObsToneScaling(groundAdaptFlux);
 
-        for (int i = 0; i < L_lightObj.Length; i++)
+        for (int ai = 0; ai < L_activeCount; ai++)
         {
+            int i = L_active[ai];
             float belowCor = 1; //下限をどれくらい下回ったか
             if (fluxAll != 0)
             {
@@ -4393,8 +5527,9 @@ public class StarSystemManager : UdonSharpBehaviour
 
         //平均ライト色を取得
         L_meanLightColor = Color.white;
-        for (int i = 0; i < L_lightObj.Length; i++)
+        for (int ai = 0; ai < L_activeCount; ai++)
         {
+            int i = L_active[ai];
             float lightThreshold = 1e-30f;
             //明るさゼロならスキップ
             if (L_fluxRatio_surface[i] < lightThreshold) { continue; }
@@ -4421,8 +5556,9 @@ public class StarSystemManager : UdonSharpBehaviour
         float brightestFlux = 0;
         int brightestLight = 0;
         //各ライトの色を取り出し、合成する
-        for (int i = 0; i < L_lightObj.Length; i++)
+        for (int ai = 0; ai < L_activeCount; ai++)
         {
+            int i = L_active[ai];
 
             if (thresholdLx > L_lx_surface[i])
             {
@@ -4452,11 +5588,14 @@ public class StarSystemManager : UdonSharpBehaviour
         //環境光は、今の光量 × 順応したゲイン(明順応限界より上は線形) × 感度。順応が追いついていれば ObsToneScaling(adaptFlux) と同じ
         float ambFlux = isUseSkyAdaptGround ? skyAdaptFlux : fluxAllSurface; //今の光量(測光の重みを含まない)
         float ambScaled = (groundAdaptFlux > 0f && ambFlux > 0f) ? ObsToneScaling(adaptFlux) * (ambFlux / adaptFlux) : scaledFlux;
-        var brightnessCor = ambScaled * obs_gain * LogScaling(ambLightBrightness) * LogScaling(Mathf.Clamp01(atmOpacity * atmOpacity)); //明るさ補正
+        var brightnessCor = ambScaled * obs_gain * LogScaling(ambLightBrightness) * LogScaling(Mathf.Clamp01(atmOpacity * atmOpacity)) * jump_atmFade; //明るさ補正(ジャンプで大気の外に出ると 0)
 
         //環境光の色を変える(暗所視境界の下では色が抜けて青みがかる)
 
-        RenderSettings.ambientSkyColor = ObsPurkinje(L_ambColorBase_sky * atmColorTint * brightnessCor);
+        skyLM_ambient = ObsPurkinje(L_ambColorBase_sky * atmColorTint * brightnessCor);
+        RenderSettings.ambientSkyColor = skyLM_ambient;
+        //空光ライトマップ(Static オブジェクトの空からの間接光)も同じ環境光で決める
+        UpdateSkyLightmapGlobals();
         RenderSettings.ambientEquatorColor = ObsPurkinje(L_ambColorBase_equator * atmColorTint * brightnessCor);
         RenderSettings.ambientGroundColor = ObsPurkinje(L_ambColorBase_ground * atmColorTint * brightnessCor);
         RenderSettings.fogColor = ObsPurkinje(Color.Lerp(L_meanLightColor, L_ambColorBase_equator, 0.8f) * atmColorTint * brightnessCor);
@@ -4469,7 +5608,7 @@ public class StarSystemManager : UdonSharpBehaviour
             return;
         }
 
-        if (atmOpacity <= 0) {
+        if (atmOpacity <= 0 || jump_isSpace) {
             RenderSettings.skybox.SetFloat("_exposure", 0f);
             return; 
         }
@@ -4521,8 +5660,9 @@ public class StarSystemManager : UdonSharpBehaviour
         {
             int best = -1;
             float bestFlux = 0f;
-            for (int i = 0; i < L_lightObj.Length; i++)
+            for (int ai = 0; ai < L_activeCount; ai++)
             {
+                int i = L_active[ai];
                 if (L_flux_surface[i] <= bestFlux || L_lightVector[i] == Vector3.zero) { continue; }
 
                 bool isSelected = false;
@@ -4617,8 +5757,9 @@ public class StarSystemManager : UdonSharpBehaviour
         {
             int best = -1;
             float bestEff = 0f;
-            for (int i = 0; i < L_lightObj.Length; i++)
+            for (int ai = 0; ai < L_activeCount; ai++)
             {
+                int i = L_active[ai];
                 if (skyLightEff[i] <= bestEff || skyLightEff[i] < effLimit) { continue; }
 
                 bool isSelected = false;
@@ -4640,6 +5781,8 @@ public class StarSystemManager : UdonSharpBehaviour
         }
 
         ApplyAtmParams(sky);
+        sky_isObserverYSet = false; //エディタのプレビューでも必ず渡す
+        ApplySkyObserverY();
         sky.SetFloat("_Density", Mathf.Max(atmOpacity, 0f));
         sky.SetFloat("_LightCount", count);
         for (int k = 0; k < MAX_LIGHT_SOURCE; k++)
@@ -4656,12 +5799,23 @@ public class StarSystemManager : UdonSharpBehaviour
                 sky.SetFloat(skyProp_lightIntensity[k], 0f);
             }
         }
-        sky.SetFloat("_Brightness", count > 0 ? skyLightBase * CalcSkyExposure(totalFlux) : 0f);
+        //ジャンプで大気の外にいる間は、惑星はメッシュで描くので空(地表を含む)を描かない
+        sky.SetFloat("_Brightness", count > 0 && !jump_isSpace ? skyLightBase * CalcSkyExposure(totalFlux) : 0f);
+        sky_lightCount = count; //雲(UpdateCloud)の環境光の見積もりに使う
+        sky_lightTotalFlux = totalFlux;
 
         ApplyAbsorbLayers(sky);
 
         //地表の投影の基準(真下の緯度・経度、度)。空の回転(RotationSet)と同じく自転軸の角度を緯度に足す
-        sky.SetVector("_GroundLatLon", new Vector4(latitude + rotationAxis, longitude, 0f, 0f));
+        //z は観測者の回転の水平方向(度)。ジャンプで出発した天体の空を描いている間は、出発時の値を使う
+        if (isJumping && !jump_isSkyTo)
+        {
+            sky.SetVector("_GroundLatLon", new Vector4(jump_fromLat + jump_fromAxis, jump_fromLon, jump_fromRot.eulerAngles.y, 0f));
+        }
+        else
+        {
+            sky.SetVector("_GroundLatLon", new Vector4(latitude + rotationAxis, longitude, obs_rotation.eulerAngles.y, 0f));
+        }
     }
 
     /// <summary>
@@ -4670,6 +5824,8 @@ public class StarSystemManager : UdonSharpBehaviour
     /// </summary>
     private void ApplyObsGround(int bodyIndex)
     {
+        ApplyObsCloud(bodyIndex); //雲も地表と同じ時に切り替える
+
         Material sky = RenderSettings.skybox;
         if (sky == null) { return; }
 
@@ -4749,6 +5905,35 @@ public class StarSystemManager : UdonSharpBehaviour
             if (isUseLayerScatter) { sky.EnableKeyword("_LAYER_SCATTER"); }
             else { sky.DisableKeyword("_LAYER_SCATTER"); }
         }
+    }
+
+    private float sky_prevObserverY; //空に最後に渡した観測者の y(変わったときだけ渡す)
+    private bool sky_isObserverYSet; //空に観測者の y を渡したか(false なら必ず渡す)
+
+    /// <summary>
+    /// 空(StEAtmosphere)の観測者の高さを、カメラではなく天球(cSphere)の y にする(_UseObserverY = 1, _ObserverY)。
+    /// Manager の UpdateAtmParams(地上の光の透過率・霧)と同じ点を使い、シーンビュー・ライトベイクでもプレイモードと同じ空にする
+    /// </summary>
+    private void ApplySkyObserverY()
+    {
+        if (!isUseStEAtmosphere || cSphere == null) { return; }
+        Material sky = RenderSettings.skybox;
+        if (sky == null) { return; }
+        float y = GetSkyObserverY(sky);
+        if (sky_isObserverYSet && y == sky_prevObserverY) { return; }
+        sky_isObserverYSet = true;
+        sky_prevObserverY = y;
+        sky.SetFloat("_UseObserverY", 1f);
+        sky.SetFloat("_ObserverY", y);
+    }
+
+    //空の観測者の高さ(ワールドの y)。ジャンプ中は高度 jump_altKm を _AltitudeScale で y に直して足す
+    private float GetSkyObserverY(Material sky)
+    {
+        float y = cSphere != null ? cSphere.transform.position.y : 0f;
+        if (!isJumping || !(jump_altKm > 0f)) { return y; }
+        float kmPerUnit = sky.GetFloat("_AltitudeScale") * 0.001f;
+        return kmPerUnit > 0f ? y + jump_altKm / kmPerUnit : y;
     }
 
     //Importer が今の大気(atm*)を書き込んだときに、その大気の番号を記録する(-1 は天体ごとの大気にない値)
@@ -4873,15 +6058,16 @@ public class StarSystemManager : UdonSharpBehaviour
         if (skyLightEff == null || skyLightEff.Length != n) { skyLightEff = new float[n]; }
 
         Material sky = RenderSettings.skybox;
-        bool isEstimate = isUseStEAtmosphere && atm_isValid && sky != null;
+        bool isEstimate = isUseStEAtmosphere && atm_isValid && sky != null && !jump_isSpace;
         float mieRatio = isEstimate ? (isAtmImported ? atmMieRatio : sky.GetFloat("_MieRatio")) : 0f;
         float mieG = isEstimate ? (isAtmImported ? atmMieG : sky.GetFloat("_MieG")) : 0f;
 
         skyLightFluxAll = 0f;
         skyLightEffMax = 0f;
         float sumEff = 0f;
-        for (int i = 0; i < n; i++)
+        for (int ai = 0; ai < L_activeCount; ai++)
         {
+            int i = L_active[ai];
             skyLightEff[i] = 0f;
             if (!(L_flux[i] > 0f) || L_lightVector[i] == Vector3.zero) { continue; }
             skyLightFluxAll += L_flux[i];
@@ -4896,8 +6082,9 @@ public class StarSystemManager : UdonSharpBehaviour
         if (isSkyLightFluxOrder && isEstimate)
         {
             skyLightEffMax = 0f;
-            for (int i = 0; i < n; i++)
+            for (int ai = 0; ai < L_activeCount; ai++)
             {
+                int i = L_active[ai];
                 skyLightEff[i] = (L_flux[i] > 0f && L_lightVector[i] != Vector3.zero) ? L_flux[i] : 0f;
                 if (skyLightEff[i] > skyLightEffMax) { skyLightEffMax = skyLightEff[i]; }
             }
@@ -5036,8 +6223,9 @@ public class StarSystemManager : UdonSharpBehaviour
         Vector3 forward = player.GetTrackingData(VRCPlayerApi.TrackingDataType.Head).rotation * Vector3.forward;
         float ang = Mathf.Max(obs_meteringAngle, 0.5f) * Mathf.Deg2Rad;
         float sum = 0f;
-        for (int i = 0; i < L_lightObj.Length; i++)
+        for (int ai = 0; ai < L_activeCount; ai++)
         {
+            int i = L_active[ai];
             float f = L_flux_surface[i] * L_exposureness[i]; //地平線の下に隠れた分は数えない
             if (!(f > 0f) || L_lightVector[i] == Vector3.zero) { continue; }
 
@@ -5185,6 +6373,126 @@ public class StarSystemManager : UdonSharpBehaviour
         VRCShader.SetGlobalFloat(obsProp_whiteOut, obs_whiteOut);
     }
 
+    //---------------- 空光ライトマップ(StE ライトベイク) ----------------
+    //Static オブジェクトの空からの間接光 = (ベイクした SkyLM / 開けた場所の空光) × 今の環境光。
+    //ベイクは scripts/Editor/StESkyLightmapBaker.cs、描画は Shaders/StESkyLightmapStandard.shader
+    public const int SKYLM_OFF = 0;
+    public const int SKYLM_MEDIUM = 1; //昼の空だけ
+    public const int SKYLM_HIGH = 2; //朝・昼・夕の空を主星の向きで混ぜる
+    [HideInInspector] public int skyLM_mode; //SKYLM_*。StESkyLightmapBaker が書き込む
+    [HideInInspector] public Vector3[] skyLM_sunDir; //ベイクしたときの主星の向き(ワールド。0: 朝 1: 昼 2: 夕)。StESkyLightmapBaker が書き込む
+    private Color skyLM_ambient; //今の空の環境光(RenderSettings.ambientSkyColor と同じ値。UpdateAtmosphere で求める)
+    private bool skyLM_isPropInit;
+    private int skyLMProp_ambient, skyLMProp_weight;
+    private bool editor_isQuiet; //エディタのライトベイクから OnValidate を何度も呼ぶ間、確認用のログを出さない
+
+    /// <summary>
+    /// 主星(恒星のライトのうち大気上端の放射束 L_flux が最大のもの)のライト番号。恒星 i のライト番号は i。なければ -1
+    /// </summary>
+    private int GetMainStarLightIndex()
+    {
+        if (L_flux == null || L_lightVector == null) { return -1; }
+        int n = Mathf.Min(planetLightStartIdx, Mathf.Min(L_flux.Length, L_lightVector.Length));
+        int best = -1;
+        float bestFlux = 0f;
+        for (int i = curStarStart; i < curStarEnd && i < n; i++)
+        {
+            if (L_flux[i] > bestFlux && L_lightVector[i] != Vector3.zero) { best = i; bestFlux = L_flux[i]; }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// 空光ライトマップの値をシェーダーのグローバル変数に渡す(UpdateAtmosphere の環境光の後)。
+    /// _UdonStE_SkyAmbient：今の環境光(rgb。a = 1 で設定済み)、_UdonStE_SkyLMWeight：朝・昼・夕の SkyLM の重み(xyz)
+    /// </summary>
+    private void UpdateSkyLightmapGlobals()
+    {
+        if (skyLM_mode <= SKYLM_OFF) { return; }
+        if (!skyLM_isPropInit)
+        {
+            skyLMProp_ambient = VRCShader.PropertyToID("_UdonStE_SkyAmbient");
+            skyLMProp_weight = VRCShader.PropertyToID("_UdonStE_SkyLMWeight");
+            skyLM_isPropInit = true;
+        }
+        VRCShader.SetGlobalVector(skyLMProp_ambient, new Vector4(skyLM_ambient.r, skyLM_ambient.g, skyLM_ambient.b, 1f));
+        VRCShader.SetGlobalVector(skyLMProp_weight, CalcSkyLMWeight());
+    }
+
+    /// <summary>
+    /// 朝・昼・夕の SkyLM の重み。主星の向きの水平成分を、ベイクした朝と夕の向きを結ぶ東西の軸に射影した量 s で、
+    /// 夕 - 昼 - 朝 の間を直線で補間する(ベイクした時刻ではその SkyLM だけになる)。Medium・データがないときは昼だけ
+    /// </summary>
+    private Vector4 CalcSkyLMWeight()
+    {
+        Vector4 noon = new Vector4(0f, 1f, 0f, 0f);
+        if (skyLM_mode != SKYLM_HIGH || skyLM_sunDir == null || skyLM_sunDir.Length < 3) { return noon; }
+
+        int li = GetMainStarLightIndex();
+        Vector3 d = li >= 0 ? L_lightVector[li] : currentLightVec;
+        if (d == Vector3.zero) { return noon; }
+
+        Vector3 hM = new Vector3(skyLM_sunDir[0].x, 0f, skyLM_sunDir[0].z);
+        Vector3 hN = new Vector3(skyLM_sunDir[1].x, 0f, skyLM_sunDir[1].z);
+        Vector3 hE = new Vector3(skyLM_sunDir[2].x, 0f, skyLM_sunDir[2].z);
+        Vector3 east = hM - hE;
+        if (east.sqrMagnitude < 1e-8f) { return noon; }
+        east = east.normalized;
+
+        float s = Vector3.Dot(new Vector3(d.x, 0f, d.z), east);
+        float sM = Vector3.Dot(hM, east);
+        float sN = Vector3.Dot(hN, east);
+        float sE = Vector3.Dot(hE, east);
+
+        if (s >= sN)
+        {
+            if (sM - sN < 1e-6f) { return noon; }
+            float t = Mathf.Clamp01((s - sN) / (sM - sN));
+            return new Vector4(t, 1f - t, 0f, 0f);
+        }
+        else
+        {
+            if (sN - sE < 1e-6f) { return noon; }
+            float t = Mathf.Clamp01((sN - s) / (sN - sE));
+            return new Vector4(0f, 1f - t, t, 0f);
+        }
+    }
+
+#if !COMPILER_UDONSHARP && UNITY_EDITOR
+    //---------------- エディタ専用(StESkyLightmapBaker から呼ぶ。Udon にはコンパイルされない) ----------------
+    public long Editor_GetSDate() { return sDate; }
+
+    //シミュレーション時刻を変えて、エディタのプレビュー(OnValidate と同じ更新)をやり直す
+    public void Editor_SetSDateAndRefresh(long value)
+    {
+        sDate = value;
+        Editor_Refresh();
+    }
+
+    public void Editor_Refresh()
+    {
+        editor_isQuiet = true;
+        OnValidate();
+        editor_isQuiet = false;
+    }
+
+    //J2000 からの経過秒数(エディタでは sDate をミリ秒として扱う)
+    public double Editor_GetSimSeconds() { return GetSimSeconds(); }
+    public long Editor_SecondsToSDate(double sec) { return (long)Math.Round(sec * (sd_res > 0 ? sd_res : 1000L)); }
+
+    public string Editor_GetObsBodyName() { return obs_body_name; }
+
+    //主星の向き(ワールド)。なければ zero
+    public Vector3 Editor_GetMainStarDir()
+    {
+        int i = GetMainStarLightIndex();
+        return i >= 0 ? L_lightVector[i] : Vector3.zero;
+    }
+
+    public Color Editor_GetSkyAmbient() { return skyLM_ambient; }
+    public Light[] Editor_GetLightObjs() { return L_lightObj; }
+#endif
+
     /// <summary>
     /// 光源1つ(大気上端の放射束を1とする)が照らす空の明るさの見積もり(輝度の重みの平均)。
     /// シェーダーの計算を代表点 = 観測者として簡略化したもの(LUT の形・密度の補正・吸収層は省く)。
@@ -5292,7 +6600,7 @@ public class StarSystemManager : UdonSharpBehaviour
         //tauZ はその面から天頂方向の光学的厚さ(UpdateAtmParams で基準面・底を反映済み)。吸収層は含めない
         if (atm_isValid)
         {
-            starMapMat.SetVector("_StarAtm", new Vector4(atm_X, atm_h0, Mathf.Max(atmOpacity, 0f), 1f));
+            starMapMat.SetVector("_StarAtm", jump_isSpace ? Vector4.zero : new Vector4(atm_X, atm_h0, Mathf.Max(atmOpacity, 0f), 1f));
             starMapMat.SetVector("_StarTauZ", new Vector4(atm_tauZ.x, atm_tauZ.y, atm_tauZ.z, 0f));
         }
         else
@@ -5303,17 +6611,150 @@ public class StarSystemManager : UdonSharpBehaviour
         starMap.SetPropertyBlock(starMapMat);
     }
 
+    //雲に空のマテリアルから写すプロパティ(大気・吸収層・光源・観測者の高さ・明るさ。UpdateStEAtmosphere が空に設定した後の値)
+    private string[] cloudProp_skyFloat, cloudProp_skyVector;
+
+    /// <summary>
+    /// 観測者のいる天体の雲(Importer が書き込んだ天体ごとの雲)を今の雲にする。
+    /// 雲のない天体・フリーモード(bodyIndex = -1)・再インポート前(配列がない)は雲なし
+    /// </summary>
+    private void ApplyObsCloud(int bodyIndex)
+    {
+        cloud_current = -1;
+        if (cloudIndex_planet == null || shape_cloud == null || bodyIndex < 0 || bodyIndex >= cloudIndex_planet.Length) { return; }
+        int c = cloudIndex_planet[bodyIndex];
+        if (c < 0 || c >= shape_cloud.Length) { return; }
+        cloud_current = c;
+    }
+
+    //Importer が雲の配列を書き込んだときに、今の雲を観測者の天体から選び直す
+    public void ResetCloudCurrent()
+    {
+        cloud_modePrev = -1;
+        ApplyObsCloud(obs_body_index);
+    }
+
+    /// <summary>
+    /// 雲(StECloud)を更新する(lightUpdateInterval ごと。UpdateAtmosphere の後)。
+    /// 大気・吸収層・光源・観測者の高さ・明るさ(_Brightness)は空のマテリアルの値をそのまま写し、空と同じ大気・露出で描く。
+    /// 描かないとき(描き方が Off・StEAtmosphere を使わない・今の雲がない・雲マップがない・ジャンプで大気の外)は Renderer を無効にする
+    /// </summary>
     public void UpdateCloud()
     {
-        var scaledFlux = LogScaling(fluxAllSurface);
-        float belowCor = GetBelowT(fluxAllSurface_lx, thresholdLx * 15);
-        float cloudBrightness = scaledFlux * Mathf.Clamp01(belowCor) * obs_exposureCor; //観測者の露出の補正(感度はシェーダーで掛ける)
-        cloudMaterialBlock.SetFloat("_Brightness", cloudBrightness);
-        cloudMaterialBlock.SetFloat("_Coverage", coverage);
-        cloudMaterialBlock.SetColor("_Color", Color.Lerp(L_meanLightColor, Color.white, 0.78f));
-        cloudMaterialBlock.SetVector("_LightVector", currentLightVec);
+        if (cloudMesh == null) { return; }
+        if (cloudMaterialBlock == null) { cloudMaterialBlock = new MaterialPropertyBlock(); }
+
+        Material sky = RenderSettings.skybox;
+        int c = cloud_current;
+        bool isDraw = cloudMode != CLOUD_MODE_OFF && isUseStEAtmosphere && sky != null && !jump_isSpace && jump_atmFade > 0f
+            && c >= 0 && map_cloud != null && c < map_cloud.Length && map_cloud[c] != null && coverage > 0f;
+        if (cloudMesh.enabled != isDraw) { cloudMesh.enabled = isDraw; }
+        if (!isDraw) { return; }
+
+        ApplyCloudMode();
+        CopySkyToCloud(sky);
+
+        //雲の形・光学特性(Importer が CloudAsset から書き込んだ値)
+        Vector4 cover = cover_cloud[c];
+        cover.x = Mathf.Clamp01(cover.x * coverage);
+        cloudMaterialBlock.SetTexture("_CloudMap", map_cloud[c]);
+        cloudMaterialBlock.SetVector("_CloudShape", shape_cloud[c]);
+        cloudMaterialBlock.SetVector("_CloudCover", cover);
+        cloudMaterialBlock.SetVector("_CloudScatter", scatter_cloud[c]);
+        Vector4 light = light_cloud[c];
+        cloudMaterialBlock.SetVector("_CloudLight", light);
+        cloudMaterialBlock.SetFloat("_CloudSteps", Mathf.Clamp(cloudSteps, CLOUD_STEPS_MIN, CLOUD_STEPS_MAX));
+        cloudMaterialBlock.SetFloat("_CloudFade", jump_atmFade);
+        //明るさは空の散乱光と同じ尺度(物理モードの LUT の明るさ。消散層の散乱光の _ScatterBrightness と同じ考え方)
+        cloudMaterialBlock.SetFloat("_CloudBrightness", cloudBrightness * (isAtmImported ? atmLutBrightness : 1f));
+        //深度：どの天体よりも手前(描画順の枠の外)。遠くの地上のオブジェクトより奥になるので、それには隠される
+        int bodyCount = (name_planet != null ? name_planet.Length : 0) + (name_star != null ? name_star.Length : 0);
+        cloudMaterialBlock.SetFloat("_CloudDepth", BASEDEPTH + (bodyCount + 1) * BASEDEPTH_INC);
+
+        //風：シミュレーション時刻での雲マップのずれ(km、マップ 1 枚の大きさで剰余を取り float の桁落ちを避ける)と、
+        //実時間 1 秒あたりの速度(時間倍率を掛けたもの)。シェーダーは更新の間を _Time.y で補間する(更新ごとに雲が跳ばないように)
+        double tile = cover.w > 0f ? cover.w : 1f;
+        double sec = GetSimSeconds();
+        Vector2 wind = wind_cloud[c];
+        float offX = (float)Repeat(wind.x * sec, tile);
+        float offZ = (float)Repeat(wind.y * sec, tile);
+        float tf = (float)timeFactor;
+        cloudMaterialBlock.SetVector("_CloudWind", new Vector4(offX, offZ, wind.x * tf, wind.y * tf));
+        cloudMaterialBlock.SetFloat("_CloudWindTime", Time.timeSinceLevelLoad);
+
+        //空からの環境光(空の単位。光源ごとの空の明るさの見積もり skyLightEff / 選んだライトの放射束の合計 × 赤化前の色 × 空の色味)
+        //空の色味は天頂の光学的厚さの比(単一散乱の空の色)を白と半々に混ぜたもの(地面・ほかの雲からの光の分)
+        Vector3 amb = Vector3.zero;
+        if (!isSkyLightFluxOrder && sky_lightTotalFlux > 0f && skyLightIdx != null && skyLightEff != null)
+        {
+            for (int k = 0; k < sky_lightCount && k < skyLightIdx.Length; k++)
+            {
+                int i = skyLightIdx[k];
+                if (i < 0 || i >= skyLightEff.Length) { continue; }
+                float w = skyLightEff[i] / sky_lightTotalFlux;
+                Color col = L_lightColor_top[i];
+                amb += new Vector3(col.r, col.g, col.b) * w;
+            }
+            float tauLum = atm_tauZ.x * 0.2126f + atm_tauZ.y * 0.7152f + atm_tauZ.z * 0.0722f;
+            if (tauLum > 0f)
+            {
+                Vector3 tint = atm_tauZ / tauLum;
+                amb = Vector3.Scale(amb, Vector3.Lerp(Vector3.one, tint, 0.5f));
+            }
+        }
+        cloudMaterialBlock.SetVector("_CloudAmbient", new Vector4(amb.x, amb.y, amb.z, 0f));
 
         cloudMesh.SetPropertyBlock(cloudMaterialBlock);
+    }
+
+    //x を [0, length) に収める(double 版の Mathf.Repeat)
+    private double Repeat(double x, double length)
+    {
+        return x - Math.Floor(x / length) * length;
+    }
+
+    /// <summary>
+    /// 雲のマテリアルのキーワード _CLOUD_VOLUME(ボリューメトリック雲)を描き方に合わせる。変わったときだけ設定する
+    /// (キーワードは MaterialPropertyBlock で変えられないので、マテリアル自体に設定する)
+    /// </summary>
+    private void ApplyCloudMode()
+    {
+        if (cloudMode == cloud_modePrev) { return; }
+        Material mat = cloudMesh.sharedMaterial;
+        if (mat == null) { return; }
+        cloud_modePrev = cloudMode;
+        if (cloudMode == CLOUD_MODE_VOLUME) { mat.EnableKeyword("_CLOUD_VOLUME"); }
+        else { mat.DisableKeyword("_CLOUD_VOLUME"); }
+    }
+
+    //空のマテリアルの大気・吸収層・光源・観測者の高さ・明るさを雲の MaterialPropertyBlock に写す(同じ大気・露出で描く)
+    private void CopySkyToCloud(Material sky)
+    {
+        if (cloudProp_skyFloat == null)
+        {
+            cloudProp_skyFloat = new string[] {
+                "_ScaleHeight", "_PlanetRadius", "_MieRatio", "_MieG", "_Density", "_SurfaceType",
+                "_SeaLevelY", "_AltitudeScale", "_UseObserverY", "_ObserverY", "_Brightness",
+                "_LightCount", "_LightIntensity0", "_LightIntensity1", "_LightIntensity2", "_LightIntensity3",
+                "_AbsorbLayerCount" };
+            cloudProp_skyVector = new string[] {
+                "_ZenithOpticalDepth",
+                "_LightVector0", "_LightVector1", "_LightVector2", "_LightVector3",
+                "_SkyLightColor0", "_SkyLightColor1", "_SkyLightColor2", "_SkyLightColor3",
+                "_AbsorbShell0", "_AbsorbShell1", "_AbsorbShell2", "_AbsorbShell3",
+                "_AbsorbTau0", "_AbsorbTau1", "_AbsorbTau2", "_AbsorbTau3",
+                "_AbsorbScatter0", "_AbsorbScatter1", "_AbsorbScatter2", "_AbsorbScatter3" };
+        }
+        for (int k = 0; k < cloudProp_skyFloat.Length; k++)
+        {
+            cloudMaterialBlock.SetFloat(cloudProp_skyFloat[k], sky.GetFloat(cloudProp_skyFloat[k]));
+        }
+        for (int k = 0; k < cloudProp_skyVector.Length; k++)
+        {
+            cloudMaterialBlock.SetVector(cloudProp_skyVector[k], sky.GetVector(cloudProp_skyVector[k]));
+        }
+        //消散層の透過率の縮め方(τ' = (1 - ω g) τ)を空と揃える(雲のシェーダーは STE_ATM_DYNAMIC_SCATTER で値として受け取る)
+        cloudMaterialBlock.SetFloat("_LayerScatterOn", isUseLayerScatter ? 1f : 0f);
     }
 
 
@@ -5440,6 +6881,13 @@ public enum PlanetParentTypes
     Planet,
     Moon,
     BaryCenter //共通重心(連星)
+}
+
+//ジャンプのモード。追加は末尾に行う
+public enum JumpMode
+{
+    [InspectorName("対数(加速と減速が同じ)")] Log,
+    [InspectorName("漸減(加速が早く、減速がゆっくり)")] Decay
 }
 
 namespace StellarEngine_Bodys

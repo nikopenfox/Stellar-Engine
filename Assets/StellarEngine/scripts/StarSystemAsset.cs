@@ -181,6 +181,7 @@ public class StarSystemAsset : ScriptableObject
 
         [Header("大気")]
         [Tooltip("この天体の地上から見た大気(StEAtmosphere)。未設定なら StarSystemImporter の atmosphereOverride を使う。観測者がこの天体にいるときに使われる")] public AtmosphereAsset atmosphere;
+        [Tooltip("この天体の地上から見た雲(StECloud)。未設定なら雲なし。観測者がこの天体にいるときに使われる")] public CloudAsset cloud;
 
 
 

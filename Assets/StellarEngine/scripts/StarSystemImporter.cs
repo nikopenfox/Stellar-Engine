@@ -8,7 +8,8 @@ using static StarSystemAsset;
 
 public class StarSystemImporter : MonoBehaviour
 {
-    [SerializeField] StarSystemAsset asset;
+    [SerializeField, Tooltip("最初の星系(原点に置く)")] StarSystemAsset asset;
+    [SerializeField, Tooltip("追加の星系と、最初の星系から見た位置。天体の名前は、すべての星系で重複しないようにする(重複した星系は取り込まない)")] private List<SystemPlacement> additionalSystems = new List<SystemPlacement>();
     [SerializeField] StarSystemManager manager;
 
     [Header("設定")]
@@ -39,10 +40,29 @@ public class StarSystemImporter : MonoBehaviour
     [SerializeField] private bool isUpdate;
     [SerializeField, Tooltip("大気(天体ごとの大気と atmosphereOverride)だけを Manager に書き込む(天体は作り直さない)。isUpdate でも書き込む")] private bool isUpdateAtmosphere;
 
+    //追加の星系の配置
+    [System.Serializable]
+    public class SystemPlacement
+    {
+        [Tooltip("星系")] public StarSystemAsset asset;
+        [Tooltip("位置の単位")] public SystemDistanceUnit unit = SystemDistanceUnit.lightYear;
+        [Tooltip("最初の星系の原点から見た位置(軌道面が xy、z がその垂直方向)")] public double x;
+        public double y, z;
+    }
+
+    //追加は末尾に行う
+    public enum SystemDistanceUnit
+    {
+        [InspectorName("光年")] lightYear,
+        [InspectorName("天文単位:AU")] au
+    }
+
     private bool isQuitting;
 
     //定数
     private double AU = 1.4959787E+8d;
+    private double LIGHT_YEAR = 9.4607305E+12d; //km
+    private double MIN_SYSTEM_DISTANCE_LY = 0.01d; //星系どうしがこれより近いと警告する(切り替えたときに惑星の出現が見えることがある)
     //private double METER = 0.001d;
 
     //質量の定数(kg)
@@ -76,6 +96,130 @@ public class StarSystemImporter : MonoBehaviour
 
 #if UNITY_EDITOR
 
+    //すべての星系の天体を、星系ごとに連続するようにつなげたもの(天体の番号はこのリストの番号)。範囲は [start, end)
+    private class MergedSystems
+    {
+        public List<StarData> starDatas = new List<StarData>();
+        public List<PlanetData> planetDatas = new List<PlanetData>();
+        public List<BaryCenterData> baryCenterDatas = new List<BaryCenterData>();
+        public List<DiskData> diskDatas = new List<DiskData>();
+
+        public List<string> names = new List<string>();
+        public List<double> posX = new List<double>(), posY = new List<double>(), posZ = new List<double>(); //km(スケーリング前)
+        public List<int> starStart = new List<int>(), starEnd = new List<int>();
+        public List<int> planetStart = new List<int>(), planetEnd = new List<int>();
+        public List<int> baryStart = new List<int>(), baryEnd = new List<int>();
+    }
+
+    [System.NonSerialized] private MergedSystems src;
+    [System.NonSerialized] private int searchSys = -1; //天体名を探す星系(-1 はすべて)。別の星系の天体を親や光源にしないために絞る
+
+    /// <summary>
+    /// 最初の星系(asset)と追加の星系をつなげて src を作る。天体名が他の星系と重複する星系は取り込まない(天体は名前で探すため)
+    /// </summary>
+    private void BuildSource()
+    {
+        src = new MergedSystems();
+        searchSys = -1;
+        var usedNames = new HashSet<string>();
+        AddSystem(asset, 0, 0, 0, usedNames);
+
+        foreach (var sys in additionalSystems)
+        {
+            if (sys == null || sys.asset == null)
+            {
+                Debug.LogWarning("StE_Importer: 追加の星系に StarSystemAsset が未設定の要素があるため、飛ばしました");
+                continue;
+            }
+            double unit = sys.unit == SystemDistanceUnit.au ? AU : LIGHT_YEAR;
+            AddSystem(sys.asset, sys.x * unit, sys.y * unit, sys.z * unit, usedNames);
+        }
+
+        //近すぎる星系
+        for (int a = 0; a < src.names.Count; a++)
+        {
+            for (int b = a + 1; b < src.names.Count; b++)
+            {
+                double dx = src.posX[a] - src.posX[b], dy = src.posY[a] - src.posY[b], dz = src.posZ[a] - src.posZ[b];
+                double dist = System.Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                if (dist < MIN_SYSTEM_DISTANCE_LY * LIGHT_YEAR)
+                {
+                    Debug.LogWarning("StE_Importer: 星系 " + src.names[a] + " と " + src.names[b] + " の間隔が " + (dist / LIGHT_YEAR).ToString("0.######") + " 光年しかありません。星系を切り替えるときに惑星の出現が見えることがあります(" + MIN_SYSTEM_DISTANCE_LY + " 光年以上を推奨)");
+                }
+            }
+        }
+    }
+
+    private void AddSystem(StarSystemAsset sys, double x, double y, double z, HashSet<string> usedNames)
+    {
+        var names = new List<string>();
+        foreach (var d in sys.starDatas) { names.Add(d.name); }
+        foreach (var d in sys.planetDatas) { names.Add(d.name); }
+        foreach (var d in sys.baryCenterDatas) { names.Add(d.name); }
+
+        var duplicated = new List<string>();
+        foreach (var n in names)
+        {
+            if (!string.IsNullOrEmpty(n) && usedNames.Contains(n) && !duplicated.Contains(n)) { duplicated.Add(n); }
+        }
+        if (duplicated.Count > 0)
+        {
+            Debug.LogError("StE_Importer: 星系 " + sys.name + " の天体名が他の星系と重複しているため、この星系を取り込みません。名前を変えてください: " + string.Join(", ", duplicated), sys);
+            return;
+        }
+        foreach (var n in names) { usedNames.Add(n); }
+
+        src.names.Add(sys.name);
+        src.posX.Add(x);
+        src.posY.Add(y);
+        src.posZ.Add(z);
+        src.starStart.Add(src.starDatas.Count);
+        src.planetStart.Add(src.planetDatas.Count);
+        src.baryStart.Add(src.baryCenterDatas.Count);
+        src.starDatas.AddRange(sys.starDatas);
+        src.planetDatas.AddRange(sys.planetDatas);
+        src.baryCenterDatas.AddRange(sys.baryCenterDatas);
+        if (sys.diskDatas != null) { src.diskDatas.AddRange(sys.diskDatas); }
+        src.starEnd.Add(src.starDatas.Count);
+        src.planetEnd.Add(src.planetDatas.Count);
+        src.baryEnd.Add(src.baryCenterDatas.Count);
+    }
+
+    //番号 index が入っている星系
+    private int FindSystem(List<int> ends, int index)
+    {
+        for (int s = 0; s < ends.Count; s++)
+        {
+            if (index < ends[s]) { return s; }
+        }
+        return -1;
+    }
+
+    //星系の範囲・位置を Manager に書き込む(公転の計算順 orbitStart_sys / orbitEnd_sys は BuildOrbitOrder が書き込む)
+    private void ApplySystems()
+    {
+        int n = src.names.Count;
+        manager.name_sys = src.names.ToArray();
+        manager.posX_sys = new double[n];
+        manager.posY_sys = new double[n];
+        manager.posZ_sys = new double[n];
+        for (int s = 0; s < n; s++)
+        {
+            manager.posX_sys[s] = src.posX[s] * scale;
+            manager.posY_sys[s] = src.posY[s] * scale;
+            manager.posZ_sys[s] = src.posZ[s] * scale;
+        }
+        manager.starStart_sys = src.starStart.ToArray();
+        manager.starEnd_sys = src.starEnd.ToArray();
+        manager.planetStart_sys = src.planetStart.ToArray();
+        manager.planetEnd_sys = src.planetEnd.ToArray();
+
+        manager.system_star = new int[stars.Length];
+        for (int i = 0; i < stars.Length; i++) { manager.system_star[i] = FindSystem(src.starEnd, i); }
+        manager.system_planet = new int[planets.Length];
+        for (int i = 0; i < planets.Length; i++) { manager.system_planet[i] = FindSystem(src.planetEnd, i); }
+    }
+
     private void OnValidate()
     {
         UnityEditor.EditorApplication.delayCall += _OnValidate;
@@ -96,6 +240,7 @@ public class StarSystemImporter : MonoBehaviour
         if (isUpdateAtmosphere)
         {
             isUpdateAtmosphere = false;
+            BuildSource();
             ApplyAtmosphere();
         }
 
@@ -109,6 +254,9 @@ public class StarSystemImporter : MonoBehaviour
 
         manager.testFloat = asset.testFloat;
 
+        //すべての星系をつなげる
+        BuildSource();
+
         //初期化
 
         foreach (var star in stars)
@@ -121,8 +269,8 @@ public class StarSystemImporter : MonoBehaviour
             EditorApplication.delayCall += () => DestroyImmediate(planet.body);
         }
 
-        stars = new Star[asset.starDatas.Count];
-        planets = new Planet[asset.planetDatas.Count];
+        stars = new Star[src.starDatas.Count];
+        planets = new Planet[src.planetDatas.Count];
 
         Debug.Log("mofu");
 
@@ -134,7 +282,7 @@ public class StarSystemImporter : MonoBehaviour
         var cnt = 0;
 
         //恒星データを読む
-        foreach (StarSystemAsset.StarData starData in asset.starDatas)
+        foreach (StarSystemAsset.StarData starData in src.starDatas)
         {
 
             var st = new Star();
@@ -181,8 +329,9 @@ public class StarSystemImporter : MonoBehaviour
         cnt = 0;
 
         //惑星データを読む
-        foreach (StarSystemAsset.PlanetData planetData in asset.planetDatas)
+        foreach (StarSystemAsset.PlanetData planetData in src.planetDatas)
         {
+            searchSys = FindSystem(src.planetEnd, cnt); //親は同じ星系の中から探す
             var pl = new Planet();
 
             pl.name = planetData.name;
@@ -193,9 +342,14 @@ public class StarSystemImporter : MonoBehaviour
 
             if (celestialDefaultTex != null)
             {
+                //メッシュは tex、なければ地表の groundTex(どちらもあればそのまま。空の地表は下で逆に tex で補う)
                 if (planetData.tex != null)
                 {
                     pl.texture = planetData.tex;
+                }
+                else if (planetData.groundTex != null)
+                {
+                    pl.texture = planetData.groundTex;
                 }
                 else
                 {
@@ -222,7 +376,8 @@ public class StarSystemImporter : MonoBehaviour
 
             }
             pl.referenceSurface = (int)planetData.referenceSurface; //基準面(Manager の REF_SURFACE_*)
-            pl.groundTexture = planetData.groundTex; //空(StEAtmosphere)に描く地表。null なら描かない
+            //空(StEAtmosphere)に描く地表。groundTex、なければメッシュの tex(どちらもなければ描かない。固体表面以外の天体は Manager が描かない)
+            pl.groundTexture = planetData.groundTex != null ? planetData.groundTex : planetData.tex;
             pl.texMeanColor = planetData.texMeanColor; //光点の色にも使うので、ライトを使わない惑星でも設定する
 
 
@@ -384,18 +539,21 @@ public class StarSystemImporter : MonoBehaviour
         //遮蔽する天体を求める
         foreach (var planet in planets)
         {
+            searchSys = FindSystem(src.planetEnd, planet.index);
             ResolveOccluders(planet);
         }
 
         //光源。未設定なら親をたどって決め、名前からタイプ(0:恒星 1:惑星)とインデックスを求める
         foreach (var planet in planets)
         {
+            searchSys = FindSystem(src.planetEnd, planet.index);
             if (!planet.isLightRefSet)
             {
                 planet.lightSourceBodyName = ResolveDefaultLightSources(planet);
             }
             ResolveLightSources(planet);
         }
+        searchSys = -1;
 
 
         //Managerに移す
@@ -629,6 +787,9 @@ public class StarSystemImporter : MonoBehaviour
             manager.rootStar_bary[i] = bary.rootStar;
         }
 
+        //星系の範囲・位置
+        ApplySystems();
+
         //公転の計算順(親が先)
         BuildOrbitOrder();
 
@@ -701,7 +862,7 @@ public class StarSystemImporter : MonoBehaviour
     }
 
     /// <summary>
-    /// 塵円盤(asset.diskDatas)のオブジェクトを中心天体の body の子として作り、Manager の *_disk 配列に書き込む。
+    /// 塵円盤(すべての星系の diskDatas)のオブジェクトを中心天体の body の子として作り、Manager の *_disk 配列に書き込む。
     /// 半径・厚さは中心天体の半径に対する倍率(R を 1)にする(スケーリングで変わらない)。メッシュは Unity の単位立方体(±0.5)で、
     /// ローカルの大きさを (2 外側半径, 2 メッシュの半分の厚さ, 2 外側半径) にする(body の大きさが R なので、円盤の座標は R を 1 とした値になる)。
     /// メッシュの半分の厚さは、円盤の半分の厚さと外側半径 × diskMeshMinHalfThick の大きい方
@@ -714,11 +875,11 @@ public class StarSystemImporter : MonoBehaviour
 
         if (diskMaterial == null)
         {
-            if (asset.diskDatas != null && asset.diskDatas.Count > 0) { Debug.LogWarning("StarSystemImporter の「塵円盤のマテリアル」(diskMaterial)に、シェーダー StellarEngine/StEDisk の Material を設定してください(DiskAsset の材質 A / B に設定する DiskMaterialAsset とは別のものです)。円盤は作りません", this); }
+            if (src.diskDatas.Count > 0) { Debug.LogWarning("StarSystemImporter の「塵円盤のマテリアル」(diskMaterial)に、シェーダー StellarEngine/StEDisk の Material を設定してください(DiskAsset の材質 A / B に設定する DiskMaterialAsset とは別のものです)。円盤は作りません", this); }
         }
-        else if (asset.diskDatas != null)
+        else
         {
-            foreach (var dd in asset.diskDatas)
+            foreach (var dd in src.diskDatas)
             {
                 if (dd == null || dd.disk == null)
                 {
@@ -941,6 +1102,85 @@ public class StarSystemImporter : MonoBehaviour
         EditorUtility.SetDirty(manager);
         Debug.Log("StE_Importer: 天体ごとの大気を書き込みました(大気 " + atmCount + " 種類、吸収層 計 " + layerTotal + " 層)"
             + (current != null ? "。今の大気: " + current.name : "。今の大気は Manager の値のまま"));
+
+        ApplyClouds();
+    }
+
+    /// <summary>
+    /// 雲(CloudAsset)の値を StarSystemManager に書き込む。惑星の PlanetData.cloud(未設定なら雲なし)。
+    /// 同じ Asset を使う天体は 1 つの雲の番号を共有し、Manager の *_cloud 配列と cloudIndex_planet(-1 は雲なし)に展開する。
+    /// 実行中は、観測者の天体が変わると Manager の ApplyObsCloud が今の雲を切り替える
+    /// </summary>
+    private void ApplyClouds()
+    {
+        if (manager == null) { return; }
+
+        Undo.RecordObject(manager, "Apply Clouds");
+
+        int planetCount = manager.name_planet != null ? manager.name_planet.Length : 0;
+        List<CloudAsset> clouds = new List<CloudAsset>();
+        manager.cloudIndex_planet = new int[planetCount];
+        for (int i = 0; i < planetCount; i++)
+        {
+            CloudAsset cloud = GetPlanetCloud(manager.name_planet[i]);
+            if (cloud == null) { manager.cloudIndex_planet[i] = -1; continue; }
+            int c = clouds.IndexOf(cloud);
+            if (c < 0) { c = clouds.Count; clouds.Add(cloud); }
+            manager.cloudIndex_planet[i] = c;
+        }
+
+        int cloudCount = clouds.Count;
+        manager.name_cloud = new string[cloudCount];
+        manager.map_cloud = new Texture2D[cloudCount];
+        manager.shape_cloud = new Vector4[cloudCount];
+        manager.cover_cloud = new Vector4[cloudCount];
+        manager.scatter_cloud = new Vector4[cloudCount];
+        manager.light_cloud = new Vector4[cloudCount];
+        manager.wind_cloud = new Vector2[cloudCount];
+        for (int c = 0; c < cloudCount; c++)
+        {
+            CloudAsset cloud = clouds[c];
+            if (cloud.map == null)
+            {
+                Debug.LogWarning("StE_Importer: 雲 " + cloud.name + " の雲マップがありません(雲マップのない雲は描きません)");
+            }
+
+            //高さ(下端 < 上端。縁の幅は層の厚さの半分まで)
+            float bottom = cloud.bottom;
+            float top = Mathf.Max(cloud.top, bottom + 0.001f);
+            float halfThick = (top - bottom) * 0.5f;
+            float softBottom = Mathf.Clamp(cloud.softBottom, 0f, halfThick);
+            float softTop = Mathf.Clamp(cloud.softTop, 0f, halfThick);
+
+            //風：北から東回りの向き → ワールドの xz(北はワールドの -z、東は -x。空の地表 GroundUV と同じ向き)、km/h → km/s
+            float dir = cloud.windDirection * Mathf.Deg2Rad;
+            float speed = cloud.windSpeed / 3600f;
+
+            manager.name_cloud[c] = cloud.name;
+            manager.map_cloud[c] = cloud.map;
+            manager.shape_cloud[c] = new Vector4(bottom, top, softBottom, softTop);
+            manager.cover_cloud[c] = new Vector4(Mathf.Clamp01(cloud.coverage), Mathf.Max(cloud.edgeWidth, 0.001f), Mathf.Max(cloud.opticalDepth, 0f), Mathf.Max(cloud.tileSize, 0.001f));
+            manager.scatter_cloud[c] = new Vector4(Mathf.Clamp01(cloud.albedo.x), Mathf.Clamp01(cloud.albedo.y), Mathf.Clamp01(cloud.albedo.z), Mathf.Clamp(cloud.phaseG, -0.99f, 0.99f));
+            manager.light_cloud[c] = new Vector4(Mathf.Clamp01(cloud.isotropicRatio), Mathf.Max(cloud.ambientScale, 0f), Mathf.Max(cloud.maxDistance, 0.001f), 0f);
+            manager.wind_cloud[c] = new Vector2(-Mathf.Sin(dir) * speed, -Mathf.Cos(dir) * speed);
+        }
+        manager.ResetCloudCurrent();
+
+        EditorUtility.SetDirty(manager);
+        Debug.Log("StE_Importer: 天体ごとの雲を書き込みました(雲 " + cloudCount + " 種類)");
+    }
+
+    //惑星の雲(PlanetData.cloud)。未設定・惑星が見つからなければ null
+    private CloudAsset GetPlanetCloud(string planetName)
+    {
+        if (!string.IsNullOrEmpty(planetName) && src != null)
+        {
+            foreach (var pd in src.planetDatas)
+            {
+                if (pd != null && pd.name == planetName && pd.cloud != null) { return pd.cloud; }
+            }
+        }
+        return null;
     }
 
     //惑星の大気。PlanetData.atmosphere、未設定(または惑星が見つからない)なら atmosphereOverride
@@ -953,9 +1193,9 @@ public class StarSystemImporter : MonoBehaviour
     //惑星自身の大気(PlanetData.atmosphere)。未設定・惑星が見つからなければ null
     private AtmosphereAsset GetPlanetOwnAtmosphere(string planetName)
     {
-        if (!string.IsNullOrEmpty(planetName) && asset != null && asset.planetDatas != null)
+        if (!string.IsNullOrEmpty(planetName) && src != null)
         {
-            foreach (var pd in asset.planetDatas)
+            foreach (var pd in src.planetDatas)
             {
                 if (pd != null && pd.name == planetName && pd.atmosphere != null) { return pd.atmosphere; }
             }
@@ -1125,16 +1365,19 @@ public class StarSystemImporter : MonoBehaviour
             return PlanetParentTypes.BaryCenter;
         }
 
-        parentIndex = 0;
+        //見つからなければ、同じ星系の最初の天体にする
+        int sys = Mathf.Max(searchSys, 0);
 
         //恒星があるか判定、なければ惑星を主星に
-        if (stars.Length != 0)
+        if (src.starEnd[sys] > src.starStart[sys])
         {
+            parentIndex = src.starStart[sys];
             Debug.Log($"恒星「{parentName}」は存在しないため、星系の主星にフォールバックしました");
             return PlanetParentTypes.Star;
         }
         else
         {
+            parentIndex = src.planetStart[sys];
             Debug.Log($"惑星「{parentName}」は存在しないため、星系の主星にフォールバックしました");
             return PlanetParentTypes.Planet;
         }
@@ -1142,9 +1385,10 @@ public class StarSystemImporter : MonoBehaviour
 
     private int FindStarIndex(string name)
     {
-        for (int i = 0; i < asset.starDatas.Count; i++)
+        int end = searchSys < 0 ? src.starDatas.Count : src.starEnd[searchSys];
+        for (int i = searchSys < 0 ? 0 : src.starStart[searchSys]; i < end; i++)
         {
-            if (asset.starDatas[i].name == name)
+            if (src.starDatas[i].name == name)
             {
                 return i;
             }
@@ -1156,9 +1400,10 @@ public class StarSystemImporter : MonoBehaviour
 
     private int FindPlanetIndex(string name)
     {
-        for (int i = 0; i < asset.planetDatas.Count; i++)
+        int end = searchSys < 0 ? src.planetDatas.Count : src.planetEnd[searchSys];
+        for (int i = searchSys < 0 ? 0 : src.planetStart[searchSys]; i < end; i++)
         {
-            if (asset.planetDatas[i].name == name)
+            if (src.planetDatas[i].name == name)
             {
                 return i;
             }
@@ -1315,13 +1560,14 @@ public class StarSystemImporter : MonoBehaviour
     /// </summary>
     private void ReadBaryCenters()
     {
-        int count = asset.baryCenterDatas.Count;
+        int count = src.baryCenterDatas.Count;
         barys = new BaryCenter[count];
 
         //名前・天体A・B・親を解決し、軌道要素を換算する
         for (int i = 0; i < count; i++)
         {
-            var data = asset.baryCenterDatas[i];
+            searchSys = FindSystem(src.baryEnd, i); //天体A・B・親は同じ星系の中から探す
+            var data = src.baryCenterDatas[i];
             var bary = new BaryCenter();
             bary.name = data.name;
             bary.index = i;
@@ -1377,6 +1623,7 @@ public class StarSystemImporter : MonoBehaviour
 
             barys[i] = bary;
         }
+        searchSys = -1;
 
         //質量(天体A・Bの合計。共通重心の入れ子は再帰で合計する)
         foreach (var bary in barys)
@@ -1486,9 +1733,9 @@ public class StarSystemImporter : MonoBehaviour
     private int FindBaryOfMember(string bodyName)
     {
         if (string.IsNullOrEmpty(bodyName)) { return -1; }
-        for (int i = 0; i < asset.baryCenterDatas.Count; i++)
+        for (int i = 0; i < src.baryCenterDatas.Count; i++)
         {
-            var data = asset.baryCenterDatas[i];
+            var data = src.baryCenterDatas[i];
             if (data.bodyA == bodyName || data.bodyB == bodyName) { return i; }
         }
         return -1;
@@ -1498,9 +1745,10 @@ public class StarSystemImporter : MonoBehaviour
     private int FindBaryIndex(string name)
     {
         if (string.IsNullOrEmpty(name)) { return -1; }
-        for (int i = 0; i < asset.baryCenterDatas.Count; i++)
+        int end = searchSys < 0 ? src.baryCenterDatas.Count : src.baryEnd[searchSys];
+        for (int i = searchSys < 0 ? 0 : src.baryStart[searchSys]; i < end; i++)
         {
-            if (asset.baryCenterDatas[i].name == name) { return i; }
+            if (src.baryCenterDatas[i].name == name) { return i; }
         }
         return -1;
     }
@@ -1512,13 +1760,15 @@ public class StarSystemImporter : MonoBehaviour
         index = -1;
         if (string.IsNullOrEmpty(name)) { return false; }
 
-        for (int i = 0; i < asset.starDatas.Count; i++)
+        int starTo = searchSys < 0 ? src.starDatas.Count : src.starEnd[searchSys];
+        for (int i = searchSys < 0 ? 0 : src.starStart[searchSys]; i < starTo; i++)
         {
-            if (asset.starDatas[i].name == name) { type = PlanetParentTypes.Star; index = i; return true; }
+            if (src.starDatas[i].name == name) { type = PlanetParentTypes.Star; index = i; return true; }
         }
-        for (int i = 0; i < asset.planetDatas.Count; i++)
+        int planetTo = searchSys < 0 ? src.planetDatas.Count : src.planetEnd[searchSys];
+        for (int i = searchSys < 0 ? 0 : src.planetStart[searchSys]; i < planetTo; i++)
         {
-            if (asset.planetDatas[i].name == name) { type = PlanetParentTypes.Planet; index = i; return true; }
+            if (src.planetDatas[i].name == name) { type = PlanetParentTypes.Planet; index = i; return true; }
         }
         index = FindBaryIndex(name);
         if (index != -1) { type = PlanetParentTypes.BaryCenter; return true; }
@@ -1619,7 +1869,7 @@ public class StarSystemImporter : MonoBehaviour
 
     /// <summary>
     /// 公転の計算順(親が先)を作り、Manager の orbitOrderType / orbitOrderIndex に入れる。
-    /// 恒星・惑星・共通重心を、親をたどって深さ優先で並べる。親子関係が循環していれば警告する。
+    /// 恒星・惑星・共通重心を、星系ごとに、親をたどって深さ優先で並べる(範囲は orbitStart_sys / orbitEnd_sys)。親子関係が循環していれば警告する。
     /// </summary>
     private void BuildOrbitOrder()
     {
@@ -1629,9 +1879,17 @@ public class StarSystemImporter : MonoBehaviour
         var types = new List<int>();
         var indexes = new List<int>();
 
-        for (int i = 0; i < barys.Length; i++) { VisitOrbit(PlanetParentTypes.BaryCenter, i, stateStar, statePlanet, stateBary, types, indexes); }
-        for (int i = 0; i < stars.Length; i++) { VisitOrbit(PlanetParentTypes.Star, i, stateStar, statePlanet, stateBary, types, indexes); }
-        for (int i = 0; i < planets.Length; i++) { VisitOrbit(PlanetParentTypes.Planet, i, stateStar, statePlanet, stateBary, types, indexes); }
+        int n = src.names.Count;
+        manager.orbitStart_sys = new int[n];
+        manager.orbitEnd_sys = new int[n];
+        for (int s = 0; s < n; s++)
+        {
+            manager.orbitStart_sys[s] = types.Count;
+            for (int i = src.baryStart[s]; i < src.baryEnd[s]; i++) { VisitOrbit(PlanetParentTypes.BaryCenter, i, stateStar, statePlanet, stateBary, types, indexes); }
+            for (int i = src.starStart[s]; i < src.starEnd[s]; i++) { VisitOrbit(PlanetParentTypes.Star, i, stateStar, statePlanet, stateBary, types, indexes); }
+            for (int i = src.planetStart[s]; i < src.planetEnd[s]; i++) { VisitOrbit(PlanetParentTypes.Planet, i, stateStar, statePlanet, stateBary, types, indexes); }
+            manager.orbitEnd_sys[s] = types.Count;
+        }
 
         manager.orbitOrderType = types.ToArray();
         manager.orbitOrderIndex = indexes.ToArray();
