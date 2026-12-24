@@ -4888,6 +4888,7 @@ MonoBehaviour:
   obsBodyNameField: {fileID: 727220771}
   displaySearchBodyNameField: {fileID: 905144937}
   isUseMarker: 0
+  markerToggle: {fileID: 0}
   markerTemplate: {fileID: 831375571837231402, guid: 9c949ecd38259024599615c45eb437e8,
     type: 3}
   markerColor: {r: 0.4878701, g: 0.7610062, b: 0.2608479, a: 1}
@@ -18004,7 +18005,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!4 &1113230019
 Transform:
   m_ObjectHideFlags: 0
