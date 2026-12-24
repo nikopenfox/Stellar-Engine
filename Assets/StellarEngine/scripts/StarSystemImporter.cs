@@ -1145,6 +1145,12 @@ public class StarSystemImporter : MonoBehaviour
             {
                 Debug.LogWarning("StE_Importer: 雲 " + cloud.name + " の雲マップがありません(雲マップのない雲は描きません)");
             }
+            //焼き込んだ雲マップ(値・値の 2 乗)があればそれを使い、form_cloud.w = 1 でシェーダーに知らせる(ミップで読んだ範囲のばらつきで閾値の幅を広げる)
+            bool isBaked = cloud.map != null && cloud.IsMapBakeUpToDate();
+            if (cloud.map != null && !isBaked)
+            {
+                Debug.LogWarning("StE_Importer: 雲 " + cloud.name + " の雲マップが焼き込まれていないか古いです。CloudAsset のメニュー「雲マップを焼き込む」で焼いてください(焼くまでは遠く・水平に近い視線で雲が薄くなります)");
+            }
 
             //高さ(下端 < 上端。縁の幅は層の厚さの半分まで)
             float bottom = cloud.bottom;
@@ -1158,13 +1164,13 @@ public class StarSystemImporter : MonoBehaviour
             float speed = cloud.windSpeed / 3600f;
 
             manager.name_cloud[c] = cloud.name;
-            manager.map_cloud[c] = cloud.map;
+            manager.map_cloud[c] = isBaked ? cloud.bakedMap : cloud.map;
             manager.shape_cloud[c] = new Vector4(bottom, top, softBottom, softTop);
             manager.cover_cloud[c] = new Vector4(Mathf.Clamp01(cloud.coverage), Mathf.Max(cloud.edgeWidth, 0.001f), Mathf.Max(cloud.opticalDepth, 0f), Mathf.Max(cloud.tileSize, 0.001f));
             manager.scatter_cloud[c] = new Vector4(Mathf.Clamp01(cloud.albedo.x), Mathf.Clamp01(cloud.albedo.y), Mathf.Clamp01(cloud.albedo.z), Mathf.Clamp(cloud.phaseG, -0.99f, 0.99f));
             manager.light_cloud[c] = new Vector4(Mathf.Clamp01(cloud.isotropicRatio), Mathf.Max(cloud.ambientScale, 0f), Mathf.Max(cloud.maxDistance, 0.001f), 0f);
             manager.wind_cloud[c] = new Vector2(-Mathf.Sin(dir) * speed, -Mathf.Cos(dir) * speed);
-            manager.form_cloud[c] = new Vector4(Mathf.Clamp01(cloud.roundness), Mathf.Clamp01(cloud.topNoise), Mathf.Max(cloud.topNoiseSize, 0.001f), 0f);
+            manager.form_cloud[c] = new Vector4(Mathf.Clamp01(cloud.roundness), Mathf.Clamp01(cloud.topNoise), Mathf.Max(cloud.topNoiseSize, 0.001f), isBaked ? 1f : 0f);
         }
         manager.ResetCloudCurrent();
 

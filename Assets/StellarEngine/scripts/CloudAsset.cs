@@ -1,9 +1,14 @@
 ﻿using UnityEngine;
+#if UNITY_EDITOR
+using UnityEditor;
+#endif
 
 /// <summary>
 /// StECloud の雲の層 1 つ分(惑星を囲む、高さが一定の範囲にある球殻)。エディタ専用のデータ定義で、ランタイムでは参照しない。
 /// StarSystemAsset の PlanetData.cloud に設定し、Importer が StarSystemManager の *_cloud 配列に展開する。
 /// 描き方(2D / ボリューメトリック)とレイマーチのサンプル数は StarSystemManager の全体設定(負荷の設定)
+/// 雲マップはインスペクタの右上のメニュー「雲マップを焼き込む」で、値と値の 2 乗をミップ付きで焼き込む(サブアセット)。
+/// シェーダーはミップで読んだ範囲の値のばらつきから被覆率の閾値の幅を広げ、ぼかしても雲が消えず輪郭が柔らかいままになる
 /// </summary>
 [CreateAssetMenu(fileName = "Cloud", menuName = "StellarEngine/Cloud")]
 public class CloudAsset : ScriptableObject
@@ -40,4 +45,96 @@ public class CloudAsset : ScriptableObject
 
     [Header("描画")]
     [Tooltip("雲を描く最大の距離(km、観測者から)。遠くは smoothstep で消す")] public float maxDistance = 200f; //km
+
+    [Header("焼き込み")]
+    [Tooltip("焼き込んだ雲マップ(このアセットのサブアセット、雲マップと同じ大きさ・ミップ付き)。R: 値・G: 値の 2 乗・A: 値。ミップで平均されるので、読んだ範囲の値のばらつき √(G - R²) がわかる。インスペクタの右上のメニュー「雲マップを焼き込む」で作る")]
+    public Texture2D bakedMap;
+
+    //焼き込んだときの値(焼き込みが今の雲マップと揃っているかの確認用)
+    [SerializeField, HideInInspector] private Texture2D baked_map;
+    [SerializeField, HideInInspector] private string baked_hash;
+    [SerializeField, HideInInspector] private int baked_version;
+
+    //焼き込みの形式の版(形式を変えたら上げる)
+    private const int BAKE_VERSION = 1;
+
+#if UNITY_EDITOR
+    /// <summary>焼き込んだ雲マップが今の雲マップ・焼き込みの形式と揃っているか</summary>
+    public bool IsMapBakeUpToDate()
+    {
+        return bakedMap != null && map != null
+            && baked_version == BAKE_VERSION
+            && baked_map == map
+            && baked_hash == map.imageContentsHash.ToString();
+    }
+
+    [ContextMenu("雲マップを焼き込む")]
+    public void BakeMap()
+    {
+        if (map == null)
+        {
+            Debug.LogError("StE_CloudAsset: 雲マップを設定してください (" + name + ")");
+            return;
+        }
+        string path = AssetDatabase.GetAssetPath(this);
+        if (string.IsNullOrEmpty(path))
+        {
+            Debug.LogError("StE_CloudAsset: アセットとして保存してから焼き込んでください (" + name + ")");
+            return;
+        }
+
+        //雲マップの A を読む(読み込み不可のテクスチャも読めるよう、RenderTexture に描いてから読む。A は sRGB の変換を受けない)
+        int w = map.width;
+        int h = map.height;
+        RenderTexture rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+        RenderTexture prev = RenderTexture.active;
+        Graphics.Blit(map, rt);
+        RenderTexture.active = rt;
+        Texture2D tmp = new Texture2D(w, h, TextureFormat.RGBAFloat, false, true);
+        tmp.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+        tmp.Apply(false, false);
+        RenderTexture.active = prev;
+        RenderTexture.ReleaseTemporary(rt);
+        Color[] src = tmp.GetPixels();
+        DestroyImmediate(tmp);
+
+        Color[] pixels = new Color[src.Length];
+        for (int i = 0; i < src.Length; i++)
+        {
+            float m = Mathf.Clamp01(src[i].a);
+            pixels[i] = new Color(m, m * m, 0f, m);
+        }
+
+        Undo.RecordObject(this, "Bake Cloud Map");
+
+        //ミップは Apply が 2×2 の平均で作る(値と値の 2 乗をそれぞれ平均するので、ミップで読んだ範囲の平均と 2 乗の平均になる)
+        Texture2D tex = new Texture2D(w, h, TextureFormat.RGBAHalf, true, true);
+        tex.name = name + "_BakedMap";
+        tex.wrapMode = TextureWrapMode.Repeat;
+        tex.filterMode = FilterMode.Trilinear;
+        tex.SetPixels(pixels);
+        tex.Apply(true, false);
+
+        if (bakedMap != null && AssetDatabase.GetAssetPath(bakedMap) == path)
+        {
+            EditorUtility.CopySerialized(tex, bakedMap); //参照を保つため上書きする
+            DestroyImmediate(tex);
+            EditorUtility.SetDirty(bakedMap);
+        }
+        else
+        {
+            AssetDatabase.AddObjectToAsset(tex, this);
+            bakedMap = tex;
+        }
+
+        baked_map = map;
+        baked_hash = map.imageContentsHash.ToString();
+        baked_version = BAKE_VERSION;
+
+        EditorUtility.SetDirty(this);
+        AssetDatabase.SaveAssets();
+        AssetDatabase.ImportAsset(path);
+        Debug.Log("StE_CloudAsset: 雲マップを焼き込みました (" + name + ", " + w + " × " + h + ")");
+    }
+#endif
 }
