@@ -100,7 +100,7 @@ Udon では ScriptableObject・`List<T>`・独自クラスが使えないため�
 ## Git
 
 - コードを変えたら、作業のまとまりごとに Claude が Git にコミットする（push はしない）
-- コミットするのは今のブランチ（基本は master）。ブランチを切るのはユーザーが指示したときだけ
+- ブランチは切らず、master に直接コミットする（ブランチの切り替え・マージで作業ツリーのシーンが書き換わると、シーンがデフォルトシーンで上書きされるため。Unity を開いたままのマージでも起きた）
 - stage するのは Claude が変えたファイルと、新規ファイルに Unity が作った `.meta` だけ。`git add <パス>` で個別に指定し、`git add -A` / `git add .` は使わない。ユーザーの作業中の変更（シーン・`SerializedUdonPrograms`・アセット・ライティングなど）は含めない
 - コミットメッセージは日本語で、既存の履歴に合わせた短い要約（例：「惑星照の明るさ修正」）
 - ブランチの切り替え（`git switch` / `git checkout`）・`git restore` / `git stash` など、作業ツリーのシーン・スクリプト・アセットを書き換える操作は、実行する前に必ずユーザーの確認を取る（何が変わるか、Unity を閉じる必要があるかも伝える）。Unity を開いたまま切り替えると、VRChat SDK の `VRCSceneTemplateInitializer` がシーンをデフォルトシーンで上書きすることがある（事例と戻し方は `Assets/StellarEngine/docs/scene_overwrite_knowledge.md`）

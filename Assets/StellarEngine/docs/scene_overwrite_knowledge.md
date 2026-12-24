@@ -20,6 +20,8 @@ VRChat SDK の `Packages/com.vrchat.worlds/Editor/VRCSDK/SDK3/VRCSceneTemplateIn
 2. `.cs` の変更でドメインリロードが起き、シーンの取り込み前に上の判定が走って 0 件 → デフォルトシーンで上書き
 3. Unity を閉じてシーンを Git から戻した → 次の起動時も、変わったシーンの取り込み前に判定が走り、また上書き（3 回繰り返した）
 
+2026-12-25 にも、Unity を開いたまま `git merge`（シーンの競合が起きて一時的に競合マーカー入りのシーンになり、すぐ戻した。同時に `.cs` も変わった）をしたところ、同じように上書きされた。シーンが壊れている・取り込み中の間にドメインリロードが重なると起きる。これを受けて、ブランチを切る運用をやめ、master に直接コミットすることにした。
+
 `ProjectSettings.asset` の `templatePackageId` / `templateDefaultScene`（VCC のプロジェクトテンプレートの印）は関係なかった。
 
 ## 戻し方
