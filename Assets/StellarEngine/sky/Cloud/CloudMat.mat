@@ -8,10 +8,11 @@ Material:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_Name: CloudMat
-  m_Shader: {fileID: 46, guid: 0000000000000000f000000000000000, type: 0}
+  m_Shader: {fileID: 4800000, guid: 8a60f94ef9a2fd84e8b66a39643cc673, type: 3}
   m_Parent: {fileID: 0}
   m_ModifiedSerializedProperties: 0
-  m_ValidKeywords: []
+  m_ValidKeywords:
+  - _CLOUD_VOLUME
   m_InvalidKeywords: []
   m_LightmapFlags: 4
   m_EnableInstancingVariants: 0
@@ -25,6 +26,10 @@ Material:
     m_TexEnvs:
     - _BumpMap:
         m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _CloudMap:
+        m_Texture: {fileID: 2800000, guid: 6c310e85d4e08454cb47111121044bf9, type: 3}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     - _DetailAlbedoMap:
@@ -61,23 +66,74 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
+    - _AbsorbLayerCount: 0
+    - _AltitudeScale: 1000
+    - _Brightness: 1
     - _BumpScale: 1
+    - _CloudBrightness: 1
+    - _CloudDepth: 0
+    - _CloudFade: 1
+    - _CloudSteps: 4
+    - _CloudVolume: 1
+    - _CloudWindTime: 0
     - _Cutoff: 0.5
+    - _Density: 1
     - _DetailNormalMapScale: 1
     - _DstBlend: 0
     - _GlossMapScale: 1
     - _Glossiness: 0.5
     - _GlossyReflections: 1
+    - _LayerScatterOn: 0
+    - _LightCount: 1
+    - _LightIntensity0: 1
+    - _LightIntensity1: 0
+    - _LightIntensity2: 0
+    - _LightIntensity3: 0
     - _Metallic: 0
+    - _MieG: 0.76
+    - _MieRatio: 0.105
     - _Mode: 0
+    - _ObserverY: 0
     - _OcclusionStrength: 1
     - _Parallax: 0.02
+    - _PlanetRadius: 6371
+    - _ScaleHeight: 8
+    - _SeaLevelY: 0
     - _SmoothnessTextureChannel: 0
     - _SpecularHighlights: 1
     - _SrcBlend: 1
+    - _SurfaceType: 0
     - _UVSec: 0
+    - _UseObserverY: 0
     - _ZWrite: 1
     m_Colors:
+    - _AbsorbScatter0: {r: 0, g: 0, b: 0, a: 0}
+    - _AbsorbScatter1: {r: 0, g: 0, b: 0, a: 0}
+    - _AbsorbScatter2: {r: 0, g: 0, b: 0, a: 0}
+    - _AbsorbScatter3: {r: 0, g: 0, b: 0, a: 0}
+    - _AbsorbShell0: {r: 0, g: 1, b: 0, a: 0}
+    - _AbsorbShell1: {r: 0, g: 1, b: 0, a: 0}
+    - _AbsorbShell2: {r: 0, g: 1, b: 0, a: 0}
+    - _AbsorbShell3: {r: 0, g: 1, b: 0, a: 0}
+    - _AbsorbTau0: {r: 0, g: 0, b: 0, a: 0}
+    - _AbsorbTau1: {r: 0, g: 0, b: 0, a: 0}
+    - _AbsorbTau2: {r: 0, g: 0, b: 0, a: 0}
+    - _AbsorbTau3: {r: 0, g: 0, b: 0, a: 0}
+    - _CloudAmbient: {r: 0, g: 0, b: 0, a: 0}
+    - _CloudCover: {r: 0.5, g: 0.2, b: 20, a: 40}
+    - _CloudLight: {r: 0.3, g: 1, b: 200, a: 0}
+    - _CloudScatter: {r: 0.99, g: 0.99, b: 0.99, a: 0.8}
+    - _CloudShape: {r: 1.5, g: 4, b: 0.3, a: 1}
+    - _CloudWind: {r: 0, g: 0, b: 0, a: 0}
     - _Color: {r: 1, g: 1, b: 1, a: 1}
     - _EmissionColor: {r: 0, g: 0, b: 0, a: 1}
+    - _LightVector0: {r: 0, g: 1, b: 0, a: 0}
+    - _LightVector1: {r: 0, g: 1, b: 0, a: 0}
+    - _LightVector2: {r: 0, g: 1, b: 0, a: 0}
+    - _LightVector3: {r: 0, g: 1, b: 0, a: 0}
+    - _SkyLightColor0: {r: 1, g: 1, b: 1, a: 1}
+    - _SkyLightColor1: {r: 1, g: 1, b: 1, a: 1}
+    - _SkyLightColor2: {r: 1, g: 1, b: 1, a: 1}
+    - _SkyLightColor3: {r: 1, g: 1, b: 1, a: 1}
+    - _ZenithOpticalDepth: {r: 0.06, g: 0.12, b: 0.25, a: 0}
   m_BuildTextureStacks: []

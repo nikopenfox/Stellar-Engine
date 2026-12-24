@@ -58,6 +58,7 @@ MonoBehaviour:
     hapke: 0
     groundTex: {fileID: 0}
     atmosphere: {fileID: 11400000, guid: d15cb5e3b8dfa2c4ba2635aaa66e6e45, type: 2}
+    cloud: {fileID: 0}
   - name: Lintw
     nameJP: "\u30EA\u30F3\u30C8\u30A5"
     bodyType: 0
@@ -94,6 +95,7 @@ MonoBehaviour:
     hapke: 0.33399999141693115
     groundTex: {fileID: 2800000, guid: eaa251effda62874da51d495525765d9, type: 3}
     atmosphere: {fileID: 11400000, guid: ccad8acc298aae94c83cbada35cb11f0, type: 2}
+    cloud: {fileID: 11400000, guid: 86aa0316b8f1a1a4ca70e5fcf78b49eb, type: 2}
   - name: Wawfiw
     nameJP: "\u30EF\u30A5\u30D5\u30A3\u30A5"
     bodyType: 1
@@ -126,6 +128,7 @@ MonoBehaviour:
     hapke: 0
     groundTex: {fileID: 0}
     atmosphere: {fileID: 11400000, guid: d15cb5e3b8dfa2c4ba2635aaa66e6e45, type: 2}
+    cloud: {fileID: 0}
   - name: Na:bal
     nameJP: "\u30CA\u30FC\u30D0\u30EB"
     bodyType: 0
@@ -158,6 +161,7 @@ MonoBehaviour:
     hapke: 0.5590000152587891
     groundTex: {fileID: 0}
     atmosphere: {fileID: 0}
+    cloud: {fileID: 0}
   - name: Lintw I
     nameJP: "\u30EA\u30F3\u30C8\u30A5\u7B2C\u4E00\u885B\u661F"
     bodyType: 0
@@ -190,6 +194,7 @@ MonoBehaviour:
     hapke: 1
     groundTex: {fileID: 0}
     atmosphere: {fileID: 0}
+    cloud: {fileID: 0}
   - name: Lin
     nameJP: "\u30EA\u30F3"
     bodyType: 0
@@ -222,6 +227,7 @@ MonoBehaviour:
     hapke: 1
     groundTex: {fileID: 0}
     atmosphere: {fileID: 0}
+    cloud: {fileID: 0}
   - name: Lintw III
     nameJP: "\u30EA\u30F3\u30C8\u30A5\u7B2C\u4E09\u885B\u661F"
     bodyType: 0
@@ -254,6 +260,7 @@ MonoBehaviour:
     hapke: 1
     groundTex: {fileID: 0}
     atmosphere: {fileID: 0}
+    cloud: {fileID: 0}
   - name: Cuabowvyu I
     nameJP: "\u30C4\u30A1\u30DC\u30A6\u30F4\u30E5\u7B2C\u4E00\u885B\u661F"
     bodyType: 0
@@ -286,6 +293,7 @@ MonoBehaviour:
     hapke: 0.25999999046325684
     groundTex: {fileID: 0}
     atmosphere: {fileID: 0}
+    cloud: {fileID: 0}
   - name: Cuabowvyu II
     nameJP: "\u30C4\u30A1\u30DC\u30A6\u30F4\u30E5\u7B2C\u4E8C\u885B\u661F"
     bodyType: 0
@@ -318,6 +326,7 @@ MonoBehaviour:
     hapke: 0.25999999046325684
     groundTex: {fileID: 0}
     atmosphere: {fileID: 0}
+    cloud: {fileID: 0}
   - name: Denbel
     nameJP: "\u30C7\u30F3\u30D9\u30EB"
     bodyType: 0
@@ -350,6 +359,7 @@ MonoBehaviour:
     hapke: 0.8059999942779541
     groundTex: {fileID: 0}
     atmosphere: {fileID: 0}
+    cloud: {fileID: 0}
   - name: Halbel
     nameJP: "\u30CF\u30EB\u30D9\u30EB"
     bodyType: 0
@@ -382,6 +392,7 @@ MonoBehaviour:
     hapke: 0.29899999499320984
     groundTex: {fileID: 0}
     atmosphere: {fileID: 0}
+    cloud: {fileID: 0}
   - name: Josran
     nameJP: "\u30B8\u30E7\u30B9\u30E9\u30F3"
     bodyType: 0
@@ -414,6 +425,7 @@ MonoBehaviour:
     hapke: 0.8059999942779541
     groundTex: {fileID: 0}
     atmosphere: {fileID: 0}
+    cloud: {fileID: 0}
   baryCenterDatas: []
   diskDatas:
   - name: WawfiwRing
