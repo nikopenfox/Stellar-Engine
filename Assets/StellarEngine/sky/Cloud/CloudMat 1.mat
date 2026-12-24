@@ -67,12 +67,13 @@ Material:
     m_Ints: []
     m_Floats:
     - _AbsorbLayerCount: 0
-    - _AltitudeScale: 1000
+    - _AltitudeScale: 500
     - _Brightness: 1
     - _BumpScale: 1
     - _CloudBrightness: 1
     - _CloudDepth: 0
     - _CloudFade: 1
+    - _CloudSampleSpacing: 0
     - _CloudSegmentBlur: 1
     - _CloudSteps: 4
     - _CloudVolume: 1
@@ -92,12 +93,12 @@ Material:
     - _LightIntensity3: 0
     - _Metallic: 0
     - _MieG: 0.76
-    - _MieRatio: 0.887
+    - _MieRatio: 0.84
     - _Mode: 0
     - _ObserverY: 0
     - _OcclusionStrength: 1
     - _Parallax: 0.02
-    - _PlanetRadius: 703
+    - _PlanetRadius: 6371
     - _ScaleHeight: 8
     - _SeaLevelY: 0
     - _SmoothnessTextureChannel: 0
@@ -121,8 +122,8 @@ Material:
     - _AbsorbTau2: {r: 0, g: 0, b: 0, a: 0}
     - _AbsorbTau3: {r: 0, g: 0, b: 0, a: 0}
     - _CloudAmbient: {r: 0, g: 0, b: 0, a: 0}
-    - _CloudCover: {r: 0.5, g: 0.2, b: 20, a: 40}
-    - _CloudForm: {r: 0.6, g: 0.5, b: 4, a: 0}
+    - _CloudCover: {r: 0.2, g: 0.2, b: 20, a: 40}
+    - _CloudForm: {r: 0, g: 0.5, b: 4, a: 0}
     - _CloudLight: {r: 0.3, g: 1, b: 200, a: 0}
     - _CloudScatter: {r: 0.99, g: 0.99, b: 0.99, a: 0.8}
     - _CloudShape: {r: 1.5, g: 4, b: 0.3, a: 1}
