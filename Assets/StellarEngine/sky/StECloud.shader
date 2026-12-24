@@ -9,8 +9,12 @@
     //・2D(キーワードなし)：視線が殻を通る区間の長さ × 平均の消散係数 で光学的厚さを決め、雲マップは殻の中央の高さで 1 回だけ読む
     //・ボリューメトリック(_CLOUD_VOLUME)：視線が殻を通る区間を _CloudSteps(2〜CLOUD_MAX_STEPS)個に等分して積分する。
     //    高さ方向の分布は smoothstep の積分の閉じた式(CloudProfileIntegral)で、小区間の両端の高さの間を正確に平均する
-    //    (点で読むと縁の当たり外れで段ができ、縞に見えるため。視線の最も低い点をまたぐ小区間は 2 つに分ける)。雲マップは小区間の中央で読む
-    //    光源側の雲の光学的厚さは、雲マップの値 × 上端までの分布の積分 / cos(光源の天頂角) で近似する(光源側のレイマーチはしない)
+    //    (点で読むと縁の当たり外れで段ができ、縞に見えるため。視線の最も低い点をまたぐ小区間は 2 つに分ける)。
+    //    雲マップは小区間の中央で 1 回読み、小区間が水平に進む距離までぼかす(_CloudSegmentBlur。0 なら層が分かれたミルフィーユ状)。
+    //    ぼかすと値が平均に寄るので、被覆率の smoothstep の幅をミップに応じて広げる
+    //    光源側の雲の光学的厚さは、雲マップの値 × 柱の雲頂までの分布の積分 / cos(光源の天頂角) で近似する(光源側のレイマーチはしない)
+    //・柱の形：雲頂の高さは、層の厚さ × lerp(1, 水平方向の密度, roundness) × lerp(1, 2 × フラクタルノイズ, ノイズの強さ)(_CloudForm)。
+    //    雲底は平らで、縁ほど雲頂が低い(側面が鉛直に切り立たない)。roundness = 0・ノイズ 0 で鉛直な柱(オーロラ向き。docs/aurora_memo.md)
     //・光：Σ光源 色 × 強さ × 太陽側の大気の透過率(代表点の高さでの Chapman + 吸収層。影の境目より下は影) × 位相関数 × 雲の中の透過率
     //    位相関数は Henyey-Greenstein(g)と等方散乱を混ぜたもの(多重散乱の近似)。光源側の雲の τ は (1 - ω g) 倍に縮める
     //    環境光(_CloudAmbient。StarSystemManager が空の明るさの見積もりから求める)を足す。雲の下側ほど弱くする
@@ -25,6 +29,8 @@
         _CloudCover ("Cover (coverage, edge, tau, tile km)", Vector) = (0.5, 0.2, 20, 40)
         _CloudScatter ("Scatter (albedo rgb, g)", Vector) = (0.99, 0.99, 0.99, 0.8)
         _CloudLight ("Light (isotropic, ambient, maxDist km, -)", Vector) = (0.3, 1, 200, 0)
+        _CloudForm ("Form (roundness, noise, noise size km, -)", Vector) = (0.6, 0.5, 4, 0) //雲頂の形(StarSystemManager が CloudAsset から設定する)
+        _CloudSegmentBlur ("Segment Blur", Range(0, 1)) = 1 //小区間が水平に進む距離まで雲マップをぼかす度合い(0 で層が分かれたミルフィーユ状)
         _CloudWind ("Wind (offset x, z km, velocity x, z km/s)", Vector) = (0, 0, 0, 0)
         _CloudWindTime ("Wind Time", Float) = 0 //_CloudWind のずれを求めたときの _Time.y
         _CloudAmbient ("Ambient", Vector) = (0, 0, 0, 0)
@@ -98,6 +104,9 @@
             #define CLOUD_SHADOW_SOFT 0.05 //惑星の影の境目をぼかす幅(H 単位)
             #define CLOUD_MIN_COS_SUN 0.1 //光源側の雲の光学的厚さの見積もりで、cos(光源の天頂角)の下限
             #define CLOUD_MIN_TRANS 0.005 //雲の透過率がこれを下回ったら積分を打ち切る
+            #define CLOUD_NOISE_OCTAVES 4 //雲頂のフラクタルノイズのオクターブ数
+            #define CLOUD_LOD_SPREAD 0.15 //粗いミップで読むときに被覆率の smoothstep の幅を両側に広げる最大の量
+            #define CLOUD_LOD_SPREAD_LEVELS 6.0 //CLOUD_LOD_SPREAD まで広げるミップの段数
 
             struct appdata
             {
@@ -119,6 +128,8 @@
             float4 _CloudCover;
             float4 _CloudScatter;
             float4 _CloudLight;
+            float4 _CloudForm;
+            float _CloudSegmentBlur;
             float4 _CloudWind;
             float _CloudWindTime;
             float4 _CloudAmbient;
@@ -179,12 +190,13 @@
                 return true;
             }
 
-            //高さ h(km、海抜0基準)での高さ方向の密度の分布(0〜1)
-            float CloudHeightProfile(float h)
+            //柱ごとの高さ方向の分布。x 下端・y 雲頂・z 下側の縁・w 上側の縁(km、海抜0基準)
+            //雲頂は CloudColumn が雲マップの値とフラクタルノイズから決める(roundness = 0 でノイズもなければ、層の上端のままの鉛直な柱)
+
+            //高さ h での高さ方向の密度の分布(0〜1)
+            float CloudHeightProfile(float h, float4 col)
             {
-                float b = _CloudShape.x;
-                float t = _CloudShape.y;
-                return smoothstep(b, b + max(_CloudShape.z, 1e-3), h) * (1.0 - smoothstep(t - max(_CloudShape.w, 1e-3), t, h));
+                return smoothstep(col.x, col.x + col.z, h) * (1.0 - smoothstep(col.y - col.w, col.y, h));
             }
 
             //∫_{-∞}^{h} smoothstep(a, a + w, x) dx。ランプの中は w (u³ - u⁴/2)(u = (h - a)/w)、ランプの上は w/2 + (h - (a + w))
@@ -196,25 +208,24 @@
             }
 
             //高さ方向の分布の積分 B(h) = ∫_{-∞}^{h} CloudHeightProfile(x) dx
-            //下側と上側の縁は重ならない(Importer が層の厚さの半分までにクランプする)ので、分布は smoothstep(下側) - smoothstep(上側) と同じ
-            float CloudProfileIntegral(float h)
+            //下側と上側の縁は重ならない(CloudColumn が柱の厚さの半分までにクランプする)ので、分布は smoothstep(下側) - smoothstep(上側) と同じ
+            //柱の全体の積分 B(雲頂) = 柱の厚さ - (下側の縁 + 上側の縁) / 2
+            float CloudProfileIntegral(float h, float4 col)
             {
-                float sb = max(_CloudShape.z, 1e-3);
-                float st = max(_CloudShape.w, 1e-3);
-                return SmoothstepIntegral(h, _CloudShape.x, sb) - SmoothstepIntegral(h, _CloudShape.y - st, st);
+                return SmoothstepIntegral(h, col.x, col.z) - SmoothstepIntegral(h, col.y - col.w, col.w);
             }
 
             //高さ ha → hb の間を一定の割合で動くとみなした、高さ方向の分布の平均。ほとんど動かないときは中央の値
-            float CloudProfileAvgLinear(float ha, float hb)
+            float CloudProfileAvgLinear(float ha, float hb, float4 col)
             {
                 float dh = hb - ha;
-                if (abs(dh) < 1e-4) { return CloudHeightProfile(0.5 * (ha + hb)); }
-                return saturate((CloudProfileIntegral(hb) - CloudProfileIntegral(ha)) / dh);
+                if (abs(dh) < 1e-4) { return CloudHeightProfile(0.5 * (ha + hb), col); }
+                return saturate((CloudProfileIntegral(hb, col) - CloudProfileIntegral(ha, col)) / dh);
             }
 
             //視線の区間 [ta, tb](高さ ha, hb)での高さ方向の分布の平均(区間の両端の高さから閉じた式で積分する。点で読まないので縞が出ない)
             //区間の中に視線の最も低い点(t* = -rObs μ)があれば、そこで 2 つに分けて長さで重み付けする(高さが行って戻るため)
-            float CloudProfileAvg(float ta, float tb, float ha, float hb, float rObs, float mu, float Rref)
+            float CloudProfileAvg(float ta, float tb, float ha, float hb, float rObs, float mu, float Rref, float4 col)
             {
                 float tMin = -rObs * mu;
                 if (tMin > ta && tMin < tb)
@@ -222,9 +233,79 @@
                     float hMin = rObs * sqrt(saturate(1.0 - mu * mu)) - Rref;
                     float w0 = tMin - ta;
                     float w1 = tb - tMin;
-                    return (w0 * CloudProfileAvgLinear(ha, hMin) + w1 * CloudProfileAvgLinear(hMin, hb)) / max(w0 + w1, 1e-6);
+                    return (w0 * CloudProfileAvgLinear(ha, hMin, col) + w1 * CloudProfileAvgLinear(hMin, hb, col)) / max(w0 + w1, 1e-6);
                 }
-                return CloudProfileAvgLinear(ha, hb);
+                return CloudProfileAvgLinear(ha, hb, col);
+            }
+
+            //---- 雲頂のフラクタルノイズ ----
+            //整数のハッシュ(0〜1)。sin を使う frac(sin(…)) は GPU によって精度が落ちるので使わない
+            float CloudHash(uint2 p)
+            {
+                uint h = p.x * 0x8da6b343u ^ p.y * 0xd8163841u;
+                h ^= h >> 13;
+                h *= 0x5bd1e995u;
+                h ^= h >> 15;
+                return (h & 0x00FFFFFFu) / 16777215.0;
+            }
+
+            //周期 period(格子の数)で繰り返す値ノイズ(0〜1)。格子の番号を周期で剰余を取り、雲マップのタイルと同じ周期にする
+            //(風のずれは雲マップの大きさで剰余を取って渡されるので、周期が合っていないと剰余のたびにノイズが跳ぶ)
+            float CloudValueNoise(float2 x, float period)
+            {
+                float2 i = floor(x);
+                float2 f = x - i;
+                float2 u = f * f * (3.0 - 2.0 * f);
+                float2 i0 = i - period * floor(i / period);
+                float2 i1 = i0 + 1.0;
+                i1 = i1 - period * floor(i1 / period);
+                float v00 = CloudHash(uint2(i0.x, i0.y));
+                float v10 = CloudHash(uint2(i1.x, i0.y));
+                float v01 = CloudHash(uint2(i0.x, i1.y));
+                float v11 = CloudHash(uint2(i1.x, i1.y));
+                return lerp(lerp(v00, v10, u.x), lerp(v01, v11, u.x), u.y);
+            }
+
+            //フラクタルノイズ(fBm、CLOUD_NOISE_OCTAVES オクターブ、0〜1)。uv は雲マップの UV(1 がマップ 1 枚)
+            //最も粗いオクターブはマップ 1 枚を round(マップの大きさ / ノイズの大きさ) 個の格子に分ける
+            //雲マップと同じミップ lod で読んだとみなし、格子が読む範囲(2^lod テクセル)より細かいオクターブは平均の 0.5 に寄せる
+            //(遠くでちらつかないように。小区間が水平に進む距離でぼかすときも、雲マップと同じだけぼける)
+            float CloudFbm(float2 uv, float lod)
+            {
+                float period = max(round(max(_CloudCover.w, 1e-3) / max(_CloudForm.z, 1e-3)), 1.0);
+                float texSize = max(_CloudMap_TexelSize.z, _CloudMap_TexelSize.w);
+                float2 x = uv * period;
+                float sum = 0.0;
+                float amp = 0.5;
+                float ampSum = 0.0;
+                [unroll]
+                for (int o = 0; o < CLOUD_NOISE_OCTAVES; o++)
+                {
+                    float w = saturate(log2(max(texSize / period, 1e-3)) - lod); //1 格子のテクセル数と読む範囲の比(対数)
+                    sum += amp * lerp(0.5, CloudValueNoise(x, period), w);
+                    ampSum += amp;
+                    x *= 2.0;
+                    period *= 2.0;
+                    amp *= 0.5;
+                }
+                return sum / ampSum;
+            }
+
+            //柱の形(CloudHeightProfile などに渡す値)を、水平方向の密度 c(0〜1)と雲マップの UV から決める
+            //雲頂の高さの割合 = lerp(1, c, roundness) × lerp(1, 2 × fBm, ノイズの強さ)(fBm の平均は 0.5 なので、平均の高さは変えない)
+            //雲マップの値が大きい所ほど雲頂が高く、縁ほど低くなり、側面が鉛直に切り立たない。雲底は平らのまま
+            float4 CloudColumn(float c, float2 uv, float lod)
+            {
+                float thick = max(_CloudShape.y - _CloudShape.x, 1e-3);
+                float f = lerp(1.0, c, saturate(_CloudForm.x));
+                if (_CloudForm.y > 0) { f *= lerp(1.0, 2.0 * CloudFbm(uv, lod), saturate(_CloudForm.y)); }
+                float tk = max(thick * saturate(f), 1e-3);
+                float4 col;
+                col.x = _CloudShape.x;
+                col.y = _CloudShape.x + tk;
+                col.z = clamp(_CloudShape.z, 1e-3, 0.5 * tk);
+                col.w = clamp(_CloudShape.w, 1e-3, 0.5 * tk);
+                return col;
             }
 
             //点 p(惑星の中心からの位置 km。観測者は (0, rObs, 0))の雲マップの UV
@@ -238,10 +319,22 @@
             }
 
             //雲マップの値から水平方向の密度(0〜1)。被覆率と境界の幅で輪郭を滑らかにする
-            float CloudCoverage(float m)
+            //粗いミップ(lod)で読むと値が平均に寄るので、その分だけ smoothstep の幅を両側に広げる
+            //(そのままだと平均の値が閾値を下回り、ぼかした遠くの雲が消える。幅を広げると、平均の被覆がおおよそ保たれる)
+            float CloudCoverage(float m, float lod)
             {
                 float lo = 1.0 - _CloudCover.x;
-                return smoothstep(lo, lo + max(_CloudCover.y, 1e-3), m);
+                float spread = CLOUD_LOD_SPREAD * saturate(lod / CLOUD_LOD_SPREAD_LEVELS);
+                return smoothstep(lo - spread, lo + max(_CloudCover.y, 1e-3) + spread, m);
+            }
+
+            //雲マップを読むミップ。画面の画素の大きさ(lodScreen)と、小区間が水平に進む距離 lenH(km)の大きい方
+            //小区間の中央の 1 点だけを読むので、水平に進む距離までぼかして層の間を埋める(_CloudSegmentBlur = 0 なら画面の画素だけで、ミルフィーユ状になる)
+            float CloudSegmentLod(float lodScreen, float lenH)
+            {
+                float texels = lenH / max(_CloudCover.w, 1e-3) * max(_CloudMap_TexelSize.z, _CloudMap_TexelSize.w);
+                float lodSeg = log2(max(texels, 1.0)) * saturate(_CloudSegmentBlur);
+                return clamp(max(lodScreen, lodSeg), 0.0, 12.0);
             }
 
             v2f vert (appdata v)
@@ -383,7 +476,6 @@
                 //それを画素ごとのノイズでずらしていたため縞に見えていた)。雲マップ・光源側・環境光は区間の中央で求める
                 int steps = (int)clamp(_CloudSteps, 2.0, (float)CLOUD_MAX_STEPS);
                 float dt = (tE - tS) / steps;
-                float profileTop = CloudProfileIntegral(_CloudShape.y); //高さ方向の分布の全体の積分(上端より上は一定)
                 float ta = tS;
                 float ha = length(float3(0, rObs, 0) + dir * ta) - Rref;
                 [loop]
@@ -395,18 +487,29 @@
                     float t = 0.5 * (ta + tb);
                     float3 p = float3(0, rObs, 0) + dir * t;
                     float h = length(p) - Rref;
-                    float profile = CloudProfileAvg(ta, tb, ha, hb, rObs, mu, Rref);
+                    float taPrev = ta;
+                    float haPrev = ha;
                     ta = tb;
                     ha = hb;
 
-                    float m = tex2Dlod(_CloudMap, float4(CloudUV(p, Rref), 0, lod)).a;
-                    float cov = CloudCoverage(m) * (1.0 - smoothstep(0.6 * maxDist, maxDist, t));
+                    //雲マップは小区間の中央で 1 回だけ読むので、小区間が水平に進む距離までぼかして層の間を埋める(CloudSegmentLod)
+                    float cosV = dot(dir, p) / max(length(p), 1e-3);
+                    float lenH = dt * sqrt(saturate(1.0 - cosV * cosV));
+                    float lodS = CloudSegmentLod(lod, lenH);
+                    float2 uv = CloudUV(p, Rref);
+                    float m = tex2Dlod(_CloudMap, float4(uv, 0, lodS)).a;
+                    float covMap = CloudCoverage(m, lodS);
+                    float cov = covMap * (1.0 - smoothstep(0.6 * maxDist, maxDist, t)); //最大の距離の手前で消す
+                    if (cov <= 0) { continue; }
+                    //柱の形：雲マップの値が大きい所ほど雲頂が高い(縁で低くなり、側面が鉛直に切り立たない)
+                    float4 col = CloudColumn(covMap, uv, lodS);
+                    float profile = CloudProfileAvg(taPrev, tb, haPrev, hb, rObs, mu, Rref, col);
                     float dens = cov * profile;
                     if (dens <= 0) { continue; }
 
                     float tauStep = sigma * dens * dt;
-                    //光源側：区間の中央から上端までの鉛直の柱の光学的厚さ(雲マップの値は上まで同じとみなす。高さ方向は分布の積分の差)
-                    float above = sigma * cov * max(profileTop - CloudProfileIntegral(h), 0.0) * sunTauScale;
+                    //光源側：区間の中央からその柱の雲頂までの鉛直の光学的厚さ(雲マップの値は上まで同じとみなす。高さ方向は分布の積分の差)
+                    float above = sigma * cov * max(CloudProfileIntegral(col.y, col) - CloudProfileIntegral(h, col), 0.0) * sunTauScale;
                     float3 inScatter = 0;
                     [unroll]
                     for (int k2 = 0; k2 < MAX_LIGHT_SOURCE; k2++)
@@ -414,7 +517,7 @@
                         inScatter += lightIn[k2] * exp(-min(above / max(cosSunR[k2], CLOUD_MIN_COS_SUN), MAX_EXPONENT));
                     }
                     //環境光：雲の下側ほど弱い(上から来る空の光が雲を通る分)
-                    float hFrac = saturate((h - _CloudShape.x) / max(thick, 1e-3));
+                    float hFrac = saturate((h - col.x) / max(col.y - col.x, 1e-3));
                     inScatter += ambient * (0.5 + 0.5 * hFrac);
 
                     float a = 1.0 - exp(-min(tauStep, MAX_EXPONENT));
@@ -425,10 +528,14 @@
                 //2D：殻の中央の高さで雲マップを 1 回読み、区間の長さ × 平均の消散係数を光学的厚さにする
                 {
                     float m = tex2Dlod(_CloudMap, float4(uvR, 0, lod)).a;
-                    float cov = CloudCoverage(m) * (1.0 - smoothstep(0.6 * maxDist, maxDist, tR));
-                    float tauPath = sigma * (thickEff / thick) * cov * (tE - tS);
-                    //光源側：殻の中央から上端までの平均の光学的厚さ
-                    float above = 0.5 * max(_CloudCover.z, 0.0) * cov * sunTauScale;
+                    float covMap = CloudCoverage(m, lod);
+                    float cov = covMap * (1.0 - smoothstep(0.6 * maxDist, maxDist, tR));
+                    //柱の形はボリューメトリックと同じ(雲頂が低い柱ほど光学的厚さが小さい)。平均の消散係数 = σ × 柱の分布の積分 / 殻の厚さ
+                    float4 col = CloudColumn(covMap, uvR, lod);
+                    float colInt = CloudProfileIntegral(col.y, col);
+                    float tauPath = sigma * (colInt / thick) * cov * (tE - tS);
+                    //光源側：柱の中央から雲頂までの平均の光学的厚さ
+                    float above = 0.5 * sigma * colInt * cov * sunTauScale;
                     float3 inScatter = 0;
                     [unroll]
                     for (int k2 = 0; k2 < MAX_LIGHT_SOURCE; k2++)

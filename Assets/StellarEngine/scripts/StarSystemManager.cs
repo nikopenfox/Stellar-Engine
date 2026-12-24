@@ -5032,6 +5032,7 @@ public class StarSystemManager : UdonSharpBehaviour
     [HideInInspector] public Vector4[] scatter_cloud; //rgb 単一散乱アルベド ω・a HG の g
     [HideInInspector] public Vector4[] light_cloud; //x 等方散乱の割合・y 環境光の倍率・z 最大の距離(km)
     [HideInInspector] public Vector2[] wind_cloud; //風の速度(km/s。ワールドの x, z)
+    [HideInInspector] public Vector4[] form_cloud; //雲頂の形。x roundness(0〜1)・y フラクタルノイズの強さ(0〜1)・z ノイズの大きさ(km)
     private int cloud_current = -1; //今の雲の番号(-1 は雲なし)
     private int cloud_modePrev = -1; //マテリアルのキーワードに最後に設定した描き方
 
@@ -6663,6 +6664,9 @@ public class StarSystemManager : UdonSharpBehaviour
         cloudMaterialBlock.SetVector("_CloudScatter", scatter_cloud[c]);
         Vector4 light = light_cloud[c];
         cloudMaterialBlock.SetVector("_CloudLight", light);
+        //雲頂の形(再インポート前で配列がなければ、roundness 0・ノイズなしの鉛直な柱 = 以前と同じ形)
+        Vector4 form = (form_cloud != null && c < form_cloud.Length) ? form_cloud[c] : new Vector4(0f, 0f, 1f, 0f);
+        cloudMaterialBlock.SetVector("_CloudForm", form);
         cloudMaterialBlock.SetFloat("_CloudSteps", Mathf.Clamp(cloudSteps, CLOUD_STEPS_MIN, CLOUD_STEPS_MAX));
         cloudMaterialBlock.SetFloat("_CloudFade", jump_atmFade);
         //明るさは空の散乱光と同じ尺度(物理モードの LUT の明るさ。消散層の散乱光の _ScatterBrightness と同じ考え方)
