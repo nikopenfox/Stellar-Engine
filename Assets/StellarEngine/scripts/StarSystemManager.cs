@@ -913,7 +913,10 @@ public class StarSystemManager : UdonSharpBehaviour
             int to = (obs_body_name == null || obs_body_name == "") ? -1 : FindPlanetIndex(obs_body_name);
 
             bool isStarted = false;
-            if (isUseJump && !isFirst && !jump_isSkipNext && to != -1) { isStarted = StartJump(from, to); }
+            bool isTryJump = isUseJump && !isFirst && !jump_isSkipNext && to != -1;
+            if (isTryJump) { isStarted = StartJump(from, to); }
+            //同期で始まるはずのジャンプが始められなかったとき(出発点が別の星系・目的の天体の中にいる など)
+            if (isTryJump && !isStarted && jump_isRemote) { Debug.Log("StE_Sync: 受信したジャンプを始められないので一瞬で移動します (出発 " + from + " → 目的 " + to + "・星系 " + curSystem + ")"); }
             if (!isStarted) { LandOn(to); }
             jump_isSkipNext = false;
             jump_pendingTime = 0f;
@@ -2018,6 +2021,10 @@ public class StarSystemManager : UdonSharpBehaviour
         onr_latitude = latitude;
         onr_longitude = longitude;
         onr_atmOpacity = atmOpacity;
+
+        //自分の状態を送ったので、次に受け取る値は初回ではない
+        //(オーナーだったプレイヤーは ApplySync を一度も通らないので、オーナーが移った後の最初のジャンプが初回扱いになり、一瞬で移動していた)
+        sync_isApplied = true;
     }
 
     public override void OnDeserialization()
@@ -2052,6 +2059,8 @@ public class StarSystemManager : UdonSharpBehaviour
             jump_isRemote = true;
             jump_isSkipNext = !isJumpPending;
             jump_pendingTime = isJumpPending ? (float)jumpElapsed : 0f;
+            Debug.Log("StE_Sync: 天体の変更を受信 " + obs_body_name_prev + " → " + obs_body_name + " ジャンプ " + (isJumpPending ? "する" : "しない")
+                + " (isUseJump " + isUseJump + "・初回 " + isFirstSync + "・オーナーがジャンプ中 " + onr_isJump + "・経過 " + jumpElapsed.ToString("F2") + " 秒 / " + jumpDuration + " 秒)");
         }
         int syncBodyIndex = (obs_body_name == null || obs_body_name == "") ? -1 : FindPlanetIndex(obs_body_name);
         if (syncBodyIndex == -1)
