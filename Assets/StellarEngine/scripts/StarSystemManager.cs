@@ -5069,7 +5069,7 @@ public class StarSystemManager : UdonSharpBehaviour
     [HideInInspector] public Vector4[] shape_cloud; //x 下端・y 上端・z 下側の縁・w 上側の縁(km、海抜0基準)
     [HideInInspector] public Vector4[] cover_cloud; //x 被覆率・y 境界の幅・z 鉛直の光学的厚さ・w 雲マップ 1 枚の大きさ(km)
     [HideInInspector] public Vector4[] scatter_cloud; //rgb 単一散乱アルベド ω・a HG の g
-    [HideInInspector] public Vector4[] light_cloud; //x 等方散乱の割合・y 環境光の倍率・z 最大の距離(km)
+    [HideInInspector] public Vector4[] light_cloud; //x 等方散乱の割合・y 環境光の倍率・z 最大の距離(km)・w 雲頂の高さを決める模様の大きさ(km。0 でぼかさない)
     [HideInInspector] public Vector2[] wind_cloud; //風の速度(km/s。ワールドの x, z)
     [HideInInspector] public Vector4[] detail_cloud; //高さによる模様の変化。x スライスの高さ(km。0 で使わない)・y 細部の細かさ(雲マップに対する倍率)・z 削る強さ・w 縁に寄せる度合い
     [HideInInspector] public Vector4[] form_cloud; //雲頂の形。x roundness(0〜1)・y フラクタルノイズの強さ(0〜1)・z ノイズの大きさ(km)
