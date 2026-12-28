@@ -14,6 +14,26 @@ float _UdonStE_WhiteKnee; //上限へ圧縮し始める明るさ(最大成分)
 float _UdonStE_OutputMax; //最終的な明るさの上限
 float _UdonStE_WhiteOut; //明順応限界を超えた度合い(0〜1)。0なら色を保ったまま上限へ圧縮し、1で白に潰れる
 float _UdonStE_BloomMax; //にじみ(光芒・PSF・回折スパイク)の明るさの上限
+float4 _UdonStE_Horizon; //地平線：x 地平線の仰角の sin(観測者が高いほど負)、y 1 で有効(Manager の UpdateHorizonGlobal)
+
+//地平線より下(視線が地面・見えない底に当たる所)の天体を隠す。地平線は空(StEAtmosphere)と同じ球の地面で、ワールドの上が天頂
+//視線の向き dirW(ワールド。正規化しなくてよい)が地平線より上にある割合。境目は画素の幅でぼかす(フラグメント用。fwidth を使うので分岐の外で呼ぶ)
+float StE_HorizonMask(float3 dirW)
+{
+    float y = normalize(dirW).y;
+    float w = max(fwidth(y), 1e-6);
+    float m = saturate((y - _UdonStE_Horizon.x) / w + 0.5);
+    return _UdonStE_Horizon.y > 0.5 ? m : 1.0;
+}
+
+//中心の向き dirW・角半径 angRadius(rad)の円盤が地平線より上に出ている割合の近似(頂点シェーダー用。Manager の CalcExposureness と同じ一次式)
+float StE_HorizonVisibility(float3 dirW, float angRadius)
+{
+    if (_UdonStE_Horizon.y < 0.5) { return 1.0; }
+    float e = asin(clamp(normalize(dirW).y, -1.0, 1.0));
+    float eh = asin(clamp(_UdonStE_Horizon.x, -1.0, 1.0));
+    return saturate((e - eh) / max(2.0 * angRadius, 1e-4) + 0.5);
+}
 
 //感度とプルキンエ現象(線形の処理なので、加算で重ねても合計に掛けたのと同じ)
 float3 StE_ObserverColor(float3 c)

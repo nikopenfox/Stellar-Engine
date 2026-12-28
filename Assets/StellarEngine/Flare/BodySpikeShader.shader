@@ -58,6 +58,7 @@
         {
             float2 px : TEXCOORD0; //中心からの位置(画面ピクセル) × pull。フラグメントで pull で割る
             float pull : TEXCOORD1; //頂点を引き寄せた倍率(StE_PullToDistance)
+            float vis : TEXCOORD2; //天体が地平線より上に出ている割合(StE_HorizonVisibility)
             float4 vertex : SV_POSITION;
             UNITY_VERTEX_OUTPUT_STEREO
         };
@@ -111,6 +112,10 @@
             rawDepth = 1.0 - rawDepth; //1が最近傍にそろえる
             #endif
             bool isVisible = isActive && (!isOnScreen || rawDepth < _occlusionDepth);
+            //地平線：沈んだ分だけ暗くし、沈み切ったら描かない(発光源が隠れれば光条も出ない)
+            float3 dirW = mul(unity_ObjectToWorld, float4(0, 0, 0, 1)).xyz - _WorldSpaceCameraPos;
+            float vis = StE_HorizonVisibility(dirW, _bodyAngularRadius);
+            isVisible = isVisible && vis > 0;
 
             //隠れているときは頂点を1点にまとめる(面積0になり描かれない)
             center += isVisible ? (uv.x * right + uv.y * up) * halfPx * pixelToView : float3(0, 0, 0);
@@ -119,6 +124,7 @@
             float pull = StE_PullToDistance(center, dist);
             o.px = uv * halfPx * pull;
             o.pull = pull;
+            o.vis = vis;
             o.vertex = mul(UNITY_MATRIX_P, float4(center, 1.0));
             return o;
         }
@@ -152,7 +158,7 @@
                 float fade = saturate(1.0 - along / max(_spikeLength, 1e-3));
                 float spike = exp(-(across * across) / (w * w)) * fade * fade * step(0.0, along) * _spikeIntensity;
 
-                return float4(StE_ObserverBloom(_Color.rgb * spike), 1.0);
+                return float4(StE_ObserverBloom(_Color.rgb * spike * i.vis), 1.0);
             }
             ENDCG
         }
@@ -206,7 +212,7 @@
             #ifdef _USE_PSF
                 float2 q = i.px / i.pull / max(_psfSize, 1e-3); //PSFの半径を1とした座標
                 float3 psf = tex2D(_observerPSF, q * 0.5 + 0.5).rgb * _psfIntensity;
-                return float4(SaturatePSF(_Color.rgb * psf), 1.0);
+                return float4(SaturatePSF(_Color.rgb * psf * i.vis), 1.0);
             #else
                 return float4(0, 0, 0, 1);
             #endif

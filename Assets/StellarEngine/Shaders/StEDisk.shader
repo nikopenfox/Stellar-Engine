@@ -479,6 +479,7 @@ Shader "StellarEngine/StEDisk"
         float3 boxScale = float3(2 * _DiskShape.y, 2 * meshHalf, 2 * _DiskShape.y);
         float3 camW = _WorldSpaceCameraPos;
         float3 dirW = normalize(i.worldPos - camW);
+        float hMask = StE_HorizonMask(dirW); //地平線より下は描かない(分岐の外で求める)
         float3 ro = mul(unity_WorldToObject, float4(camW, 1)).xyz * boxScale;
         float3 rdO = mul((float3x3)unity_WorldToObject, dirW) * boxScale;
         float rdLen = length(rdO); // 円盤の座標での、ワールドの 1 単位の長さ
@@ -530,7 +531,7 @@ Shader "StellarEngine/StEDisk"
             S *= Lum(tg);
         }
         float3 c = S > 1e-30 ? L * (LogScaling(S) / S) : 0;
-        o.col = float4(StE_ObserverOutput(c * _DiskExposure * _DiskTint.rgb), 0);
+        o.col = float4(StE_ObserverOutput(c * _DiskExposure * _DiskTint.rgb) * hMask, 0);
         return o;
     }
 

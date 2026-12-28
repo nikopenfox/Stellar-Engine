@@ -190,6 +190,9 @@ Shader "Custom/CelestialRenderer_New"
 
             fixed4 frag (v2f i, out float outDepth : SV_Depth) : SV_Target
             {
+                //地平線より下は描かない(深度も書かないので、後から描く空の地面・奥の天体を隠さない)
+                float hMask = StE_HorizonMask(i.worldPos - _WorldSpaceCameraPos);
+                clip(hMask - 1e-3);
                 float3 normal = normalize(i.worldNormal);
                 float ndotv = saturate(dot(normal, i.worldViewDir));
 
@@ -257,7 +260,7 @@ Shader "Custom/CelestialRenderer_New"
                 outDepth = _orderedDepth > 0 ? _orderedDepth
                                                 : i.vertex.z / i.vertex.w * _customDepthMul;
                 //観測者の見え方。Blend SrcAlpha One なので、アルファを掛けた色に掛けてアルファを1にする(合成の結果は同じ)
-                return float4(StE_ObserverOutput(tex.rgb * tex.a), 1.0);
+                return float4(StE_ObserverOutput(tex.rgb * tex.a) * hMask, 1.0);
             }
             ENDCG
         }
@@ -337,6 +340,8 @@ Shader "Custom/CelestialRenderer_New"
             fixed4 frag (v2f i, out float outDepth : SV_Depth) : SV_Target
             {
                 float3 dir = normalize(i.worldPos - _WorldSpaceCameraPos);
+                float hMask = StE_HorizonMask(dir); //地平線より下は描かない
+                clip(hMask - 1e-3);
                 float3 up;
                 float h0;
                 StE_PlanetObserver(dir, i.center, i.radiusW, up, h0);
@@ -348,7 +353,7 @@ Shader "Custom/CelestialRenderer_New"
                 outDepth = _orderedDepth > 0 ? _orderedDepth + _orderedDepthAtmOffset
                                              : i.vertex.z / i.vertex.w * _customDepthMul;
                 //観測者の見え方。Blend SrcAlpha One なので、アルファを1にする
-                return float4(StE_ObserverOutput(col), 1.0);
+                return float4(StE_ObserverOutput(col) * hMask, 1.0);
             }
             ENDCG
         }

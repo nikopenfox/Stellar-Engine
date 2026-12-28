@@ -50,6 +50,7 @@ Shader "Custom/SunRenderer"
             {
                 float2 uv : TEXCOORD0;
                 UNITY_FOG_COORDS(1)
+                float3 worldPos : TEXCOORD2;
                 float4 vertex : SV_POSITION;
             };
 
@@ -62,17 +63,20 @@ Shader "Custom/SunRenderer"
                 v2f o;
                 o.vertex = UnityObjectToClipPos(v.vertex);
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
+                o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 UNITY_TRANSFER_FOG(o,o.vertex);
                 return o;
             }
 
             fixed4 frag (v2f i, out float outDepth : SV_Depth) : SV_Target
             {
-                
+                //地平線より下は描かない(深度も書かない)
+                float hMask = StE_HorizonMask(i.worldPos - _WorldSpaceCameraPos);
+                clip(hMask - 1e-3);
                 fixed4 col = tex2D(_MainTex, i.uv);
                 // apply fog
                 fixed3 rgb = col.rgb * _Color.rgb * (_emissive.rgb * _intensity);
-                float4 tex = float4(StE_ObserverOutput(rgb), 1.0);
+                float4 tex = float4(StE_ObserverOutput(rgb) * hMask, 1.0);
                 //If render order is set, use the render-order depth value for the whole body
                 outDepth = _orderedDepth > 0 ? _orderedDepth
                                                 : i.vertex.z / i.vertex.w * _customDepthMul;

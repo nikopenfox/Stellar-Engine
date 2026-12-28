@@ -36,6 +36,7 @@ public class StarSystemManager : UdonSharpBehaviour
     [Header("設定")]
     [SerializeField] private bool isRealTimeMode;
     [SerializeField, Range(0f, 10f), Tooltip("視直径(分角)がこれ以下の天体はメッシュを描画しない (0で常に描画)")] private float meshCullDiameter = 1f;
+    [SerializeField, Tooltip("地平線より下の天体を隠す(シェーダーで画素ごとに隠し、完全に沈んだ天体はメッシュを描かない)。地平線は空(StEAtmosphere)の地面で、観測者が高いほど下がる")] private bool isUseHorizonMask = true;
     [SerializeField] private float updateInterval, lightUpdateInterval; //何秒ごとに更新するか
     private float time, L_time;
 
@@ -1305,7 +1306,7 @@ public class StarSystemManager : UdonSharpBehaviour
             float airmass = (float)CalcAirMass(height_star[i], diameterDeg, false);
             Vector3 trans = atm_isValid ? CalcStETransmittance(height_star[i]) : Vector3.one;
             float surfaceFlux = CalcSurfaceFlux(obsFlux_star_vis[i], airmass, trans);
-            float exposureness = jump_isSpace ? 1f : CalcExposureness(height_star_angle[i], diameterDeg, 0f);
+            float exposureness = jump_isSpace ? 1f : CalcExposureness(height_star_angle[i], diameterDeg, GetHorizonDeg());
             obsFlux_star_surface[i] = Mathf.Lerp(surfaceFlux * atmOpacity * atmOpacity, surfaceFlux, exposureness);
 
             Color col = ObsTempToColor((float)teff_star[i]) * GetAtmReddening(airmass, trans);
@@ -2527,11 +2528,14 @@ public class StarSystemManager : UdonSharpBehaviour
     }
 
     //視直径(度)がmeshCullDiameter(分角)以下ならメッシュの描画を止める。状態が変わったときだけ切り替える
-    private void SetMeshVisible(MeshRenderer mesh, float appDiameterDeg)
+    private void SetMeshVisible(MeshRenderer mesh, float appDiameterDeg, float heightDeg)
     {
         if (mesh == null) { return; }
 
         bool isVisible = !(appDiameterDeg * 60f <= meshCullDiameter); //NaN(天体の内側など)は描画する側に倒す
+        //地平線より下に沈み切った天体は描かない(上端 = 高度 + 角半径。大気のハローの分の余裕を見て角半径を 1.2 倍にする。
+        //かかっている途中はシェーダーの StE_HorizonMask が画素ごとに隠す)
+        if (isUseHorizonMask && horizon_isValid && heightDeg + 0.6f * appDiameterDeg < GetHorizonDeg()) { isVisible = false; }
         if (mesh.enabled != isVisible)
         {
             mesh.enabled = isVisible;
@@ -2542,6 +2546,7 @@ public class StarSystemManager : UdonSharpBehaviour
     {
         EnsureOcclusionArrays();
         UpdateAtmParams(); //地上の光の透過率を空(StEAtmosphere)と同じ大気で求めるため
+        UpdateHorizonGlobal(atm_h0);
         EnsurePointBlocks();
         EnsureTierArrays();
 
@@ -2635,8 +2640,13 @@ public class StarSystemManager : UdonSharpBehaviour
         //Asinは半径より近いと引数が1を超えてNaNになるので、Atanで求める(距離0なら180度)
         appDiameter_planet[i] = distance_planet[i] > 0 ? 2f * Mathf.Rad2Deg * Mathf.Atan((float)(rad_planet[i] / distance_planet[i])) : 180f;
 
-        //視直径が小さい惑星はメッシュを描画しない
-        SetMeshVisible(mesh_planet[i], (float)appDiameter_planet[i]);
+        //高度の計算(観測者→惑星)。メッシュを地平線で隠すかに使うので先に求める
+        Vector3 otp = positionRelative_planet[i].normalized;
+        height_planet[i] = Vector3.Dot(surfaceVec, otp);
+        height_planet_angle[i] = (180 / Mathf.PI) * Mathf.Asin(Mathf.Clamp(height_planet[i], -1f, 1f)); //内積は誤差で1を超えることがある
+
+        //視直径が小さい惑星・地平線の下に沈み切った惑星はメッシュを描画しない
+        SetMeshVisible(mesh_planet[i], (float)appDiameter_planet[i], (float)height_planet_angle[i]);
 
         var distCor = (float)distUnity / distance_planet[i]; //距離正規化のための補正値
 
@@ -2653,11 +2663,6 @@ public class StarSystemManager : UdonSharpBehaviour
 
         tr.rotation = view_rotation_planetUnity[i];
         SetBodyFrame(i);
-
-        //高度の計算(観測者→惑星)
-        Vector3 otp = positionRelative_planet[i].normalized;
-        height_planet[i] = Vector3.Dot(surfaceVec, otp);
-        height_planet_angle[i] = (180 / Mathf.PI) * Mathf.Asin(Mathf.Clamp(height_planet[i], -1f, 1f)); //内積は誤差で1を超えることがある
     }
 
     /// <summary>
@@ -2698,7 +2703,7 @@ public class StarSystemManager : UdonSharpBehaviour
         ProfileAdd(PROF_SUB_TRANS, profSub);
         //大気密度による地平線下での散乱強さ
         float scatterDensity = atmOpacity * atmOpacity;
-        float exposureness = jump_isSpace ? 1f : CalcExposureness(height_planet_angle[i], appDiameter_planet[i], 0f); //大気の外では地平線に隠れない
+        float exposureness = jump_isSpace ? 1f : CalcExposureness(height_planet_angle[i], appDiameter_planet[i], GetHorizonDeg()); //大気の外では地平線に隠れない
         //位相を掛ける前の地表の放射束(満ちているときの値。メッシュの表面輝度 L_flux_light に使う)
         //位相で割り戻すと、輝面比 0(三日月の先)で 0 になり、夜面の惑星照までメッシュごと消えるので、先に求めてから位相を掛ける(大気の減光は放射束に比例)
         float surfaceFluxFull = CalcSurfaceFlux(flux, airmass, trans);
@@ -3074,6 +3079,7 @@ public class StarSystemManager : UdonSharpBehaviour
     {
         EnsureOcclusionArrays();
         UpdateAtmParams(); //地上の光の透過率を空(StEAtmosphere)と同じ大気で求めるため
+        UpdateHorizonGlobal(atm_h0);
         EnsurePointBlocks();
 
         for (int i = curStarStart; i < curStarEnd; i++)
@@ -3100,8 +3106,6 @@ public class StarSystemManager : UdonSharpBehaviour
             float starDiameterDeg = starDist > 0 ? 2f * Mathf.Rad2Deg * Mathf.Atan((float)rad_star[i] / starDist) : 180f;
             appDiameter_star[i] = starDiameterDeg;
 
-            //視直径が小さい恒星はメッシュを描画しない
-            SetMeshVisible(mesh_star[i], starDiameterDeg);
 
 
             var scaledAuPos = positionRelative_star[i] / (float)scaledAU;
@@ -3123,6 +3127,9 @@ public class StarSystemManager : UdonSharpBehaviour
             height_star_angle[i] = (180 / Mathf.PI) * Mathf.Asin(Mathf.Clamp(height_star[i], -1f, 1f)); //内積は誤差で1を超えることがある
             //Debug.Log("ots: " + ots + " surface: " + surfaceVec);
 
+            //視直径が小さい恒星・地平線の下に沈み切った恒星はメッシュを描画しない
+            SetMeshVisible(mesh_star[i], starDiameterDeg, (float)height_star_angle[i]);
+
             var airmass = CalcAirMass(height_star[i], appDiameter_star[i], false);
             double profSub = ProfileNow();
             Vector3 trans = atm_isValid ? CalcStETransmittance((float)height_star[i]) : Vector3.one; //空と同じ大気での透過率
@@ -3130,7 +3137,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
             //大気密度による地平線下での散乱強さ
             float scatterDensity = atmOpacity * atmOpacity;
-            float exposureness = jump_isSpace ? 1f : CalcExposureness(height_star_angle[i], appDiameter_star[i], 0f); //大気の外では地平線に隠れない
+            float exposureness = jump_isSpace ? 1f : CalcExposureness(height_star_angle[i], appDiameter_star[i], GetHorizonDeg()); //大気の外では地平線に隠れない
             float surfaceFlux = CalcSurfaceFlux(obsFlux_star_vis[i], airmass, trans);
 
             obsFlux_star_surface[i] = Mathf.Lerp(surfaceFlux * scatterDensity, surfaceFlux, exposureness);
@@ -4450,9 +4457,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
 
         //観測者の高さ(/H、底から)。固体表面なら海抜0より下は海抜0、それ以外は底まで下がれる
-        float camY = GetSkyObserverY(sky);
-        float alt = (camY - sky.GetFloat("_SeaLevelY")) * sky.GetFloat("_AltitudeScale") * 0.001f / atm_H;
-        atm_h0 = Mathf.Max(0f, alt + atm_floorH);
+        atm_h0 = CalcSkyObserverH0(sky, GetSkyObserverY(sky));
 
         //観測者から天頂・水平方向の空気の量(光源によらないので、ここで1回だけ求める。EstimateSkyLuminance・EstimateLayerScatter が使う)
         atm_colZenith = ChapmanColumn(atm_X, atm_h0, 1f);
@@ -4729,7 +4734,8 @@ public class StarSystemManager : UdonSharpBehaviour
     private float CalcExposureness(double height, double diameter, double horizonHeight)
     {
         //視直径0(半径0)で0除算にならないよう下限を付ける
-        return Mathf.Clamp01((float)height  / Mathf.Max((float)diameter, MIN_DIAMETER_DEG) + 0.5f);
+        //地平線(horizonHeight 度。観測者が高いほど下がる)より上に出ている割合
+        return Mathf.Clamp01((float)(height - horizonHeight) / Mathf.Max((float)diameter, MIN_DIAMETER_DEG) + 0.5f);
     }
 
     //寄与度 r を dynamicRange で強調した値(0〜100)。r=0 で dynamicRange>0 のとき 0×∞ でNaNになるのを避ける
@@ -4915,6 +4921,11 @@ public class StarSystemManager : UdonSharpBehaviour
 
     //シェーダーのグローバル変数(Udon から設定できるのは _Udon で始まる名前だけ)
     private bool obs_isPropInit;
+    private float horizon_sin; //地平線の仰角の sin(観測者が高いほど負。UpdateHorizonGlobal)
+    private bool horizon_isValid; //地平線がある(StEAtmosphere の大気の中)
+    private bool horizon_isPropInit, horizon_isGlobalSet;
+    private int horizonProp;
+    private Vector4 horizon_prevGlobal;
     private int obsProp_enable, obsProp_gain, obsProp_scotopic, obsProp_scotopicTint, obsProp_whiteKnee, obsProp_outputMax, obsProp_bloomMax, obsProp_whiteOut;
     private float obs_whiteOut; //明順応限界を超えた度合い(0〜1。シェーダーで白に寄せる量)
     private const float LN10 = 2.30258509f;
@@ -5940,6 +5951,41 @@ public class StarSystemManager : UdonSharpBehaviour
         sky_prevObserverY = y;
         sky.SetFloat("_UseObserverY", 1f);
         sky.SetFloat("_ObserverY", y);
+        //地平線も観測者の高さに合わせる(天体の更新を待たない)
+        if (atm_isValid) { UpdateHorizonGlobal(CalcSkyObserverH0(sky, y)); }
+    }
+
+    //空の観測者の高さ(/H、見えない底から)。固体表面なら海抜0より下は海抜0、それ以外は底まで下がれる(atm_H・atm_floorH は UpdateAtmParams の値)
+    private float CalcSkyObserverH0(Material sky, float y)
+    {
+        float alt = (y - sky.GetFloat("_SeaLevelY")) * sky.GetFloat("_AltitudeScale") * 0.001f / atm_H;
+        return Mathf.Max(0f, alt + atm_floorH);
+    }
+
+    /// <summary>
+    /// 地平線(空の地面・見えない底の球に接する向き)の仰角を求め、シェーダーのグローバル変数 _UdonStE_Horizon(Shaders/StEObserver.cginc)に渡す。
+    /// x：仰角の sin = −√(h0 (2X + h0)) / (X + h0)(桁落ちしない形)、y：1 で天体を地平線で隠す(isUseHorizonMask・StEAtmosphere の大気の中・大気の外にいない)
+    /// </summary>
+    private void UpdateHorizonGlobal(float h0)
+    {
+        horizon_isValid = atm_isValid && !jump_isSpace;
+        horizon_sin = horizon_isValid && h0 > 0f ? -Mathf.Sqrt(h0 * (2f * atm_X + h0)) / (atm_X + h0) : 0f;
+        if (!horizon_isPropInit)
+        {
+            horizonProp = VRCShader.PropertyToID("_UdonStE_Horizon");
+            horizon_isPropInit = true;
+        }
+        Vector4 v = new Vector4(horizon_sin, horizon_isValid && isUseHorizonMask ? 1f : 0f, 0f, 0f);
+        if (horizon_isGlobalSet && v == horizon_prevGlobal) { return; }
+        horizon_isGlobalSet = true;
+        horizon_prevGlobal = v;
+        VRCShader.SetGlobalVector(horizonProp, v);
+    }
+
+    //地平線の仰角(度)。地平線がなければ 0(従来どおり)
+    private float GetHorizonDeg()
+    {
+        return horizon_isValid ? Mathf.Rad2Deg * Mathf.Asin(Mathf.Clamp(horizon_sin, -1f, 1f)) : 0f;
     }
 
     //空の観測者の高さ(ワールドの y)。ジャンプ中は高度 jump_altKm を _AltitudeScale で y に直して足す

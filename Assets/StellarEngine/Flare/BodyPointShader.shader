@@ -53,6 +53,7 @@
         {
             float2 q : TEXCOORD0; //中心からの位置(光点・光芒それぞれの半径を1とした値) × pull。フラグメントで pull で割る
             float pull : TEXCOORD1; //頂点を引き寄せた倍率(StE_PullToDistance)
+            float vis : TEXCOORD2; //天体が地平線より上に出ている割合(StE_HorizonVisibility)
             float4 vertex : SV_POSITION;
             UNITY_VERTEX_OUTPUT_STEREO
         };
@@ -96,10 +97,15 @@
             v2f o;
             UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
             float2 uv = v.uv * 2.0 - 1.0;
+            //地平線より下に沈んだ分だけ暗くし、沈み切ったら描かない(光点・光芒は天体全体の見えている割合で決める)
+            float3 dirW = mul(unity_ObjectToWorld, float4(0, 0, 0, 1)).xyz - _WorldSpaceCameraPos;
+            float vis = StE_HorizonVisibility(dirW, _bodyAngularRadius);
+            isVisible = isVisible && vis > 0;
             center += isVisible ? (uv.x * right + uv.y * up) * quadHalf : float3(0, 0, 0);
             float pull = StE_PullToDistance(center, dist);
             o.q = uv * pull;
             o.pull = pull;
+            o.vis = vis;
             o.vertex = mul(UNITY_MATRIX_P, float4(center, 1.0));
             return o;
         }
@@ -138,7 +144,7 @@
                 float pointLight = (core + brightPoint) * saturate(1.0 - pr2) * _pointIntensity; //縁で0にする(四角く切れるのを防ぐ)
 
                 outDepth = OrderedDepth(i.vertex);
-                return float4(StE_ObserverOutput(_Color.rgb * pointLight), 1.0);
+                return float4(StE_ObserverOutput(_Color.rgb * pointLight * i.vis), 1.0);
             }
             ENDCG
         }
@@ -169,7 +175,7 @@
                 float glare = exp(-x / max(_glareFalloff, 1e-3)) * (1.0 - x) * (1.0 - x) * _glareIntensity;
 
                 outDepth = OrderedDepth(i.vertex);
-                return float4(StE_ObserverBloom(_Color.rgb * glare), 1.0);
+                return float4(StE_ObserverBloom(_Color.rgb * glare * i.vis), 1.0);
             }
             ENDCG
         }
