@@ -20,7 +20,7 @@ MonoBehaviour:
   softTop: 1
   coverage: 0.5
   edgeWidth: 0.2
-  opticalDepth: 2000
+  opticalDepth: 20
   roundness: 0.6
   topNoise: 0
   topNoiseSize: 4
@@ -34,7 +34,7 @@ MonoBehaviour:
   bakedMap: {fileID: 7648027149330481165}
   baked_map: {fileID: 2800000, guid: 6c310e85d4e08454cb47111121044bf9, type: 3}
   baked_hash: 86a3d1cb98d76ae7ee17d69b3fe4e7d2
-  baked_version: 1
+  baked_version: 2
 --- !u!28 &7648027149330481165
 Texture2D:
   m_ObjectHideFlags: 0
@@ -68,7 +68,7 @@ Texture2D:
   m_TextureSettings:
     serializedVersion: 2
     m_FilterMode: 2
-    m_Aniso: 1
+    m_Aniso: 16
     m_MipBias: 0
     m_WrapU: 0
     m_WrapV: 0
