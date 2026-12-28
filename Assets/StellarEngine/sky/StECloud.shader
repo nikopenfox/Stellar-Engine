@@ -466,6 +466,19 @@
                 return saturate((m - a) / max(2.0 * spread, 1e-4));
             }
 
+            //読んだ範囲(値は m ± spread に一様に分布するとみなす)の、雲の中心からの度合い r = (x - (1 - 被覆率)) / 被覆率 の平均(閾値より下は 0)。
+            //雲の中の密度にこれ / 雲のある割合 を掛け、薄い所は中身も薄くする(被覆率の smoothstep は境界の幅を越えるとすぐ 1 に張り付くので、
+            //それだけでは雲マップの値が閾値をわずかに超えた薄い所も中身が濃く、雲頂が高い所まで膜のように残った)。
+            //値 m の 1 点ではなく範囲の平均にするのは、遠くで読んだ範囲の平均が閾値を下回っても、範囲の中の雲の濃さを残すため
+            float CloudMargin(float m, float spread)
+            {
+                float lo = 1.0 - _CloudCover.x;
+                float s = max(spread, 1e-4);
+                float a = max(m + s - lo, 0.0);
+                float b = max(m - s - lo, 0.0);
+                return 0.5 * (a * a - b * b) / (2.0 * s) / max(_CloudCover.x, 1e-3);
+            }
+
             //値が mA → mB を一定の割合で動くとみなした、雲のある割合の平均
             float CloudFractionAvg(float mA, float mB, float spread)
             {
@@ -582,8 +595,10 @@
                     float4 c = tex2Dlod(_CloudMap, float4(uvT, 0, lod));
                     float m = c.a;
                     float m2 = _CloudForm.w > 0.5 ? c.g : m * m;
-                    float cov = CloudCoverage(m, CloudSpread(m, m2, lod));
+                    float spr = CloudSpread(m, m2, lod);
+                    float cov = CloudCoverage(m, spr);
                     if (cov <= 0) { continue; }
+                    cov *= saturate(CloudMargin(m, spr) / max(CloudFraction(m, spr), 1e-4)); //薄い所は中身も薄い
                     //柱の形は雲頂のノイズを省く(光路の区間の間隔までぼかして読むので、ノイズの細かいオクターブはほぼ平均になる。負荷を抑える)
                     float4 col = CloudColumnNoNoise(m);
                     sum += cov * max(CloudProfileIntegral(hHi, col) - CloudProfileIntegral(hLo, col), 0.0);
@@ -832,6 +847,7 @@
                 float2 uva;
                 float ea; //ノイズで上下した上端
                 CloudSampleAt(ta, max(ta * gap, nearLen), dlnA, o3, dir, Rref, rObs, mu, hObs, pixAng, lodPerKm, maxDist, ha, ma, sa, ca, fa, uva, ea);
+                float ra = CloudMargin(ma, sa); //雲の中心からの度合い(高さで上がる閾値を引く前の値で求める)
                 ma -= CloudHeightShift(ha, ea); //高さで上がる閾値の分を引いた値で被覆率を求める
                 //区切りのずらし：画素ごとのブルーノイズで、内側の端点を区切り 1 つ分の幅(-0.5〜0.5)の中でずらす(全端点で同じ量なので順序は保つ)
                 float jit = 0.0;
@@ -866,6 +882,7 @@
                     float2 uvb;
                     float eb;
                     CloudSampleAt(tb, max(tb * gap, nearLen), lerp(dlnA, dlnE, fk), o3, dir, Rref, rObs, mu, hObs, pixAng, lodPerKm, maxDist, hb, mb, sb, cb, fb, uvb, eb);
+                    float rb = CloudMargin(mb, sb);
                     mb -= CloudHeightShift(hb, eb);
                     float cosB0 = lerp(cosN[0], cosF[0], saturate((tb - tS) * invSpan));
                     float tanB = cosB0 / max(sqrt(saturate(1.0 - cosB0 * cosB0)), 1e-3);
@@ -883,6 +900,7 @@
                     float covD = CloudCoverageAvg(ma, mb, spreadS); //読んだ範囲の密度の平均
                     float frac = max(CloudFractionAvg(ma, mb, spreadS), covD); //雲のある割合
                     float cov = frac > 0 ? covD / frac : 0.0; //雲のある所の密度
+                    cov *= frac > 0 ? saturate(0.5 * (ra + rb) / frac) : 0.0; //薄い所は中身も薄くする(雲の中の中心からの度合い。光源側の雲の量にも効く)
                     float cover = frac * (0.5 * (fa + fb)); //不透明度に掛ける割合(最大の距離の手前で消す分を含む)
                     //密度の高さ方向の分布はノイズで上下した層全体(上ほど細くするのは高さで上がる閾値が受け持つ)
                     float4 envS = CloudEnvelope(0.5 * (ea + eb));
@@ -901,6 +919,7 @@
                     ta = tb;
                     ha = hb;
                     ma = mb;
+                    ra = rb;
                     sa = sb;
                     fa = fb;
                     ca = cb;
@@ -957,6 +976,7 @@
                     float covD = CloudCoverage(m, spread); //読んだ範囲の密度の平均
                     float frac = max(CloudFraction(m, spread), covD); //雲のある割合
                     float cov = frac > 0 ? covD / frac : 0.0; //雲のある所の密度
+                    cov *= frac > 0 ? saturate(CloudMargin(m, spread) / frac) : 0.0; //薄い所は中身も薄くする
                     float cover = frac * (1.0 - smoothstep(0.6 * maxDist, maxDist, tR));
                     float colInt = CloudProfileIntegral(col.y, col);
                     float tauPath = sigma * (colInt / thick) * cov * (tE - tS);
