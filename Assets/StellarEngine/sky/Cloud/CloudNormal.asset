@@ -21,7 +21,7 @@ MonoBehaviour:
   coverage: 0.5
   edgeWidth: 0.2
   opticalDepth: 20
-  roundness: 0.6
+  roundness: 1
   topNoise: 1
   topNoiseSize: 4
   albedo: {x: 0.99, y: 0.99, z: 0.99}

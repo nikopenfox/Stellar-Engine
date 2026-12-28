@@ -105,7 +105,7 @@ Material:
     m_Ints: []
     m_Floats:
     - _AbsorbLayerCount: 1
-    - _AltitudeScale: 1000
+    - _AltitudeScale: 100
     - _AtmosphereThickness: 1.03
     - _Blend: 0
     - _Brightness: 1.6902828
@@ -144,7 +144,7 @@ Material:
     - _PlanetRadius: 7030
     - _ScaleHeight: 12
     - _ScatterBrightness: 1
-    - _SeaLevelY: 71
+    - _SeaLevelY: 10
     - _SmoothnessTextureChannel: 0
     - _SpecularHighlights: 1
     - _SrcBlend: 1
@@ -154,7 +154,7 @@ Material:
     - _SunSizeConvergence: 1
     - _SurfaceType: 0
     - _UVSec: 0
-    - _UseObserverY: 1
+    - _UseObserverY: 0
     - _ZWrite: 1
     - _customDepthMul: 0.001
     - _dayBlend: 1
