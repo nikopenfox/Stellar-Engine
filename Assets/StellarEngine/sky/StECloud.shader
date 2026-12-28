@@ -13,7 +13,8 @@
     //    (中央の 1 点で読むと、等比の区切りが平らな層では高さが一定の面に並ぶので、輪郭がその面ごとの段になり横方向の模様になっていた)。
     //    読む範囲は横(画素の大きさ)と縦(視線を上下に振ったときに端点が動く量・端点の間隔)の 2 つの軸で、tex2Dgrad の異方性フィルタで読む。
     //    被覆率の閾値(smoothstep)は、ミップで読んだ範囲の値のばらつき σ(焼き込んだ雲マップの G = 値の 2 乗の平均から √(G - R²))の分だけ幅を広げ、
-    //    範囲の中で雲になっている割合の近似にする(半精度の丸め誤差の分 CLOUD_HALF_VAR_EPS を引く)。ぼかしても輪郭が柔らかいまま残るので、小区間ごとにずれた模様がつながって層(ミルフィーユ)にならず、
+    //    範囲の中で雲になっている割合の近似にする(半精度の丸め誤差の分 CLOUD_HALF_VAR_EPS を引く)。
+    //    不透明度は「範囲の中の雲のある割合 f × (1 - e^(-τ × 密度の平均 / f))」(CloudFraction)。τ × 密度の平均 だと長い視線で縁がくっきりし直す。ぼかしても輪郭が柔らかいまま残るので、小区間ごとにずれた模様がつながって層(ミルフィーユ)にならず、
     //    平均の被覆も保たれるので遠く・水平に近い視線で雲が消えない(ぼかしてから閾値を掛けると輪郭がくっきりし直し、平均が閾値を下回ると消えていた)。
     //    焼き込んでいない雲マップ(_CloudForm.w = 0)は σ がわからないので、ミップの段数で幅を広げる(CLOUD_LOD_SPREAD)
     //    高さ方向の分布は smoothstep の積分の閉じた式(CloudProfileIntegral)で、小区間の両端の高さの間を正確に平均する
@@ -391,6 +392,35 @@
                 return saturate((SmoothstepIntegral(mB, a, w) - SmoothstepIntegral(mA, a, w)) / dm);
             }
 
+            //---- 読んだ範囲の中で雲のある割合 ----
+            //被覆率(CloudCoverage)は読んだ範囲の密度の平均。光学的厚さは τ × 被覆率 ではなく、
+            //「割合 f の所に密度 被覆率 / f の雲があり、残りは晴れ」として不透明度 = f (1 - e^(-τ × 被覆率 / f)) にする。
+            //τ × 被覆率 のままだと、浅い角度で視線が雲を通る距離が長いと被覆率 0.01 でも不透明になり、
+            //ぼかした輪郭が e^(-τ) でくっきりし直して画素より細い縁になり、視点を振るとちらついていた(2D は区間全体を 1 回で通すので最も強い)。
+            //値は m ± spread に一様に分布するとみなし、f は閾値(1 - 被覆率)を超える割合。spread = 0(近く)なら f = 1 で従来どおりの薄い縁
+            //∫_{-∞}^{x} saturate((y - a) / w) dy
+            float RampIntegral(float x, float a, float w)
+            {
+                float u = saturate((x - a) / w);
+                return 0.5 * w * u * u + max(x - (a + w), 0.0);
+            }
+
+            float CloudFraction(float m, float spread)
+            {
+                float a = 1.0 - _CloudCover.x - spread;
+                return saturate((m - a) / max(2.0 * spread, 1e-4));
+            }
+
+            //値が mA → mB を一定の割合で動くとみなした、雲のある割合の平均
+            float CloudFractionAvg(float mA, float mB, float spread)
+            {
+                float a = 1.0 - _CloudCover.x - spread;
+                float w = max(2.0 * spread, 1e-4);
+                float dm = mB - mA;
+                if (abs(dm) < 1e-4) { return saturate((0.5 * (mA + mB) - a) / w); }
+                return saturate((RampIntegral(mB, a, w) - RampIntegral(mA, a, w)) / dm);
+            }
+
             //雲マップを UV uv で読み、値 m・smoothstep の幅を広げる量 spread・柱の形 col を返す
             //gx, gy は読む範囲の 2 つの軸(UV)。tex2Dgrad で読み、細長い範囲は異方性フィルタに任せる(焼き込みの anisoLevel)
             //lod は長い方の軸のミップで、雲頂のフラクタルノイズ(フィルタされないので長い方に合わせる)と、焼き込んでいない雲マップの幅に使う
@@ -668,8 +698,12 @@
                     float dt = tb - ta;
                     float t = 0.5 * (ta + tb);
                     float4 colS = 0.5 * (ca + cb); //小区間の柱の形(両端の平均)
-                    float cov = CloudCoverageAvg(ma, mb, 0.5 * (sa + sb)) * (0.5 * (fa + fb));
-                    float dens = cov > 0 ? cov * CloudProfileAvg(ta, tb, ha, hb, rObs, mu, hObs, colS) : 0.0;
+                    float spreadS = 0.5 * (sa + sb);
+                    float covD = CloudCoverageAvg(ma, mb, spreadS); //読んだ範囲の密度の平均
+                    float frac = max(CloudFractionAvg(ma, mb, spreadS), covD); //雲のある割合
+                    float cov = frac > 0 ? covD / frac : 0.0; //雲のある所の密度
+                    float cover = frac * (0.5 * (fa + fb)); //不透明度に掛ける割合(最大の距離の手前で消す分を含む)
+                    float dens = (cov > 0 && cover > 0) ? cov * CloudProfileAvg(ta, tb, ha, hb, rObs, mu, hObs, colS) : 0.0;
                     //光源側：小区間の両端からその柱の雲頂までの鉛直の光学的厚さ(雲マップの値は上まで同じとみなす。高さ方向は分布の積分の差)
                     //被覆率・柱の形は密度と同じ小区間の値を使う。端点の被覆率を使うと、雲の縁の外にある端点は「上に雲がない」として
                     //日向の明るさになり、浅い角度で視点を振って端点が縁をまたぐたびに明るさが跳んで、ちらついていた
@@ -685,8 +719,9 @@
                     ca = cb;
                     if (dens <= 0) { continue; }
 
-                    float tauStep = sigma * dens * dt;
-                    float a = 1.0 - exp(-min(tauStep, MAX_EXPONENT));
+                    float tauStep = sigma * dens * dt; //雲のある所の光学的厚さ
+                    float aIn = 1.0 - exp(-min(tauStep, MAX_EXPONENT));
+                    float a = cover * aIn;
                     //光源側の光学的厚さは小区間の両端の間を直線とみなし、小区間の中の散乱光を解析的に積分する(StEDisk の体積描画と同じ)。
                     //光学的に厚い雲では散乱光のほとんどが光源側の表面の薄い層から来るので、中央の 1 点で光源側の減衰を読むと、
                     //どの小区間の中央が雲頂の近くに来るかで明るさが跳び、小区間の区切りに沿った水平な線になっていた
@@ -705,12 +740,12 @@
                     }
                     //環境光：雲の下側ほど弱い(上から来る空の光が雲を通る分。小区間の不透明度を掛ける)
                     float hFrac = saturate((hMid - colS.x) / max(colS.y - colS.x, 1e-3));
-                    inScatter += ambient * (0.5 + 0.5 * hFrac) * a;
+                    inScatter += ambient * (0.5 + 0.5 * hFrac) * aIn;
 
                     float w = trans * a;
                     wSum += w;
                     twSum += w * t;
-                    radiance += trans * albedo * StE_Finite(inScatter);
+                    radiance += trans * albedo * cover * StE_Finite(inScatter);
                     trans *= 1.0 - a;
                 }
                 //視線側の大気は、見えている雲の不透明度で重み付けした平均の距離で求める(手前の雲が奥の代表点のかすみで消えないように)
@@ -722,7 +757,10 @@
                     float m, spread;
                     float4 col;
                     CloudSampleMap(uvR, uvDx, uvDy, lod, m, spread, col);
-                    float cov = CloudCoverage(m, spread) * (1.0 - smoothstep(0.6 * maxDist, maxDist, tR));
+                    float covD = CloudCoverage(m, spread); //読んだ範囲の密度の平均
+                    float frac = max(CloudFraction(m, spread), covD); //雲のある割合
+                    float cov = frac > 0 ? covD / frac : 0.0; //雲のある所の密度
+                    float cover = frac * (1.0 - smoothstep(0.6 * maxDist, maxDist, tR));
                     float colInt = CloudProfileIntegral(col.y, col);
                     float tauPath = sigma * (colInt / thick) * cov * (tE - tS);
                     //光源側：柱の中央から雲頂までの平均の光学的厚さ
@@ -734,7 +772,7 @@
                         inScatter += lightN[k2] * exp(-min(above / max(cosN[k2], CLOUD_MIN_COS_SUN), MAX_EXPONENT));
                     }
                     inScatter += ambient * 0.75;
-                    float a = 1.0 - exp(-min(tauPath, MAX_EXPONENT));
+                    float a = cover * (1.0 - exp(-min(tauPath, MAX_EXPONENT)));
                     radiance = albedo * inScatter * a;
                     trans = 1.0 - a;
                 }
