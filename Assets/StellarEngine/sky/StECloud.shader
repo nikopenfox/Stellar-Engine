@@ -48,11 +48,12 @@
         _CloudScatter ("Scatter (albedo rgb, g)", Vector) = (0.99, 0.99, 0.99, 0.8)
         _CloudLight ("Light (isotropic, ambient, maxDist km, shape size km)", Vector) = (0.3, 1, 200, 0)
         _CloudForm ("Form (roundness, noise, noise size km, -)", Vector) = (0.6, 0.5, 4, 0) //雲頂の形(StarSystemManager が CloudAsset から設定する)
-        _CloudShadow ("Self Shadow (on, spacing km, -, -)", Vector) = (1, 1, 0, 0) //太陽方向の自己遮蔽(StarSystemManager の isUseCloudSelfShadow・cloudShadowSpacing)
+        _CloudShadow ("Self Shadow (on, spacing km, diffuse gain, -)", Vector) = (1, 1, 2, 0) //太陽方向の自己遮蔽・散乱して届く光の明るさ(StarSystemManager の isUseCloudSelfShadow・cloudShadowSpacing・cloudDiffuseGain)
         _CloudDetail ("Detail (noise size km, -, erosion, edge)", Vector) = (0, 0, 0, 2) //縁の侵食(StarSystemManager が CloudAsset から設定する)
         _CloudDetailTex ("Detail Noise 3D", 3D) = "" {} //縁の侵食の 3D ノイズ(StarSystemManager の cloudDetailNoise)
         _CloudNoise ("Blue Noise", 2D) = "black" {} //レイマーチングの区切りのずらし(StarSystemManager の cloudBlueNoise。ポイントフィルタ・リニア)
-        _CloudJitter ("Jitter", Float) = 0 //1 で _CloudNoise を使う
+        _CloudJitter ("Jitter", Float) = 0 //区切りをずらす量(0 で _CloudNoise を使わない)
+        _CloudJitterAnim ("Jitter Animate", Float) = 0 //1 でフレームごとにずらし方を変える
         _CloudWind ("Wind (offset x, z km, velocity x, z km/s)", Vector) = (0, 0, 0, 0)
         _CloudWindTime ("Wind Time", Float) = 0 //_CloudWind のずれを求めたときの _Time.y
         _CloudAmbient ("Ambient", Vector) = (0, 0, 0, 0)
@@ -132,7 +133,7 @@
             #define CLOUD_MIN_TRANS 0.005 //雲の透過率がこれを下回ったら積分を打ち切る
             #define CLOUD_SHADOW_TAPS 3 //自己遮蔽で光源の方向へ光路を分ける区間の数(1 区間目はその点の値、2 区間目以降で雲マップを読む)
             #define CLOUD_DIFFUSE_K 0.75 //雲の中を散乱しながら抜ける光の割合 T_d = 1 / (1 + K (1 - ωg) τ) の K(二流近似。StarSystemManager と揃える)
-            #define CLOUD_DIFFUSE_GAIN 2.0 //散乱して届く光源の光の明るさ(等方散乱の単一散乱に対する倍率 × cos(光源の天頂角)。StarSystemManager と揃える)
+            #define CLOUD_DIFFUSE_GAIN (_CloudShadow.z) //散乱して届く光源の光の明るさ(等方散乱の単一散乱に対する倍率 × cos(光源の天頂角)。StarSystemManager の cloudDiffuseGain)
             #define CLOUD_SAMPLES_PER_STEP 8 //_CloudSteps 1 あたりの小区間の数
             #define CLOUD_MAX_SAMPLES 80 //小区間の数の上限(CLOUD_MAX_STEPS × CLOUD_SAMPLES_PER_STEP)
             #define CLOUD_NEAR_KM 0.05 //観測者が雲の中にいるときの最初の小区間の長さ(km。ここから等比に広げる)
@@ -170,6 +171,7 @@
             sampler2D _CloudNoise;
             float4 _CloudNoise_TexelSize;
             float _CloudJitter;
+            float _CloudJitterAnim;
             float4 _CloudWind;
             float _CloudWindTime;
             float4 _CloudAmbient;
@@ -888,10 +890,13 @@
                 ma = CloudHeightValue(ma, msa, sa, ssa, ha, ea, sa); //高さで上がる閾値の分を引いた値で被覆率を求める
                 //区切りのずらし：画素ごとのブルーノイズで、内側の端点を区切り 1 つ分の幅(-0.5〜0.5)の中でずらす(全端点で同じ量なので順序は保つ)
                 float jit = 0.0;
-                if (_CloudJitter > 0.5)
+                if (_CloudJitter > 0)
                 {
                     float2 px = floor(i.vertex.xy) + 0.5;
-                    jit = tex2Dlod(_CloudNoise, float4(px * _CloudNoise_TexelSize.xy, 0, 0)).r - 0.5;
+                    float bn = tex2Dlod(_CloudNoise, float4(px * _CloudNoise_TexelSize.xy, 0, 0)).r;
+                    //フレームごとに黄金比ずつ足す(どの画素も 1 周で区切りの幅を一様に巡る)。番号は 90 fps 相当の時刻を 4096 で剰余を取り、掛け算の桁落ちを避ける
+                    if (_CloudJitterAnim > 0.5) { bn = frac(bn + 0.618034 * fmod(floor(_Time.y * 90.0), 4096.0)); }
+                    jit = (bn - 0.5) * _CloudJitter;
                 }
                 //自己遮蔽：端点での光源の高度の tan(区間の手前と奥の cos を距離で補間)と、2 区間目以降の雲の量
                 float cosA0 = cosN[0];

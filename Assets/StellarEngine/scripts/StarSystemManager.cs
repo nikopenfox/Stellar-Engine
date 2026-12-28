@@ -5047,7 +5047,6 @@ public class StarSystemManager : UdonSharpBehaviour
     public const int CLOUD_MODE_2D = 1;
     public const int CLOUD_MODE_VOLUME = 2;
     private const float CLOUD_DIFFUSE_K = 0.75f; //雲の中を散乱しながら抜ける光の割合の係数(StECloud.shader の CLOUD_DIFFUSE_K と揃える)
-    private const float CLOUD_DIFFUSE_GAIN = 2f; //散乱して届く光源の光の明るさ(StECloud.shader の CLOUD_DIFFUSE_GAIN と揃える)
     private const int CLOUD_STEPS_MIN = 2; //シェーダーのレイマーチのサンプル数の範囲(シェーダーの CLOUD_MAX_STEPS と揃える)
     private const int CLOUD_STEPS_MAX = 10;
     [Header("雲")]
@@ -5061,6 +5060,9 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField, Tooltip("雲の太陽方向の自己遮蔽を使うか(最も明るい光源の方向へ雲マップを読み、光路上の雲で光を弱める。日の当たらない側面・逆光の雲が暗くなる)。OFF なら真上の雲の量だけで弱める")] private bool isUseCloudSelfShadow = true;
     [SerializeField, Range(0.1f, 10f), Tooltip("雲の自己遮蔽で光源の方向へ雲マップを読む間隔(km、水平の距離)。広いほど遠くの雲の影まで入るが粗くなる")] private float cloudShadowSpacing = 1f;
     [SerializeField, Tooltip("雲(ボリューメトリック)のレイマーチングの区切りを画素ごとにずらすブルーノイズ(メニュー StellarEngine/Generate Blue Noise で作る BlueNoise64)。区切りが作る縞を細かいノイズにならす。未設定ならずらさない")] private Texture2D cloudBlueNoise;
+    [SerializeField, Range(0f, 1f), Tooltip("レイマーチングの区切りをずらす量(区切り 1 つ分の幅に対する割合)。小さいほど粒は弱いが縞が戻る")] private float cloudJitterStrength = 1f;
+    [SerializeField, Tooltip("区切りのずらしをフレームごとに変えるか(ブルーノイズの値に黄金比ずつ足す)。粒が止まった模様ではなく細かく揺らぐノイズになり、目で平均されて目立たなくなる")] private bool isCloudJitterAnimate = true;
+    [SerializeField, Range(0f, 4f), Tooltip("雲の中を散乱して届く光源の光の明るさ(等方散乱の単一散乱に対する倍率 × cos(光源の天頂角))。陰の部分の光源の色の強さ。下げると陰は空からの環境光(CloudAsset の ambientScale)の色に寄る")] private float cloudDiffuseGain = 2f;
     [SerializeField, Tooltip("雲の縁を削るタイル状の 3D ノイズ(メニュー StellarEngine/Generate Worley Noise 3D で作る WorleyNoise64)。側面の壁に高さ方向の変化を付ける。未設定なら削らない")] private Texture cloudDetailNoise;
 
     //天体ごとの雲(Importer が書き込む)。同じ CloudAsset を使う天体は 1 つの雲の番号を共有する
@@ -6671,7 +6673,7 @@ public class StarSystemManager : UdonSharpBehaviour
         float omegaG = (albedo.x + albedo.y + albedo.z) / 3f * Mathf.Clamp(sc.w, -0.99f, 0.99f);
         float tau = Mathf.Max(cover_cloud[c].z, 0f);
         float diffT = 1f / (1f + CLOUD_DIFFUSE_K * Mathf.Clamp01(1f - omegaG) * tau);
-        float shade = 0.5f * (1f + CLOUD_DIFFUSE_GAIN * Mathf.Clamp01(cosSun) * diffT);
+        float shade = 0.5f * (1f + cloudDiffuseGain * Mathf.Clamp01(cosSun) * diffT);
         return cloudBrightness * albedoLum * TransmittanceLuminance(sunTrans) * litRatio * shade;
     }
 
@@ -6854,10 +6856,11 @@ public class StarSystemManager : UdonSharpBehaviour
         else { detail.x = 0f; }
         cloudMaterialBlock.SetVector("_CloudDetail", detail);
         cloudMaterialBlock.SetFloat("_CloudSteps", Mathf.Clamp(cloudSteps, CLOUD_STEPS_MIN, CLOUD_STEPS_MAX));
-        cloudMaterialBlock.SetVector("_CloudShadow", new Vector4(isUseCloudSelfShadow ? 1f : 0f, Mathf.Max(cloudShadowSpacing, 0.01f), 0f, 0f));
+        cloudMaterialBlock.SetVector("_CloudShadow", new Vector4(isUseCloudSelfShadow ? 1f : 0f, Mathf.Max(cloudShadowSpacing, 0.01f), Mathf.Max(cloudDiffuseGain, 0f), 0f));
         //レイマーチングの区切りのずらし(MaterialPropertyBlock には null のテクスチャを渡せないので、ないときは 0 で使わない)
         if (cloudBlueNoise != null) { cloudMaterialBlock.SetTexture("_CloudNoise", cloudBlueNoise); }
-        cloudMaterialBlock.SetFloat("_CloudJitter", cloudBlueNoise != null ? 1f : 0f);
+        cloudMaterialBlock.SetFloat("_CloudJitter", cloudBlueNoise != null ? Mathf.Clamp01(cloudJitterStrength) : 0f);
+        cloudMaterialBlock.SetFloat("_CloudJitterAnim", isCloudJitterAnimate ? 1f : 0f);
         cloudMaterialBlock.SetFloat("_CloudFade", jump_atmFade);
         //明るさは空の散乱光と同じ尺度(物理モードの LUT の明るさ。消散層の散乱光の _ScatterBrightness と同じ考え方)
         cloudMaterialBlock.SetFloat("_CloudBrightness", cloudBrightness * (isAtmImported ? atmLutBrightness : 1f));
