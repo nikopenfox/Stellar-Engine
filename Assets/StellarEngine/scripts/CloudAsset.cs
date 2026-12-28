@@ -29,7 +29,7 @@ public class CloudAsset : ScriptableObject
     [Tooltip("雲のある所の鉛直方向の光学的厚さ(雲の濃さ。積雲は 10〜50 程度)")] public float opticalDepth = 20f;
 
     [Header("雲頂の形")]
-    [Range(0f, 1f), Tooltip("雲頂の丸み。雲マップの値が大きい所ほど雲頂を高くする度合い(0 で下端から上端まで鉛直な柱(オーロラ向き)、1 で縁ほど低い丸い形)")] public float roundness = 0.6f;
+    [Range(0f, 1f), Tooltip("雲頂の丸み。雲とみなす閾値を高さの 2 乗に比例して上げる度合い(上ほど細く、縁ほど低くなる)。0 で下端から上端まで鉛直な柱(オーロラ向き)、大きいほど丸く低い")] public float roundness = 0.6f;
     [Range(0f, 1f), Tooltip("雲頂の高さに掛けるフラクタルノイズの強さ(0 でノイズなし、1 で雲頂の高さが 0〜2 倍に揺らぐ。平均の高さは変わらない)")] public float topNoise = 0.5f;
     [Tooltip("フラクタルノイズの最も粗い模様の大きさ(km)。マップ 1 枚の大きさを割り切れる数に丸める(タイルの継ぎ目が出ないように)")] public float topNoiseSize = 4f; //km
 

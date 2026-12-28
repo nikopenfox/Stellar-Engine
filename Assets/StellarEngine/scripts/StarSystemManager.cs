@@ -5060,6 +5060,7 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField, Range(0f, 4f), Tooltip("雲の明るさの見積もりを順応量にどれだけ入れるか(0 で入れない)。晴れた日の雲は空より数倍〜数十倍明るいので、入れないと雲が上限に張り付いて白く飛ぶ")] private float cloudAdaptWeight = 1f;
     [SerializeField, Tooltip("雲の太陽方向の自己遮蔽を使うか(最も明るい光源の方向へ雲マップを読み、光路上の雲で光を弱める。日の当たらない側面・逆光の雲が暗くなる)。OFF なら真上の雲の量だけで弱める")] private bool isUseCloudSelfShadow = true;
     [SerializeField, Range(0.1f, 10f), Tooltip("雲の自己遮蔽で光源の方向へ雲マップを読む間隔(km、水平の距離)。広いほど遠くの雲の影まで入るが粗くなる")] private float cloudShadowSpacing = 1f;
+    [SerializeField, Tooltip("雲(ボリューメトリック)のレイマーチングの区切りを画素ごとにずらすブルーノイズ(メニュー StellarEngine/Generate Blue Noise で作る BlueNoise64)。区切りが作る縞を細かいノイズにならす。未設定ならずらさない")] private Texture2D cloudBlueNoise;
 
     //天体ごとの雲(Importer が書き込む)。同じ CloudAsset を使う天体は 1 つの雲の番号を共有する
     [HideInInspector] public int[] cloudIndex_planet; //惑星番号 → 雲の番号(-1 は雲なし)
@@ -6847,6 +6848,9 @@ public class StarSystemManager : UdonSharpBehaviour
         cloudMaterialBlock.SetVector("_CloudForm", form);
         cloudMaterialBlock.SetFloat("_CloudSteps", Mathf.Clamp(cloudSteps, CLOUD_STEPS_MIN, CLOUD_STEPS_MAX));
         cloudMaterialBlock.SetVector("_CloudShadow", new Vector4(isUseCloudSelfShadow ? 1f : 0f, Mathf.Max(cloudShadowSpacing, 0.01f), 0f, 0f));
+        //レイマーチングの区切りのずらし(MaterialPropertyBlock には null のテクスチャを渡せないので、ないときは 0 で使わない)
+        if (cloudBlueNoise != null) { cloudMaterialBlock.SetTexture("_CloudNoise", cloudBlueNoise); }
+        cloudMaterialBlock.SetFloat("_CloudJitter", cloudBlueNoise != null ? 1f : 0f);
         cloudMaterialBlock.SetFloat("_CloudFade", jump_atmFade);
         //明るさは空の散乱光と同じ尺度(物理モードの LUT の明るさ。消散層の散乱光の _ScatterBrightness と同じ考え方)
         cloudMaterialBlock.SetFloat("_CloudBrightness", cloudBrightness * (isAtmImported ? atmLutBrightness : 1f));
