@@ -1213,7 +1213,7 @@ public class StarSystemManager : UdonSharpBehaviour
             if (hasLight) { ClearLight(i); }
 
             //光点は現在の星系のどの天体よりも奥の深度で描く(深度の順位 -1)
-            if (mat_star != null)
+            if (IsRenderQueueReady())
             {
                 renderQueue_star[i] = -1; //戻ったときに必ず設定し直す
                 depthRank_star[i] = -1;
@@ -3186,7 +3186,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
 
         //他の星系の恒星(背景恒星)。エディタのプレビュー・ジャンプ中は明るさもすべて求め直す
-        UpdateBackgroundStars(mat_star == null || isJumping);
+        UpdateBackgroundStars(!IsRenderQueueReady() || isJumping);
 
         //回折スパイクの天体どうしの遮蔽判定(惑星・恒星の位置がすべて決まった後に行う)
         double profOcc = ProfileNow();
@@ -3226,6 +3226,18 @@ public class StarSystemManager : UdonSharpBehaviour
     }
 
     /// <summary>
+    /// 描画順の配列(InitRenderQueue。Start でだけ作る)が今の天体の数で作られているか。
+    /// エディタでは前のプレイ・取り込みで作った配列が残り、取り込み直して天体の数が変わると範囲外を読むので、長さも比べる
+    /// </summary>
+    private bool IsRenderQueueReady()
+    {
+        if (mat_planet == null || mat_star == null || name_planet == null || name_star == null) { return false; }
+        if (renderQueue_planet == null || renderQueue_star == null || depthRank_planet == null || depthRank_star == null) { return false; }
+        return mat_planet.Length == name_planet.Length && renderQueue_planet.Length == name_planet.Length && depthRank_planet.Length == name_planet.Length
+            && mat_star.Length == name_star.Length && renderQueue_star.Length == name_star.Length && depthRank_star.Length == name_star.Length;
+    }
+
+    /// <summary>
     /// 描画順(rank: 自分より遠い天体の数)に合わせた深度をシェーダーに渡す。
     /// 天体全体の深度値を BASEDEPTH + rank × BASEDEPTH_INC の一定値にする(深度は1が最近傍、0が最遠なので、近い天体ほど大きい)。
     /// 大気パスは同じ深度だと本体と競合するので、ATM_DEPTH_RATIO × BASEDEPTH_INC だけずらす。
@@ -3249,7 +3261,7 @@ public class StarSystemManager : UdonSharpBehaviour
     /// </summary>
     private void UpdateRenderQueue()
     {
-        if (mat_planet == null || mat_star == null) { return; }
+        if (!IsRenderQueueReady()) { return; }
 
         //現在の星系の天体だけを並べる。a・b は GetRenderDistance の通し番号(背景恒星は最も遠い深度で固定)
         int planetNum = name_planet.Length;
