@@ -1138,7 +1138,7 @@ public class StarSystemImporter : MonoBehaviour
         manager.light_cloud = new Vector4[cloudCount];
         manager.wind_cloud = new Vector2[cloudCount];
         manager.form_cloud = new Vector4[cloudCount];
-        manager.skew_cloud = new Vector4[cloudCount];
+        manager.detail_cloud = new Vector4[cloudCount];
         for (int c = 0; c < cloudCount; c++)
         {
             CloudAsset cloud = clouds[c];
@@ -1172,10 +1172,8 @@ public class StarSystemImporter : MonoBehaviour
             manager.light_cloud[c] = new Vector4(Mathf.Clamp01(cloud.isotropicRatio), Mathf.Max(cloud.ambientScale, 0f), Mathf.Max(cloud.maxDistance, 0.001f), 0f);
             manager.wind_cloud[c] = new Vector2(-Mathf.Sin(dir) * speed, -Mathf.Cos(dir) * speed);
             manager.form_cloud[c] = new Vector4(Mathf.Clamp01(cloud.roundness), Mathf.Clamp01(cloud.topNoise), Mathf.Max(cloud.topNoiseSize, 0.001f), isBaked ? 1f : 0f);
-            //高さによるずれ：向きは風と同じ換算(北はワールドの -z、東は -x)。x・y は下端から上端までのずれ km(ワールドの x, z)、z は揺れの量 km、w は揺れの波長 km
-            float skewDir = cloud.skewDirection * Mathf.Deg2Rad;
-            manager.skew_cloud[c] = new Vector4(-Mathf.Sin(skewDir) * cloud.skewDistance, -Mathf.Cos(skewDir) * cloud.skewDistance,
-                Mathf.Max(cloud.swayAmplitude, 0f), Mathf.Max(cloud.swayWavelength, 0.01f));
+            //高さによる模様の変化：x スライスの高さ km(0 で使わない)・y 細部の細かさ(倍率)・z 細部の強さ
+            manager.detail_cloud[c] = new Vector4(Mathf.Max(cloud.sliceHeight, 0f), Mathf.Max(cloud.detailScale, 0.01f), Mathf.Clamp01(cloud.detailStrength), 0f);
         }
         manager.ResetCloudCurrent();
 
