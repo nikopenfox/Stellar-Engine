@@ -5034,6 +5034,8 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField, Range(0f,2f), Tooltip("被覆率の倍率(CloudAsset の被覆率に掛ける。1 で Asset のまま)")] private float coverage = 1f;
     [SerializeField, Range(0f, 4f), Tooltip("雲の明るさの倍率(空の明るさ _Brightness に対する倍率)")] private float cloudBrightness = 1f;
     [SerializeField, Range(0f, 4f), Tooltip("雲の明るさの見積もりを順応量にどれだけ入れるか(0 で入れない)。晴れた日の雲は空より数倍〜数十倍明るいので、入れないと雲が上限に張り付いて白く飛ぶ")] private float cloudAdaptWeight = 1f;
+    [SerializeField, Tooltip("雲の太陽方向の自己遮蔽を使うか(最も明るい光源の方向へ雲マップを読み、光路上の雲で光を弱める。日の当たらない側面・逆光の雲が暗くなる)。OFF なら真上の雲の量だけで弱める")] private bool isUseCloudSelfShadow = true;
+    [SerializeField, Range(0.1f, 10f), Tooltip("雲の自己遮蔽で光源の方向へ雲マップを読む間隔(km、水平の距離)。広いほど遠くの雲の影まで入るが粗くなる")] private float cloudShadowSpacing = 1f;
 
     //天体ごとの雲(Importer が書き込む)。同じ CloudAsset を使う天体は 1 つの雲の番号を共有する
     [HideInInspector] public int[] cloudIndex_planet; //惑星番号 → 雲の番号(-1 は雲なし)
@@ -6597,12 +6599,45 @@ public class StarSystemManager : UdonSharpBehaviour
     }
 
     /// <summary>
+    /// 光源1つ(大気上端の放射束を1とする)が照らす空から、雲が受ける環境光の色(RGB、EstimateSkyLuminance と同じ単位)。
+    /// 上の半球の空の平均(天頂と、光源から方位が 90° 離れた地平線の平均)× 半球から受ける分の 0.5
+    /// (等方に散乱する雲が上の半球の一様な空から受ける光は、空の輝度の半分。太陽側の地平線は空の中で最も明るいので使わない)
+    /// </summary>
+    private Vector3 EstimateSkyAmbientColor(Vector3 lightVec, float mieRatio, float mieG)
+    {
+        if (lightVec == Vector3.zero) { return Vector3.zero; }
+        Vector3 l = lightVec.normalized;
+        float cosSun = l.y;
+        float density = Mathf.Max(atmOpacity, 0f);
+
+        //影の境目の高さと、それより上にある空気の割合(EstimateSkyLuminance と同じ)
+        float hs = atm_h0;
+        if (cosSun < 0f)
+        {
+            float sinChi = Mathf.Sqrt(Mathf.Clamp01(1f - cosSun * cosSun));
+            hs = Mathf.Max(atm_h0, atm_X / Mathf.Max(sinChi, 1e-4f) - atm_X);
+        }
+        float litRatio = Mathf.Exp(-Mathf.Min(hs - atm_h0, ATM_MAX_EXPONENT));
+        Vector3 sunOptical = atm_tauZ * (density * ChapmanColumn(atm_X, hs, cosSun));
+
+        Vector3 zenith = SkyDirColor(atm_colZenith, cosSun, density, sunOptical, litRatio, mieRatio, mieG);
+        Vector3 side = SkyDirColor(atm_colHorizon, 0f, density, sunOptical, litRatio, mieRatio, mieG);
+        return (zenith + side) * 0.25f;
+    }
+
+    /// <summary>
     /// 1方向(上向き・地平線の視線。代表点は観測者)の空の明るさ。輝度の重みの平均
     /// = (1 - e^(-視線の光学的厚さ)) × ((1 - Mie比) × Rayleigh の位相 × Rayleigh の透過率 + Mie比 × Mie の位相 × Mie の透過率)
     /// Rayleigh の透過率はシェーダーの RayleighTransmittance の上向きの場合(後半だけ)と同じく視線上で積分したもの
     /// (上空ほど空気が薄く赤化が弱いので、観測者の位置の透過率より明るい)。Mie は観測者(影の境目)の高さでの透過率 × litRatio
     /// </summary>
     private float SkyDirLuminance(float viewColumn, float cosTheta, float density, Vector3 sunOptical, float litRatio, float mieRatio, float mieG)
+    {
+        return TransmittanceLuminance(SkyDirColor(viewColumn, cosTheta, density, sunOptical, litRatio, mieRatio, mieG));
+    }
+
+    //SkyDirLuminance の色(RGB)
+    private Vector3 SkyDirColor(float viewColumn, float cosTheta, float density, Vector3 sunOptical, float litRatio, float mieRatio, float mieG)
     {
         //位相関数(シェーダーの PhaseRayleigh / PhaseMie と同じ。等方散乱を1とした値)
         float phaseR = (1f - mieRatio) * 0.75f * (1f + cosTheta * cosTheta);
@@ -6613,7 +6648,7 @@ public class StarSystemManager : UdonSharpBehaviour
             SkyChannel(opt.x, sunOptical.x, litRatio, phaseR, phaseM),
             SkyChannel(opt.y, sunOptical.y, litRatio, phaseR, phaseM),
             SkyChannel(opt.z, sunOptical.z, litRatio, phaseR, phaseM));
-        return TransmittanceLuminance(scat);
+        return scat;
     }
 
     //SkyDirLuminance の1色分。a：視線の光学的厚さ、b：光源方向の光学的厚さ(影の境目の高さ)、us：影の境目より上にある空気の割合
@@ -6737,6 +6772,7 @@ public class StarSystemManager : UdonSharpBehaviour
         Vector4 form = (form_cloud != null && c < form_cloud.Length) ? form_cloud[c] : new Vector4(0f, 0f, 1f, 0f);
         cloudMaterialBlock.SetVector("_CloudForm", form);
         cloudMaterialBlock.SetFloat("_CloudSteps", Mathf.Clamp(cloudSteps, CLOUD_STEPS_MIN, CLOUD_STEPS_MAX));
+        cloudMaterialBlock.SetVector("_CloudShadow", new Vector4(isUseCloudSelfShadow ? 1f : 0f, Mathf.Max(cloudShadowSpacing, 0.01f), 0f, 0f));
         cloudMaterialBlock.SetFloat("_CloudFade", jump_atmFade);
         //明るさは空の散乱光と同じ尺度(物理モードの LUT の明るさ。消散層の散乱光の _ScatterBrightness と同じ考え方)
         cloudMaterialBlock.SetFloat("_CloudBrightness", cloudBrightness * (isAtmImported ? atmLutBrightness : 1f));
@@ -6755,25 +6791,25 @@ public class StarSystemManager : UdonSharpBehaviour
         cloudMaterialBlock.SetVector("_CloudWind", new Vector4(offX, offZ, wind.x * tf, wind.y * tf));
         cloudMaterialBlock.SetFloat("_CloudWindTime", Time.timeSinceLevelLoad);
 
-        //空からの環境光(空の単位。光源ごとの空の明るさの見積もり skyLightEff / 選んだライトの放射束の合計 × 赤化前の色 × 空の色味)
-        //空の色味は天頂の光学的厚さの比(単一散乱の空の色)を白と半々に混ぜたもの(地面・ほかの雲からの光の分)
+        //空からの環境光(空の単位 / LUT の明るさ。シェーダーで _CloudBrightness を掛ける)
+        //= Σ 選んだライトの放射束の割合 × 赤化前の色 × 空の色(EstimateSkyAmbientColor。大気を通った色なので夕方は赤く、夜は暗い)
+        //(以前は空の明るさの見積もり(天頂と太陽側の地平線の明るい方)× 赤化前の色 × 空の色味を白と半々に混ぜた色で、
+        // 夕方も青白いまま量も 2〜4 倍多く、光源の色によらず白い光が当たり、太陽から遠い雲も明るく見えていた)
         Vector3 amb = Vector3.zero;
-        if (!isSkyLightFluxOrder && sky_lightTotalFlux > 0f && skyLightIdx != null && skyLightEff != null)
+        if (!isSkyLightFluxOrder && sky_lightTotalFlux > 0f && skyLightIdx != null && atm_isValid)
         {
+            float mieRatio = isAtmImported ? atmMieRatio : sky.GetFloat("_MieRatio");
+            float mieG = isAtmImported ? atmMieG : sky.GetFloat("_MieG");
             for (int k = 0; k < sky_lightCount && k < skyLightIdx.Length; k++)
             {
                 int i = skyLightIdx[k];
-                if (i < 0 || i >= skyLightEff.Length) { continue; }
-                float w = skyLightEff[i] / sky_lightTotalFlux;
+                if (i < 0 || i >= L_flux.Length || !(L_flux[i] > 0f)) { continue; }
+                float w = L_flux[i] / sky_lightTotalFlux;
                 Color col = L_lightColor_top[i];
-                amb += new Vector3(col.r, col.g, col.b) * w;
+                Vector3 skyCol = EstimateSkyAmbientColor(L_lightVector[i], mieRatio, mieG);
+                amb += Vector3.Scale(new Vector3(col.r, col.g, col.b), skyCol) * w;
             }
-            float tauLum = atm_tauZ.x * 0.2126f + atm_tauZ.y * 0.7152f + atm_tauZ.z * 0.0722f;
-            if (tauLum > 0f)
-            {
-                Vector3 tint = atm_tauZ / tauLum;
-                amb = Vector3.Scale(amb, Vector3.Lerp(Vector3.one, tint, 0.5f));
-            }
+            if (!(amb.x - amb.x == 0f) || !(amb.y - amb.y == 0f) || !(amb.z - amb.z == 0f)) { amb = Vector3.zero; } //NaN・無限大
         }
         cloudMaterialBlock.SetVector("_CloudAmbient", new Vector4(amb.x, amb.y, amb.z, 0f));
 

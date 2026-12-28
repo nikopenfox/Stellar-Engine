@@ -50,6 +50,23 @@ float3 StE_ObserverOutput(float3 c)
     return StE_WhiteClip(c, _UdonStE_OutputMax);
 }
 
+//雲の出力。StE_ObserverOutput と同じく WhiteKnee から上限へなめらかに圧縮するが、白へは寄せない(色を保つ)
+//(雲は空より明るく明順応限界を超えやすいので、白へ寄せると光源の色によらず白い光が当たったように見える)
+float3 StE_ObserverCompress(float3 c)
+{
+    if (_UdonStE_ObsEnable < 0.5) { return c; }
+    c = max(StE_ObserverColor(c), 0);
+    if (_UdonStE_OutputMax <= 0) { return c; }
+    float outMax = _UdonStE_OutputMax;
+    float knee = min(_UdonStE_WhiteKnee, outMax);
+    float m = max(c.r, max(c.g, c.b));
+    if (!(m > knee)) { return c; }
+    float range = outMax - knee;
+    if (range <= 1e-5) { return c / m * outMax; }
+    float s = 1.0 - exp(-(m - knee) / range);
+    return c / m * (knee + range * s);
+}
+
 //空の出力。WhiteKnee による圧縮も白への飽和もせず、最終的な上限を超えた所だけ色を保ったまま上限で止める
 //(白に寄せると、明るい空が白飛びしたままになる)
 float3 StE_ObserverSky(float3 c)
