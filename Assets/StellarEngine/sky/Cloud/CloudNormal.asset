@@ -15,14 +15,14 @@ MonoBehaviour:
   map: {fileID: 2800000, guid: 6c310e85d4e08454cb47111121044bf9, type: 3}
   tileSize: 40
   bottom: 1.5
-  top: 4
+  top: 3
   softBottom: 0.3
   softTop: 1
   coverage: 0.5
   edgeWidth: 0.2
   opticalDepth: 20
   roundness: 0.6
-  topNoise: 0
+  topNoise: 1
   topNoiseSize: 4
   albedo: {x: 0.99, y: 0.99, z: 0.99}
   phaseG: 0.8

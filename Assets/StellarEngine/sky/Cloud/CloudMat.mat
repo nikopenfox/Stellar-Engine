@@ -11,8 +11,7 @@ Material:
   m_Shader: {fileID: 4800000, guid: 8a60f94ef9a2fd84e8b66a39643cc673, type: 3}
   m_Parent: {fileID: 0}
   m_ModifiedSerializedProperties: 0
-  m_ValidKeywords:
-  - _CLOUD_VOLUME
+  m_ValidKeywords: []
   m_InvalidKeywords: []
   m_LightmapFlags: 4
   m_EnableInstancingVariants: 0
