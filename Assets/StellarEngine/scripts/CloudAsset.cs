@@ -55,8 +55,11 @@ public class CloudAsset : ScriptableObject
     [SerializeField, HideInInspector] private string baked_hash;
     [SerializeField, HideInInspector] private int baked_version;
 
-    //焼き込みの形式の版(形式を変えたら上げる)
-    private const int BAKE_VERSION = 1;
+    //焼き込みの形式の版(形式を変えたら上げる。2 で異方性フィルタを有効にした)
+    private const int BAKE_VERSION = 2;
+    //焼き込んだ雲マップの異方性フィルタの段数(StECloud は浅い角度で画面の縦方向に引き伸ばされた範囲を tex2Dgrad で読む。
+    //1 だと縦の長さに合わせて横方向も同じだけぼける)。品質設定の Anisotropic Textures が Disabled だと効かない
+    private const int BAKE_ANISO_LEVEL = 16;
 
 #if UNITY_EDITOR
     /// <summary>焼き込んだ雲マップが今の雲マップ・焼き込みの形式と揃っているか</summary>
@@ -112,6 +115,7 @@ public class CloudAsset : ScriptableObject
         tex.name = name + "_BakedMap";
         tex.wrapMode = TextureWrapMode.Repeat;
         tex.filterMode = FilterMode.Trilinear;
+        tex.anisoLevel = BAKE_ANISO_LEVEL;
         tex.SetPixels(pixels);
         tex.Apply(true, false);
 

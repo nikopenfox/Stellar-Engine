@@ -11,7 +11,7 @@
     //    _CloudSteps × CLOUD_SAMPLES_PER_STEP 個に分けて積分する(区間の始点から終点まで等比に区切る。近くは細かく、遠くだけ粗い)。
     //    雲マップは小区間の端点で読み(隣と共有)、間は値が直線で変わるとみなして被覆率の smoothstep を閉じた式で積分する
     //    (中央の 1 点で読むと、等比の区切りが平らな層では高さが一定の面に並ぶので、輪郭がその面ごとの段になり横方向の模様になっていた)。
-    //    ミップは横方向の画素の大きさ(視線の向きの微分 × 距離)と、端点の間隔が水平に進む距離の大きい方。
+    //    読む範囲は横(画素の大きさ)と縦(視線を上下に振ったときに端点が動く量・端点の間隔)の 2 つの軸で、tex2Dgrad の異方性フィルタで読む。
     //    被覆率の閾値(smoothstep)は、ミップで読んだ範囲の値のばらつき σ(焼き込んだ雲マップの G = 値の 2 乗の平均から √(G - R²))の分だけ幅を広げ、
     //    範囲の中で雲になっている割合の近似にする(半精度の丸め誤差の分 CLOUD_HALF_VAR_EPS を引く)。ぼかしても輪郭が柔らかいまま残るので、小区間ごとにずれた模様がつながって層(ミルフィーユ)にならず、
     //    平均の被覆も保たれるので遠く・水平に近い視線で雲が消えない(ぼかしてから閾値を掛けると輪郭がくっきりし直し、平均が閾値を下回ると消えていた)。
@@ -391,11 +391,13 @@
                 return saturate((SmoothstepIntegral(mB, a, w) - SmoothstepIntegral(mA, a, w)) / dm);
             }
 
-            //雲マップを UV uv・ミップ lod で読み、値 m・smoothstep の幅を広げる量 spread・柱の形 col を返す
+            //雲マップを UV uv で読み、値 m・smoothstep の幅を広げる量 spread・柱の形 col を返す
+            //gx, gy は読む範囲の 2 つの軸(UV)。tex2Dgrad で読み、細長い範囲は異方性フィルタに任せる(焼き込みの anisoLevel)
+            //lod は長い方の軸のミップで、雲頂のフラクタルノイズ(フィルタされないので長い方に合わせる)と、焼き込んでいない雲マップの幅に使う
             //焼き込んだ雲マップは R 値・G 値の 2 乗・A 値。焼き込んでいなければ A だけを使い、2 乗の平均は値の 2 乗とみなす
-            void CloudSampleMap(float2 uv, float lod, out float m, out float spread, out float4 col)
+            void CloudSampleMap(float2 uv, float2 gx, float2 gy, float lod, out float m, out float spread, out float4 col)
             {
-                float4 c = tex2Dlod(_CloudMap, float4(uv, 0, lod));
+                float4 c = tex2Dgrad(_CloudMap, uv, gx, gy);
                 m = c.a;
                 float m2 = _CloudForm.w > 0.5 ? c.g : m * m;
                 spread = CloudSpread(m, m2, lod);
@@ -403,20 +405,34 @@
             }
 
             //視線上の距離 t の点で雲マップを読む(ボリューメトリック。小区間の端点)
-            //ミップは、横方向の画素の大きさ(距離 t × 画素の角度。視線の向きの微分から求めるので、画素ごとに区間の端が変わっても跳ばない)と、
-            //端点の間隔が水平に進む距離(端点の間を直線で補間するので、その間隔より細かい模様は読まない)の大きい方
-            //lodPix は距離 1 km での画素の大きさのミップ、lenSeg は端点の間隔 km
-            void CloudSampleAt(float t, float lenSeg, float3 o3, float3 dir, float Rref, float rObs, float mu, float hObs,
-                float lodPix, float lodPerKm, float maxDist, out float h, out float m, out float spread, out float4 col, out float fade)
+            //読む範囲は水平面の上の 2 つの軸：
+            //・横(視線に垂直)：距離 t × 画素の角度(視線の向きの微分から求めるので、画素ごとに区間の端が変わっても跳ばない)
+            //・縦(視線の進む向き)：次の大きい方
+            //    画素の角度だけ視線を上下に振ったときに端点が視線に沿って動く量 t × dlnT × 画素の角度 の水平成分
+            //    (端点は区間の端 tS・tE の等比の内分なので、浅い角度では区間の端と一緒に大きく動く。
+            //     これを入れないと、雲マップ・ノイズが画面の縦の画素より細かいまま読まれ、視点を上下に振るとちらついていた)
+            //    端点の間隔が水平に進む距離(端点の間を直線で補間するので、その間隔より細かい模様は読まない)
+            //dlnT は端点の距離の対数の、視線の天頂角に対する変化率。lenSeg は端点の間隔 km
+            void CloudSampleAt(float t, float lenSeg, float dlnT, float3 o3, float3 dir, float Rref, float rObs, float mu, float hObs,
+                float pixAng, float lodPerKm, float maxDist, out float h, out float m, out float spread, out float4 col, out float fade)
             {
                 h = CloudHeightAt(t, rObs, mu, hObs);
                 float3 p = o3 + dir * t;
-                float cosV = dot(dir, p) / max(length(p), 1e-3);
-                float lenH = lenSeg * sqrt(saturate(1.0 - cosV * cosV));
-                float lodScreen = lodPix + log2(max(t, 1e-6));
-                float lodSeg = log2(max(lenH * lodPerKm, 1.0));
-                float lod = clamp(max(lodScreen, lodSeg), 0.0, 12.0);
-                CloudSampleMap(CloudUV(p, Rref), lod, m, spread, col);
+                float rP = max(length(p), 1e-3);
+                float3 n = p / rP;
+                float cosV = dot(dir, n);
+                float sinV = sqrt(saturate(1.0 - cosV * cosV));
+                //水平面の上の、視線の進む向き eR とそれに垂直な向き eL(真上・真下を見るときは向きによらないので適当な向き)
+                float3 eR = sinV > 1e-4 ? (dir - n * cosV) / sinV : normalize(cross(n, float3(1, 0, 0)));
+                float3 eL = cross(n, eR);
+                float tPix = max(t, 1e-6) * pixAng;
+                float latKm = tPix;
+                float radKm = max(max(tPix, tPix * dlnT * sinV), lenSeg * sinV);
+                float uvPerKm = (Rref / rP) / max(_CloudCover.w, 1e-3); //CloudUV の水平の座標の縮尺
+                float2 gx = eL.xz * (latKm * uvPerKm);
+                float2 gy = eR.xz * (radKm * uvPerKm);
+                float lod = clamp(log2(max(radKm * lodPerKm, 1.0)), 0.0, 12.0);
+                CloudSampleMap(CloudUV(p, Rref), gx, gy, lod, m, spread, col);
                 fade = 1.0 - smoothstep(0.6 * maxDist, maxDist, t);
             }
 
@@ -496,21 +512,43 @@
                 bool hasT = CloudSphereHit(rObs, mu, hObs - topH, Rt, tN, tF);
                 float tS = 0.0;
                 float tE = 0.0;
+                //区間の端の距離の対数の、視線の天頂角に対する変化率 |d ln t / dθ|(雲マップを読む範囲の縦の軸に使う)
+                //球との交点は |dt/dμ| = rObs t / √D(√D は 2 つの解の差の半分)、|dμ/dθ| = √(1 - μ²) から rObs √(1 - μ²) / √D
+                float sinMu = sqrt(saturate(1.0 - mu * mu));
+                float dlnB = rObs * sinMu / max(0.5 * (bF - bN), 1e-3);
+                float dlnTop = rObs * sinMu / max(0.5 * (tF - tN), 1e-3);
+                float dlnS = 0.0;
+                float dlnE = 0.0;
                 if (hObs < _CloudShape.x) //雲の下：内側の球を出てから外側の球を出るまで
                 {
                     tS = bF;
                     tE = tF;
+                    dlnS = dlnB;
+                    dlnE = dlnTop;
                 }
                 else if (hObs <= topH) //雲の中：内側の球に当たるか外側の球を出るまで
                 {
-                    tE = (hasB && bN > 0) ? bN : tF;
+                    bool isBase = hasB && bN > 0;
+                    tE = isBase ? bN : tF;
+                    dlnE = isBase ? dlnB : dlnTop;
                 }
                 else if (hasT && tN > 0) //雲の上：外側の球に入ってから、内側の球に当たるか外側の球を出るまで
                 {
+                    bool isBase = hasB && bN > 0;
                     tS = tN;
-                    tE = (hasB && bN > 0) ? bN : tF;
+                    tE = isBase ? bN : tF;
+                    dlnS = dlnTop;
+                    dlnE = isBase ? dlnB : dlnTop;
                 }
                 float maxDist = max(_CloudLight.z, 1e-3);
+                if (maxDist < min(tE, tGround)) { dlnE = 0.0; } //最大の距離で切る：視線の向きによらない
+                else if (tGround < tE)
+                {
+                    //地面(見えない底)で切る：底の球との交点(rObs² - 底の半径² = h0 (2X + h0) H²)
+                    float bG = rObs * mu;
+                    float sqG = sqrt(max(bG * bG - h0 * (2.0 * X + h0) * H * H, 0.0));
+                    dlnE = rObs * sinMu / max(sqG, 1e-3);
+                }
                 tE = min(tE, min(tGround, maxDist));
                 bool isHit = tE > tS;
 
@@ -538,7 +576,6 @@
                 float3 dirDx = ddx(dir);
                 float3 dirDy = ddy(dir);
                 float pixAng = sqrt(max(max(dot(dirDx, dirDx), dot(dirDy, dirDy)), 1e-14));
-                float lodPix = log2(pixAng * lodPerKm); //距離 1 km での画素の大きさのミップ(距離 t では + log2 t)
 #else
                 float2 uvR = CloudUV(pR, Rref);
                 float2 uvDx = ddx(uvR);
@@ -612,7 +649,10 @@
                 float ta = tS;
                 float ha, ma, sa, fa;
                 float4 ca;
-                CloudSampleAt(ta, max(ta * gap, nearLen), o3, dir, Rref, rObs, mu, hObs, lodPix, lodPerKm, maxDist, ha, ma, sa, ca, fa);
+                //端点の距離の対数は区間の端の等比の内分 ln t_k = (1 - f) ln tA + f ln tE なので、変化率も同じ割合で混ぜる
+                //(観測者が雲の中にいるときの tA = CLOUD_NEAR_KM は向きによらない)
+                float dlnA = hasNear ? 0.0 : dlnS;
+                CloudSampleAt(ta, max(ta * gap, nearLen), dlnA, o3, dir, Rref, rObs, mu, hObs, pixAng, lodPerKm, maxDist, ha, ma, sa, ca, fa);
                 //光源側：端点からその柱の雲頂までの鉛直の光学的厚さ(雲マップの値は上まで同じとみなす。高さ方向は分布の積分の差)
                 colTop = CloudProfileIntegral(ca.y, ca);
                 float upA = sigma * CloudCoverage(ma, sa) * fa * max(colTop - CloudProfileIntegral(ha, ca), 0.0) * sunTauScale;
@@ -626,7 +666,8 @@
                     float tb = (ki == n) ? tE : ((hasNear && ki == 1) ? tA : tA * exp(logRatio * (hasNear ? ki - 1 : ki)));
                     float hb, mb, sb, fb;
                     float4 cb;
-                    CloudSampleAt(tb, max(tb * gap, nearLen), o3, dir, Rref, rObs, mu, hObs, lodPix, lodPerKm, maxDist, hb, mb, sb, cb, fb);
+                    float fk = (hasNear && ki == 1) ? 0.0 : (float)(hasNear ? ki - 1 : ki) / nGeo; //等比の内分の割合
+                    CloudSampleAt(tb, max(tb * gap, nearLen), lerp(dlnA, dlnE, fk), o3, dir, Rref, rObs, mu, hObs, pixAng, lodPerKm, maxDist, hb, mb, sb, cb, fb);
                     colTop = CloudProfileIntegral(cb.y, cb);
                     float upB = sigma * CloudCoverage(mb, sb) * fb * max(colTop - CloudProfileIntegral(hb, cb), 0.0) * sunTauScale;
 
@@ -683,7 +724,7 @@
                     //柱の形はボリューメトリックと同じ(雲頂が低い柱ほど光学的厚さが小さい)。平均の消散係数 = σ × 柱の分布の積分 / 殻の厚さ
                     float m, spread;
                     float4 col;
-                    CloudSampleMap(uvR, lod, m, spread, col);
+                    CloudSampleMap(uvR, uvDx, uvDy, lod, m, spread, col);
                     float cov = CloudCoverage(m, spread) * (1.0 - smoothstep(0.6 * maxDist, maxDist, tR));
                     float colInt = CloudProfileIntegral(col.y, col);
                     float tauPath = sigma * (colInt / thick) * cov * (tE - tS);
