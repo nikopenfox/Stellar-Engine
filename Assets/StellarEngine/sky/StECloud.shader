@@ -350,6 +350,16 @@
             //雲頂の高さの割合 = lerp(1, √r, roundness) × lerp(1, 2 × fBm, ノイズの強さ)(fBm の平均は 0.5 なので、平均の高さは変えない)
             //r は閾値からの雲マップの高さ (m - (1 - 被覆率)) / 被覆率(0〜1)。雲の中心に向かってなだらかに高くなる(√ で丸い頂にする)
             //被覆率の smoothstep の後の値は縁のすぐ内側で 1 に張り付き、平らな柱になるので使わない。雲底は平らのまま
+            //CloudColumn から雲頂のノイズを除いたもの(自己遮蔽の光路で読む点用)
+            float4 CloudColumnNoNoise(float m)
+            {
+                float thick = max(_CloudShape.y - _CloudShape.x, 1e-3);
+                float lo = 1.0 - _CloudCover.x;
+                float r = saturate((m - lo) / max(1.0 - lo, 1e-3));
+                float tk = max(thick * saturate(lerp(1.0, sqrt(r), saturate(_CloudForm.x))), 1e-3);
+                return float4(_CloudShape.x, _CloudShape.x + tk, clamp(_CloudShape.z, 1e-3, 0.5 * tk), clamp(_CloudShape.w, 1e-3, 0.5 * tk));
+            }
+
             float4 CloudColumn(float m, float2 uv, float lod)
             {
                 float thick = max(_CloudShape.y - _CloudShape.x, 1e-3);
@@ -506,7 +516,8 @@
                     float m2 = _CloudForm.w > 0.5 ? c.g : m * m;
                     float cov = CloudCoverage(m, CloudSpread(m, m2, lod));
                     if (cov <= 0) { continue; }
-                    float4 col = CloudColumn(m, uvT, lod);
+                    //柱の形は雲頂のノイズを省く(光路の区間の間隔までぼかして読むので、ノイズの細かいオクターブはほぼ平均になる。負荷を抑える)
+                    float4 col = CloudColumnNoNoise(m);
                     sum += cov * max(CloudProfileIntegral(hHi, col) - CloudProfileIntegral(hLo, col), 0.0);
                 }
                 return sum;
@@ -753,7 +764,9 @@
                 //自己遮蔽：端点での光源の高度の tan(区間の手前と奥の cos を距離で補間)と、2 区間目以降の雲の量
                 float cosA0 = cosN[0];
                 float tanA = cosA0 / max(sqrt(saturate(1.0 - cosA0 * cosA0)), 1e-3);
-                float exA = isShadow ? CloudShadowExtra(uva, ha, sunUVPerKm, max(tanA, 0.0), shS, shLod) * fa : 0.0;
+                //条件演算子 ?: は両辺を計算するので、OFF のときに雲マップを読まないよう if で分ける
+                float exA = 0.0;
+                [branch] if (isShadow) { exA = CloudShadowExtra(uva, ha, sunUVPerKm, max(tanA, 0.0), shS, shLod) * fa; }
                 float wSum = 0.0; //視線側の大気の透過率を求める距離の重み(各小区間の見えている不透明度)
                 float twSum = 0.0;
                 [loop]
@@ -769,7 +782,8 @@
                     CloudSampleAt(tb, max(tb * gap, nearLen), lerp(dlnA, dlnE, fk), o3, dir, Rref, rObs, mu, hObs, pixAng, lodPerKm, maxDist, hb, mb, sb, cb, fb, uvb);
                     float cosB0 = lerp(cosN[0], cosF[0], saturate((tb - tS) * invSpan));
                     float tanB = cosB0 / max(sqrt(saturate(1.0 - cosB0 * cosB0)), 1e-3);
-                    float exB = isShadow ? CloudShadowExtra(uvb, hb, sunUVPerKm, max(tanB, 0.0), shS, shLod) * fb : 0.0;
+                    float exB = 0.0;
+                    [branch] if (isShadow) { exB = CloudShadowExtra(uvb, hb, sunUVPerKm, max(tanB, 0.0), shS, shLod) * fb; }
 
                     float dt = tb - ta;
                     float t = 0.5 * (ta + tb);
@@ -857,10 +871,12 @@
                     //自己遮蔽(光源 0 番)：代表点(殻の中央の高さ)から光源の方向へ
                     float tan0 = cosN[0] / max(sqrt(saturate(1.0 - cosN[0] * cosN[0])), 1e-3);
                     tan0 = max(tan0, 0.0);
-                    float above0 = isShadow
-                        ? sigma * sunTauScale * (cov * max(CloudProfileIntegral(hL0 + shS * tan0, col) - CloudProfileIntegral(hL0, col), 0.0)
-                            + CloudShadowExtra(uvR, hL0, sunUVPerKm, tan0, shS, shLod))
-                        : above;
+                    float above0 = above;
+                    [branch] if (isShadow)
+                    {
+                        above0 = sigma * sunTauScale * (cov * max(CloudProfileIntegral(hL0 + shS * tan0, col) - CloudProfileIntegral(hL0, col), 0.0)
+                            + CloudShadowExtra(uvR, hL0, sunUVPerKm, tan0, shS, shLod));
+                    }
                     float3 inScatter = 0;
                     [unroll]
                     for (int k2 = 0; k2 < MAX_LIGHT_SOURCE; k2++)
