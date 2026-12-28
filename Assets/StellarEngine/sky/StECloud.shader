@@ -29,7 +29,8 @@
     //    大気の部分はボリューメトリックは区間の手前と奥の 2 点で求めて距離で補間し、2D は代表点の 1 点
     //    位相関数は Henyey-Greenstein(g)と等方散乱を混ぜたもの(多重散乱の近似)。光源側の雲の τ は (1 - ω g) 倍に縮める
     //    環境光(_CloudAmbient。StarSystemManager が空の明るさの見積もりから求める)を足す。雲の下側ほど弱くする
-    //・視線側：観測者から、見えている雲の不透明度で重み付けした平均の距離(2D は代表点)までの大気の透過率を色と不透明度に掛け、遠い雲を空のかすみに溶かす
+    //・視線側：観測者から、見えている雲の不透明度で重み付けした平均の距離(2D は代表点)までの大気の透過率を雲の色に掛ける。
+    //    不透明度は雲そのものの値で背後(空・天体・星)を隠し、消える空のうち雲より手前の散乱光を足し戻す(遠い雲ほど空のかすみに溶ける)
     //・合成は乗算済みアルファ(Blend One OneMinusSrcAlpha)。深度は _CloudDepth(天体より手前、遠くの地上のオブジェクトより奥)
     Properties
     {
@@ -47,6 +48,9 @@
         _CloudFade ("Fade", Float) = 1 //ジャンプで大気の外に出るときに弱める
         _CloudBrightness ("Cloud Brightness", Float) = 1 //空の明るさに対する倍率
         _CloudDepth ("Depth", Float) = 0 //出力する深度(1 が最近傍、0 が最遠)。0 ならメッシュの深度
+        _AtmLUT ("Atm LUT", 2D) = "white" {} //空の LUT(StarSystemManager が空のマテリアルから写す。雲より手前の空の散乱光に使う)
+        _Exposure ("Exposure", Float) = 1 //空の露出(空のマテリアルから写す)
+        _ScatterBrightness ("Scatter Brightness", Float) = 1 //消散層の散乱光の明るさ(空のマテリアルから写す)
 
         //以下は StarSystemManager が空のマテリアルから写す(StEAtmosphere と同じ意味)
         _ZenithOpticalDepth ("ZenithOpticalDepth(RGB)", Vector) = (0.06, 0.12, 0.25, 0)
@@ -91,8 +95,9 @@
     }
     SubShader
     {
-        //天体(2510〜)・塵円盤(Transparent-350)・光点(Transparent-300)の後に描き、雲で隠す
-        Tags { "Queue"="Transparent-250" "RenderType"="Transparent" "IgnoreProjector"="True" }
+        //天体(2510〜)・塵円盤(Transparent-350)・光点(Transparent-300)・星空(Transparent-200)の後に描き、雲で隠す
+        //(以前は Transparent-250 で、星空が雲の後に加算で描かれて雲を透けていた)
+        Tags { "Queue"="Transparent-150" "RenderType"="Transparent" "IgnoreProjector"="True" }
         Cull Front //内向きの球(内側から見る)
         ZWrite Off
         ZTest LEqual
@@ -156,6 +161,7 @@
             float _UseObserverY;
             float _ObserverY;
             float _Brightness;
+            float _Exposure;
 
             float _LightCount;
             float4 _LightVector0, _LightVector1, _LightVector2, _LightVector3;
@@ -794,10 +800,29 @@
                 }
                 float3 viewTrans = StE_Finite(exp(-min(max(viewTau, 0.0), MAX_EXPONENT)));
 
+                //雲より手前の空の散乱光：雲は背後のもの(描画済みの空・天体・星)を不透明度の分だけ隠すが、手前の大気の散乱光は隠さない。
+                //合成で背後を不透明度の分だけ消すので、消える空のうち手前の分を足し戻す。
+                //空の散乱光は視線上で透過率の減り方に比例して生まれるとみなし、手前の分 = 空の散乱光 × (1 - 雲までの透過率) / (1 - 視線全体の透過率)
+                //(以前は不透明度に雲までの透過率を掛けて手前の空を残していたので、背後の太陽・月まで 1 - 透過率 の分だけ透けていた)
+                float tEndH = isGroundHit ? tGroundH : 1e6;
+                float totalColumn = max(ViewColumnFunc(X, rObsH, mu, 0.0, isGroundHit) - ViewColumnFunc(X, rObsH, mu, tEndH, isGroundHit), 0.0);
+                float3 totalTau = tauZ * density * totalColumn;
+                [unroll]
+                for (int j3 = 0; j3 < MAX_ABSORB_LAYER; j3++)
+                {
+                    float r1, r2, soft1, soft2;
+                    float3 layerTau;
+                    if (!GetAbsorbLayer(j3, X, H, r1, r2, soft1, soft2, layerTau)) { continue; }
+                    totalTau += LayerTau(r1, r2, soft1, soft2, layerTau, rObsH, mu, 0.0, tEndH) * density;
+                }
+                float3 totalTrans = exp(-min(max(totalTau, 0.0), MAX_EXPONENT));
+                float3 frontFrac = saturate((1.0 - viewTrans) / max(1.0 - totalTrans, 1e-6));
+                float3 skyFront = StE_Finite(StE_AtmRadiance(dir, float3(0, 1, 0), h0) * frontFrac) * (_Exposure * _Brightness);
+
                 float fade = saturate(_CloudFade);
-                float3 col = StE_Finite(radiance * viewTrans) * (_Brightness * _CloudBrightness * fade);
-                alpha *= dot(viewTrans, float3(0.2126, 0.7152, 0.0722)) * fade;
-                return float4(StE_ObserverSky(col), saturate(alpha)); //空と同じトーン(WhiteKnee の圧縮をしない)
+                alpha = saturate(alpha * fade);
+                float3 col = StE_Finite(radiance * viewTrans) * (_Brightness * _CloudBrightness * fade) + skyFront * alpha;
+                return float4(StE_ObserverSky(col), alpha); //空と同じトーン(WhiteKnee の圧縮をしない)
             }
             ENDCG
         }

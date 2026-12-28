@@ -6749,7 +6749,7 @@ public class StarSystemManager : UdonSharpBehaviour
                 "_ScaleHeight", "_PlanetRadius", "_MieRatio", "_MieG", "_Density", "_SurfaceType",
                 "_SeaLevelY", "_AltitudeScale", "_UseObserverY", "_ObserverY", "_Brightness",
                 "_LightCount", "_LightIntensity0", "_LightIntensity1", "_LightIntensity2", "_LightIntensity3",
-                "_AbsorbLayerCount" };
+                "_AbsorbLayerCount", "_Exposure", "_ScatterBrightness" };
             cloudProp_skyVector = new string[] {
                 "_ZenithOpticalDepth",
                 "_LightVector0", "_LightVector1", "_LightVector2", "_LightVector3",
@@ -6766,6 +6766,9 @@ public class StarSystemManager : UdonSharpBehaviour
         {
             cloudMaterialBlock.SetVector(cloudProp_skyVector[k], sky.GetVector(cloudProp_skyVector[k]));
         }
+        //空の LUT(雲より手前の空の散乱光を雲のシェーダーで求め、雲が隠した分を足し戻すのに使う)
+        Texture skyLUT = sky.GetTexture("_AtmLUT");
+        if (skyLUT != null) { cloudMaterialBlock.SetTexture("_AtmLUT", skyLUT); }
         //消散層の透過率の縮め方(τ' = (1 - ω g) τ)を空と揃える(雲のシェーダーは STE_ATM_DYNAMIC_SCATTER で値として受け取る)
         cloudMaterialBlock.SetFloat("_LayerScatterOn", isUseLayerScatter ? 1f : 0f);
     }
