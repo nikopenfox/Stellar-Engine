@@ -33,6 +33,12 @@ public class CloudAsset : ScriptableObject
     [Range(0f, 1f), Tooltip("雲頂の高さに掛けるフラクタルノイズの強さ(0 でノイズなし、1 で雲頂の高さが 0〜2 倍に揺らぐ。平均の高さは変わらない)")] public float topNoise = 0.5f;
     [Tooltip("フラクタルノイズの最も粗い模様の大きさ(km)。マップ 1 枚の大きさを割り切れる数に丸める(タイルの継ぎ目が出ないように)")] public float topNoiseSize = 4f; //km
 
+    [Header("高さによるずれ(縦方向の変化)")]
+    [Tooltip("層の下端から上端までに雲マップの読む位置をずらす距離(km)。上ほど雲が傾く。0 で鉛直")] public float skewDistance = 0f; //km
+    [Tooltip("ずらす向き(度。北から東回り。上ほどこの向きへ雲が傾く)")] public float skewDirection = 90f; //deg
+    [Tooltip("高さで揺らす量(km)。高さに対して正弦波で読む位置を揺らし、向きもなめらかに変える(カーテン状の雲に縦の変化を入れる)。0 で揺らさない")] public float swayAmplitude = 0f; //km
+    [Tooltip("揺れの高さ方向の波長(km)")] public float swayWavelength = 2f; //km
+
     [Header("散乱")]
     [Tooltip("単一散乱アルベド ω(RGB、0〜1)。水の雲はほぼ 1")] public Vector3 albedo = new Vector3(0.99f, 0.99f, 0.99f);
     [Range(-0.99f, 0.99f), Tooltip("位相関数(Henyey-Greenstein)の非対称係数 g。水の雲は 0.85 程度。光源側の透過率の τ も (1 - ω g) 倍に縮む(多重散乱の近似)")] public float phaseG = 0.8f;

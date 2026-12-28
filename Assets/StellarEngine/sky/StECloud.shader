@@ -49,6 +49,7 @@
         _CloudLight ("Light (isotropic, ambient, maxDist km, -)", Vector) = (0.3, 1, 200, 0)
         _CloudForm ("Form (roundness, noise, noise size km, -)", Vector) = (0.6, 0.5, 4, 0) //雲頂の形(StarSystemManager が CloudAsset から設定する)
         _CloudShadow ("Self Shadow (on, spacing km, -, -)", Vector) = (1, 1, 0, 0) //太陽方向の自己遮蔽(StarSystemManager の isUseCloudSelfShadow・cloudShadowSpacing)
+        _CloudSkew ("Skew (shift x, z km over layer, sway km, sway wavelength km)", Vector) = (0, 0, 0, 1) //高さによるずれ(StarSystemManager が CloudAsset から設定する)
         _CloudNoise ("Blue Noise", 2D) = "black" {} //レイマーチングの区切りのずらし(StarSystemManager の cloudBlueNoise。ポイントフィルタ・リニア)
         _CloudJitter ("Jitter", Float) = 0 //1 で _CloudNoise を使う
         _CloudWind ("Wind (offset x, z km, velocity x, z km/s)", Vector) = (0, 0, 0, 0)
@@ -162,6 +163,7 @@
             float4 _CloudLight;
             float4 _CloudForm;
             float4 _CloudShadow;
+            float4 _CloudSkew;
             sampler2D _CloudNoise;
             float4 _CloudNoise_TexelSize;
             float _CloudJitter;
@@ -399,6 +401,24 @@
                 return CloudEnvelope(_CloudShape.x + thick * saturate(nz * CloudTopRatio(m)));
             }
 
+            //高さ h(km)で雲マップの読む位置をずらす量(UV)。下端から上端までに _CloudSkew.xy km 傾け、
+            //高さに対する 2 つの比が無理数に近い正弦波で x, z を揺らす(向きも量もなめらかに変わる)。
+            //雲マップはタイルなので回すと継ぎ目が出る。ずらすだけなら継ぎ目は出ず、どの距離の雲にも同じだけ効く
+            //(roundness が小さいカーテン状の雲は上下で同じ輪郭になるので、縦の変化を入れる)
+            float2 CloudHeightUV(float h)
+            {
+                float thick = max(_CloudShape.y - _CloudShape.x, 1e-3);
+                float eta = (h - _CloudShape.x) / thick;
+                float2 km = _CloudSkew.xy * eta;
+                if (_CloudSkew.z > 0)
+                {
+                    float ph = UNITY_TWO_PI * (h - _CloudShape.x) / max(_CloudSkew.w, 1e-2);
+                    km += _CloudSkew.z * float2(sin(ph), sin(1.37 * ph + 1.9));
+                }
+                //雲は風のずれと同じ向きに動く(CloudUV は風のずれを引く)ので、ずれも引く
+                return -km / max(_CloudCover.w, 1e-3);
+            }
+
             //点 p(惑星の中心からの位置 km。観測者は (0, rObs, 0))の雲マップの UV
             //水平の座標は p の向きの水平成分 × 基準面の半径(観測者の近くでは地表に沿った距離とほぼ同じ)から風のずれを引いたもの
             float2 CloudUV(float3 p, float Rref)
@@ -515,7 +535,7 @@
                 float2 gx = eL.xz * (latKm * uvPerKm);
                 float2 gy = eR.xz * (radKm * uvPerKm);
                 float lod = clamp(log2(max(radKm * lodPerKm, 1.0)), 0.0, 12.0);
-                uv = CloudUV(p, Rref);
+                uv = CloudUV(p, Rref) + CloudHeightUV(h);
                 CloudSampleMap(uv, gx, gy, lod, m, spread, col, envTop);
                 fade = 1.0 - smoothstep(0.6 * maxDist, maxDist, t);
             }
@@ -533,7 +553,8 @@
                     float hLo = h + j * s * tanE;
                     if (hLo >= _CloudShape.y) { break; }
                     float hHi = (j == CLOUD_SHADOW_TAPS - 1) ? _CloudShape.y + 1.0 : h + (j + 1) * s * tanE;
-                    float2 uvT = uv + sunUVPerKm * ((j + 0.5) * s);
+                    //高さによるずれは、光路がその区間の中央で通る高さの分に読み替える
+                    float2 uvT = uv + sunUVPerKm * ((j + 0.5) * s) + CloudHeightUV(h + (j + 0.5) * s * tanE) - CloudHeightUV(h);
                     float4 c = tex2Dlod(_CloudMap, float4(uvT, 0, lod));
                     float m = c.a;
                     float m2 = _CloudForm.w > 0.5 ? c.g : m * m;
@@ -689,7 +710,7 @@
                 float3 dirDy = ddy(dir);
                 float pixAng = sqrt(max(max(dot(dirDx, dirDx), dot(dirDy, dirDy)), 1e-14));
 #else
-                float2 uvR = CloudUV(pR, Rref);
+                float2 uvR = CloudUV(pR, Rref) + CloudHeightUV(CloudHeightAt(tR, rObs, mu, hObs));
                 float2 uvDx = ddx(uvR);
                 float2 uvDy = ddy(uvR);
                 float lod = 0.5 * log2(max(max(dot(uvDx, uvDx), dot(uvDy, uvDy)), 1e-12)) + log2(texN);
