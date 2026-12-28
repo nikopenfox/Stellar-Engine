@@ -28,7 +28,8 @@
     //・光：Σ光源 色 × 強さ × 太陽側の大気の透過率(Chapman + 吸収層。影の境目より下は影) × 位相関数 × 雲の中の透過率
     //    大気の部分はボリューメトリックは区間の手前と奥の 2 点で求めて距離で補間し、2D は代表点の 1 点
     //    位相関数は Henyey-Greenstein(g)と等方散乱を混ぜたもの(多重散乱の近似)。光源側の雲の τ は (1 - ω g) 倍に縮める
-    //    環境光(_CloudAmbient。StarSystemManager が空の明るさの見積もりから求める)を足す。雲の下側ほど弱くする
+    //    散乱して届く光：直接光から消えた分のうち、雲の中を散乱しながら抜ける割合 T_d = 1 / (1 + 0.75 (1 - ωg) τ上)(二流近似)を等方に足す
+    //    環境光(_CloudAmbient。StarSystemManager が空の明るさの見積もりから求める)も T_d を掛けて足す(雲の底・厚い雲ほど暗い)
     //・視線側：観測者から、見えている雲の不透明度で重み付けした平均の距離(2D は代表点)までの大気の透過率を雲の色に掛ける。
     //    不透明度は雲そのものの値で背後(空・天体・星)を隠し、消える空のうち雲より手前の散乱光を足し戻す(遠い雲ほど空のかすみに溶ける)
     //・合成は乗算済みアルファ(Blend One OneMinusSrcAlpha)。深度は _CloudDepth(天体より手前、遠くの地上のオブジェクトより奥)
@@ -119,6 +120,8 @@
             #define CLOUD_SHADOW_SOFT 0.05 //惑星の影の境目をぼかす幅(H 単位)
             #define CLOUD_MIN_COS_SUN 0.1 //光源側の雲の光学的厚さの見積もりで、cos(光源の天頂角)の下限
             #define CLOUD_MIN_TRANS 0.005 //雲の透過率がこれを下回ったら積分を打ち切る
+            #define CLOUD_DIFFUSE_K 0.75 //雲の中を散乱しながら抜ける光の割合 T_d = 1 / (1 + K (1 - ωg) τ) の K(二流近似)
+            #define CLOUD_DIFFUSE_GAIN 2.0 //散乱して届く光源の光の明るさ(等方散乱の単一散乱に対する倍率 × cos(光源の天頂角))
             #define CLOUD_SAMPLES_PER_STEP 8 //_CloudSteps 1 あたりの小区間の数
             #define CLOUD_MAX_SAMPLES 80 //小区間の数の上限(CLOUD_MAX_STEPS × CLOUD_SAMPLES_PER_STEP)
             #define CLOUD_NEAR_KM 0.05 //観測者が雲の中にいるときの最初の小区間の長さ(km。ここから等比に広げる)
@@ -193,6 +196,13 @@
             float CloudHG(float g, float cosTheta)
             {
                 return (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosTheta, 1e-4), 1.5);
+            }
+
+            //雲の中を散乱しながら下へ抜ける光の割合(二流近似)。tauScaled は上にある雲の鉛直の光学的厚さ × (1 - ωg)
+            //太陽の直接光(e^(-τ/cos))だけでは τ = 20 でも雲の底でほぼ 0 になり、雲の明るさが τ によらない環境光だけで決まっていた
+            float CloudDiffuseTrans(float tauScaled)
+            {
+                return 1.0 / (1.0 + CLOUD_DIFFUSE_K * max(tauScaled, 0.0));
             }
 
             //レイ(中心からの距離 r0、鉛直方向との内積 mu)と半径 R の球の交点の距離(km)。当たらなければ false
@@ -472,11 +482,13 @@
                 fade = 1.0 - smoothstep(0.6 * maxDist, maxDist, t);
             }
 
-            //点(高さ hKm、海抜0基準)に光源 k から届く光(色 × 強さ × 太陽側の大気の透過率 × 影 × 位相関数)と cos(光源の天頂角)
+            //点(高さ hKm、海抜0基準)に光源 k から届く光(色 × 強さ × 太陽側の大気の透過率 × 影)・位相関数・cos(光源の天頂角)
+            //位相関数は掛けずに別に返す(散乱して届く光は等方なので位相関数を掛けない)
             //nP は点の向き(惑星の中心から)、floorH は見えない底から基準面までの高さ / H
-            float3 CloudLightIn(int k, float3 nP, float hKm, float3 dir, float X, float H, float floorH, float3 tauZ, float density, float g, out float cosSun)
+            float3 CloudLightIn(int k, float3 nP, float hKm, float3 dir, float X, float H, float floorH, float3 tauZ, float density, float g, out float cosSun, out float phase)
             {
                 cosSun = 1;
+                phase = 1;
                 float3 lightDir;
                 float3 lightCol;
                 float intensity;
@@ -499,8 +511,8 @@
                     tau += LayerTau(r1, r2, soft1, soft2, layerTau, rH, cosSun, 0.0, FAR_DISTANCE) * density;
                 }
                 float3 sunTrans = exp(-min(max(tau, 0.0), MAX_EXPONENT));
-                float phase = lerp(CloudHG(g, dot(dir, lightDir)), 1.0, saturate(_CloudLight.x));
-                return StE_Finite(lightCol * intensity * sunTrans * (lit * phase));
+                phase = lerp(CloudHG(g, dot(dir, lightDir)), 1.0, saturate(_CloudLight.x));
+                return StE_Finite(lightCol * intensity * sunTrans * lit);
             }
 
             v2f vert (appdata v)
@@ -648,12 +660,14 @@
                 float3 lightF[MAX_LIGHT_SOURCE];
                 float cosN[MAX_LIGHT_SOURCE];
                 float cosF[MAX_LIGHT_SOURCE];
+                float phaseK[MAX_LIGHT_SOURCE]; //位相関数(視線と光源の向きだけで決まるので区間の手前と奥で同じ)
                 [unroll]
                 for (int k = 0; k < MAX_LIGHT_SOURCE; k++)
                 {
-                    lightN[k] = CloudLightIn(k, normalize(pL0), hL0, dir, X, H, floorH, tauZ, density, g, cosN[k]);
+                    lightN[k] = CloudLightIn(k, normalize(pL0), hL0, dir, X, H, floorH, tauZ, density, g, cosN[k], phaseK[k]);
 #ifdef _CLOUD_VOLUME
-                    lightF[k] = CloudLightIn(k, normalize(pL1), hL1, dir, X, H, floorH, tauZ, density, g, cosF[k]);
+                    float phaseF;
+                    lightF[k] = CloudLightIn(k, normalize(pL1), hL1, dir, X, H, floorH, tauZ, density, g, cosF[k], phaseF);
 #else
                     lightF[k] = lightN[k];
                     cosF[k] = cosN[k];
@@ -716,7 +730,6 @@
                     float colTop = CloudProfileIntegral(colS.y, colS);
                     float aboveS = sigma * cov * max(colTop - CloudProfileIntegral(ha, colS), 0.0) * sunTauScale;
                     float aboveE = sigma * cov * max(colTop - CloudProfileIntegral(hb, colS), 0.0) * sunTauScale;
-                    float hMid = 0.5 * (ha + hb);
                     ta = tb;
                     ha = hb;
                     ma = mb;
@@ -732,21 +745,28 @@
                     //光学的に厚い雲では散乱光のほとんどが光源側の表面の薄い層から来るので、中央の 1 点で光源側の減衰を読むと、
                     //どの小区間の中央が雲頂の近くに来るかで明るさが跳び、小区間の区切りに沿った水平な線になっていた
                     float sL = saturate((t - tS) * invSpan);
+                    //雲の中を散乱しながら抜けて小区間に届く光の割合(上にある雲の τ は小区間の中央の値。e^(-τ) ほど急に変わらないので 1 点でよい)
+                    float upMid = 0.5 * (aboveS + aboveE);
+                    float diffT = CloudDiffuseTrans(upMid);
                     float3 inScatter = 0;
                     [unroll]
                     for (int k2 = 0; k2 < MAX_LIGHT_SOURCE; k2++)
                     {
-                        float invCos = 1.0 / max(lerp(cosN[k2], cosF[k2], sL), CLOUD_MIN_COS_SUN);
+                        float cosL = lerp(cosN[k2], cosF[k2], sL);
+                        float invCos = 1.0 / max(cosL, CLOUD_MIN_COS_SUN);
                         float tauA = aboveS * invCos;
                         float tauB = aboveE * invCos;
-                        //∫0^ℓ ρ e^(-ρs) e^(-(τA + (τB - τA) s / ℓ)) ds = e^(-τA) τK (1 - e^(-x)) / x、x = τK + τB - τA(τK = ρℓ)
+                        float3 lightK = lerp(lightN[k2], lightF[k2], sL);
+                        //直接光の単一散乱：∫0^ℓ ρ e^(-ρs) e^(-(τA + (τB - τA) s / ℓ)) ds = e^(-τA) τK (1 - e^(-x)) / x、x = τK + τB - τA(τK = ρℓ)
                         float x = tauStep + tauB - tauA;
                         float gK = abs(x) < 1e-4 ? tauStep * (1.0 - 0.5 * x) : tauStep * (1.0 - exp(-clamp(x, -MAX_EXPONENT, MAX_EXPONENT))) / x;
-                        inScatter += lerp(lightN[k2], lightF[k2], sL) * (exp(-min(tauA, MAX_EXPONENT)) * gK);
+                        inScatter += lightK * (phaseK[k2] * exp(-min(tauA, MAX_EXPONENT)) * gK);
+                        //散乱して届く光：直接光から消えた分のうち、雲の中を散乱しながら抜けた割合 T_d(等方。上面からの入射は cos に比例)
+                        float lost = 1.0 - exp(-min(upMid * invCos, MAX_EXPONENT));
+                        inScatter += lightK * (CLOUD_DIFFUSE_GAIN * saturate(cosL) * lost * diffT * aIn);
                     }
-                    //環境光：雲の下側ほど弱い(上から来る空の光が雲を通る分。小区間の不透明度を掛ける)
-                    float hFrac = saturate((hMid - colS.x) / max(colS.y - colS.x, 1e-3));
-                    inScatter += ambient * (0.5 + 0.5 * hFrac) * aIn;
+                    //環境光：上から来る空の光が、上にある雲を散乱しながら抜けた分(雲の底ほど、厚い雲ほど暗い)
+                    inScatter += ambient * (diffT * aIn);
 
                     float w = trans * a;
                     wSum += w;
@@ -771,13 +791,15 @@
                     float tauPath = sigma * (colInt / thick) * cov * (tE - tS);
                     //光源側：柱の中央から雲頂までの平均の光学的厚さ
                     float above = 0.5 * sigma * colInt * cov * sunTauScale;
+                    float diffT = CloudDiffuseTrans(above);
                     float3 inScatter = 0;
                     [unroll]
                     for (int k2 = 0; k2 < MAX_LIGHT_SOURCE; k2++)
                     {
-                        inScatter += lightN[k2] * exp(-min(above / max(cosN[k2], CLOUD_MIN_COS_SUN), MAX_EXPONENT));
+                        float direct = exp(-min(above / max(cosN[k2], CLOUD_MIN_COS_SUN), MAX_EXPONENT));
+                        inScatter += lightN[k2] * (phaseK[k2] * direct + CLOUD_DIFFUSE_GAIN * saturate(cosN[k2]) * (1.0 - direct) * diffT);
                     }
-                    inScatter += ambient * 0.75;
+                    inScatter += ambient * diffT;
                     float a = cover * (1.0 - exp(-min(tauPath, MAX_EXPONENT)));
                     radiance = albedo * inScatter * a;
                     trans = 1.0 - a;
