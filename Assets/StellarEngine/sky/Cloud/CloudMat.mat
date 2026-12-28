@@ -131,6 +131,7 @@ Material:
     - _CloudForm: {r: 0.6, g: 0.5, b: 4, a: 0}
     - _CloudLight: {r: 0.3, g: 1, b: 200, a: 0}
     - _CloudScatter: {r: 0.99, g: 0.99, b: 0.99, a: 0.8}
+    - _CloudShadow: {r: 1, g: 1, b: 0, a: 0}
     - _CloudShape: {r: 1.5, g: 4, b: 0.3, a: 1}
     - _CloudWind: {r: 0, g: 0, b: 0, a: 0}
     - _Color: {r: 1, g: 1, b: 1, a: 1}
