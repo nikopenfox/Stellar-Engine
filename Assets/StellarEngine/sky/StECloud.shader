@@ -120,8 +120,8 @@
             #define CLOUD_SHADOW_SOFT 0.05 //惑星の影の境目をぼかす幅(H 単位)
             #define CLOUD_MIN_COS_SUN 0.1 //光源側の雲の光学的厚さの見積もりで、cos(光源の天頂角)の下限
             #define CLOUD_MIN_TRANS 0.005 //雲の透過率がこれを下回ったら積分を打ち切る
-            #define CLOUD_DIFFUSE_K 0.75 //雲の中を散乱しながら抜ける光の割合 T_d = 1 / (1 + K (1 - ωg) τ) の K(二流近似)
-            #define CLOUD_DIFFUSE_GAIN 2.0 //散乱して届く光源の光の明るさ(等方散乱の単一散乱に対する倍率 × cos(光源の天頂角))
+            #define CLOUD_DIFFUSE_K 0.75 //雲の中を散乱しながら抜ける光の割合 T_d = 1 / (1 + K (1 - ωg) τ) の K(二流近似。StarSystemManager と揃える)
+            #define CLOUD_DIFFUSE_GAIN 2.0 //散乱して届く光源の光の明るさ(等方散乱の単一散乱に対する倍率 × cos(光源の天頂角)。StarSystemManager と揃える)
             #define CLOUD_SAMPLES_PER_STEP 8 //_CloudSteps 1 あたりの小区間の数
             #define CLOUD_MAX_SAMPLES 80 //小区間の数の上限(CLOUD_MAX_STEPS × CLOUD_SAMPLES_PER_STEP)
             #define CLOUD_NEAR_KM 0.05 //観測者が雲の中にいるときの最初の小区間の長さ(km。ここから等比に広げる)
@@ -844,7 +844,11 @@
                 float fade = saturate(_CloudFade);
                 alpha = saturate(alpha * fade);
                 float3 col = StE_Finite(radiance * viewTrans) * (_Brightness * _CloudBrightness * fade) + skyFront * alpha;
-                return float4(StE_ObserverSky(col), alpha); //空と同じトーン(WhiteKnee の圧縮をしない)
+                //トーン：天体・地上と同じ圧縮(StE_ObserverOutput。whiteKnee から outputMax へなめらかに近づける)。
+                //乗算済みの色を一度アルファで割って戻してから圧縮し、アルファを掛け直す(縁の薄い所だけ圧縮が弱くならないように)
+                //(以前は空と同じ StE_ObserverSky で、上限を超えた所を切るだけだったので、空より明るい雲が平らな白になって浮いていた)
+                float3 colUn = col / max(alpha, 1e-4);
+                return float4(StE_ObserverOutput(colUn) * alpha, alpha);
             }
             ENDCG
         }

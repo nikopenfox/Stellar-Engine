@@ -5022,6 +5022,8 @@ public class StarSystemManager : UdonSharpBehaviour
     public const int CLOUD_MODE_OFF = 0;
     public const int CLOUD_MODE_2D = 1;
     public const int CLOUD_MODE_VOLUME = 2;
+    private const float CLOUD_DIFFUSE_K = 0.75f; //雲の中を散乱しながら抜ける光の割合の係数(StECloud.shader の CLOUD_DIFFUSE_K と揃える)
+    private const float CLOUD_DIFFUSE_GAIN = 2f; //散乱して届く光源の光の明るさ(StECloud.shader の CLOUD_DIFFUSE_GAIN と揃える)
     private const int CLOUD_STEPS_MIN = 2; //シェーダーのレイマーチのサンプル数の範囲(シェーダーの CLOUD_MAX_STEPS と揃える)
     private const int CLOUD_STEPS_MAX = 10;
     [Header("雲")]
@@ -5031,6 +5033,7 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField, Range(CLOUD_STEPS_MIN, CLOUD_STEPS_MAX), Tooltip("ボリューメトリック雲のレイマーチのサンプル数(視線が雲の層を通る区間を何点に分けるか)")] private int cloudSteps = 4;
     [SerializeField, Range(0f,2f), Tooltip("被覆率の倍率(CloudAsset の被覆率に掛ける。1 で Asset のまま)")] private float coverage = 1f;
     [SerializeField, Range(0f, 4f), Tooltip("雲の明るさの倍率(空の明るさ _Brightness に対する倍率)")] private float cloudBrightness = 1f;
+    [SerializeField, Range(0f, 4f), Tooltip("雲の明るさの見積もりを順応量にどれだけ入れるか(0 で入れない)。晴れた日の雲は空より数倍〜数十倍明るいので、入れないと雲が上限に張り付いて白く飛ぶ")] private float cloudAdaptWeight = 1f;
 
     //天体ごとの雲(Importer が書き込む)。同じ CloudAsset を使う天体は 1 つの雲の番号を共有する
     [HideInInspector] public int[] cloudIndex_planet; //惑星番号 → 雲の番号(-1 は雲なし)
@@ -6075,16 +6078,25 @@ public class StarSystemManager : UdonSharpBehaviour
         skyLightFluxAll = 0f;
         skyLightEffMax = 0f;
         float sumEff = 0f;
+        //雲：空のうち雲に覆われた割合を、空の明るさの代わりに雲の明るさの見積もりにする(順応量だけ。skyLightEff は空のまま)
+        float cloudFrac = isEstimate ? GetCloudAdaptFraction() : 0f;
+        float cloudDelta = 0f; //雲による空の明るさの見積もりの増減(Σ 放射束 × 割合 × (雲 - 空))
         for (int ai = 0; ai < L_activeCount; ai++)
         {
             int i = L_active[ai];
             skyLightEff[i] = 0f;
             if (!(L_flux[i] > 0f) || L_lightVector[i] == Vector3.zero) { continue; }
             skyLightFluxAll += L_flux[i];
-            skyLightEff[i] = isEstimate ? L_flux[i] * EstimateSkyLuminance(L_lightVector[i], mieRatio, mieG) : L_flux[i];
-            if (!(skyLightEff[i] - skyLightEff[i] == 0f)) { skyLightEff[i] = 0f; } //NaN・無限大は0(SanitizeFlux と同じ判定)
+            float skyLum = isEstimate ? EstimateSkyLuminance(L_lightVector[i], mieRatio, mieG) : 1f;
+            skyLightEff[i] = L_flux[i] * skyLum;
+            if (!(skyLightEff[i] - skyLightEff[i] == 0f)) { skyLightEff[i] = 0f; skyLum = 0f; } //NaN・無限大は0(SanitizeFlux と同じ判定)
             sumEff += skyLightEff[i];
             if (skyLightEff[i] > skyLightEffMax) { skyLightEffMax = skyLightEff[i]; }
+            if (cloudFrac > 0f)
+            {
+                float d = L_flux[i] * cloudFrac * (EstimateCloudLuminance(L_lightVector[i]) - skyLum);
+                if (d - d == 0f) { cloudDelta += d; }
+            }
         }
 
         //見積もりがすべて0なら、大気上端の放射束の順で選ぶ(順応はしない)
@@ -6100,7 +6112,7 @@ public class StarSystemManager : UdonSharpBehaviour
             }
         }
 
-        skyDiffuseFlux = isSkyLightFluxOrder ? 0f : skyAdaptWeight * sumEff;
+        skyDiffuseFlux = isSkyLightFluxOrder ? 0f : skyAdaptWeight * Mathf.Max(sumEff + cloudAdaptWeight * cloudDelta, 0f);
         skyAdaptFlux = fluxAllSurface + skyDiffuseFlux;
         skyAdaptLx = fluxAllSurface_lx + skyDiffuseFlux * LX;
     }
@@ -6534,6 +6546,54 @@ public class StarSystemManager : UdonSharpBehaviour
         zenith += EstimateLayerScatter(cosSun, density);
 
         return Mathf.Max(zenith, horizon);
+    }
+
+    /// <summary>
+    /// 順応量に入れる、空のうち雲に覆われた割合(今の雲の被覆率 × 被覆率の倍率 × ジャンプで弱める分)。雲を描かないときは 0
+    /// </summary>
+    private float GetCloudAdaptFraction()
+    {
+        int c = cloud_current;
+        if (cloudAdaptWeight <= 0f || cloudMode == CLOUD_MODE_OFF || jump_isSpace || !(jump_atmFade > 0f)) { return 0f; }
+        if (c < 0 || cover_cloud == null || c >= cover_cloud.Length || map_cloud == null || c >= map_cloud.Length || map_cloud[c] == null) { return 0f; }
+        return Mathf.Clamp01(cover_cloud[c].x * coverage) * Mathf.Clamp01(jump_atmFade);
+    }
+
+    /// <summary>
+    /// 光源1つ(大気上端の放射束を1とする)が照らす今の雲の明るさの見積もり(EstimateSkyLuminance と同じ単位。輝度の重みの平均)。
+    /// = 雲の明るさの倍率 × アルベド × 観測者の高さでの光源側の透過率(影の境目より上の割合を含む) × (日の当たる側と雲の底の平均)。
+    /// 日の当たる側は位相関数を全方向で平均した 1、雲の底はシェーダーの散乱して届く光 2 cos × T_d(T_d = 1 / (1 + 0.75 (1 - ωg) τ)。CLOUD_DIFFUSE_K・GAIN と揃える)
+    /// </summary>
+    private float EstimateCloudLuminance(Vector3 lightVec)
+    {
+        int c = cloud_current;
+        if (lightVec == Vector3.zero || c < 0 || scatter_cloud == null || c >= scatter_cloud.Length) { return 0f; }
+        Vector3 l = lightVec.normalized;
+        float cosSun = l.y;
+        float density = Mathf.Max(atmOpacity, 0f);
+
+        //影の境目の高さと透過率(EstimateSkyLuminance と同じ)
+        float hs = atm_h0;
+        if (cosSun < 0f)
+        {
+            float sinChi = Mathf.Sqrt(Mathf.Clamp01(1f - cosSun * cosSun));
+            hs = Mathf.Max(atm_h0, atm_X / Mathf.Max(sinChi, 1e-4f) - atm_X);
+        }
+        float litRatio = Mathf.Exp(-Mathf.Min(hs - atm_h0, ATM_MAX_EXPONENT));
+        Vector3 sunOptical = atm_tauZ * (density * ChapmanColumn(atm_X, hs, cosSun));
+        Vector3 sunTrans = new Vector3(
+            Mathf.Exp(-Mathf.Min(Mathf.Max(sunOptical.x, 0f), ATM_MAX_EXPONENT)),
+            Mathf.Exp(-Mathf.Min(Mathf.Max(sunOptical.y, 0f), ATM_MAX_EXPONENT)),
+            Mathf.Exp(-Mathf.Min(Mathf.Max(sunOptical.z, 0f), ATM_MAX_EXPONENT)));
+
+        Vector4 sc = scatter_cloud[c];
+        Vector3 albedo = new Vector3(Mathf.Clamp01(sc.x), Mathf.Clamp01(sc.y), Mathf.Clamp01(sc.z));
+        float albedoLum = TransmittanceLuminance(albedo);
+        float omegaG = (albedo.x + albedo.y + albedo.z) / 3f * Mathf.Clamp(sc.w, -0.99f, 0.99f);
+        float tau = Mathf.Max(cover_cloud[c].z, 0f);
+        float diffT = 1f / (1f + CLOUD_DIFFUSE_K * Mathf.Clamp01(1f - omegaG) * tau);
+        float shade = 0.5f * (1f + CLOUD_DIFFUSE_GAIN * Mathf.Clamp01(cosSun) * diffT);
+        return cloudBrightness * albedoLum * TransmittanceLuminance(sunTrans) * litRatio * shade;
     }
 
     /// <summary>
