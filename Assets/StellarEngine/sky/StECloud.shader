@@ -912,13 +912,22 @@
 
                 float fade = saturate(_CloudFade);
                 alpha = saturate(alpha * fade);
-                float3 col = StE_Finite(radiance * viewTrans) * (_Brightness * _CloudBrightness * fade) + skyFront * alpha;
+                float3 colOwn = StE_Finite(radiance * viewTrans) * (_Brightness * _CloudBrightness * fade); //雲自身の光(かすみの透過率を掛けた分)
+                float3 colHaze = skyFront * alpha; //雲より手前の空の散乱光
+                float3 col = colOwn + colHaze;
                 //トーン：天体・地上と同じ圧縮(whiteKnee から outputMax へなめらかに近づける)。ただし白へは寄せない(StE_ObserverCompress)
                 //乗算済みの色を一度アルファで割って戻してから圧縮し、アルファを掛け直す(縁の薄い所だけ圧縮が弱くならないように)
                 //(空と同じ StE_ObserverSky では上限を超えた所を切るだけで、空より明るい雲が平らな白になって浮いていた。
                 // StE_ObserverOutput は明順応限界を超えると白へ寄せるので、昼の雲が光源の色によらず白くなっていた)
+                //手前の空の散乱光の割合が多いほど、空と同じ StE_ObserverSky(WhiteKnee の圧縮をしない)へ寄せる
+                //(圧縮したままだと、かすみで空と同じ色になった遠い雲が、空が WhiteKnee より明るい所で空より暗く出て、地平線の近くで雲の層の境目が残った)
                 float3 colUn = col / max(alpha, 1e-4);
-                return float4(StE_ObserverCompress(colUn) * alpha, alpha);
+                const float3 lumW = float3(0.2126, 0.7152, 0.0722);
+                float lOwn = dot(max(colOwn, 0.0), lumW);
+                float lHaze = dot(max(colHaze, 0.0), lumW);
+                float wOwn = lOwn / max(lOwn + lHaze, 1e-8);
+                float3 toned = lerp(StE_ObserverSky(colUn), StE_ObserverCompress(colUn), wOwn);
+                return float4(toned * alpha, alpha);
             }
             ENDCG
         }
