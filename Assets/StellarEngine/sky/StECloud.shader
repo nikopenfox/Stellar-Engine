@@ -394,13 +394,18 @@
                 return clamp(log2(max(_CloudLight.w / texelKm, 1.0)), 0.0, 12.0);
             }
 
-            //高さで変わる閾値を掛けた雲マップの値。細かい模様を含む値 m から、高さの割合 η に比例して形の値 mShape(ぼかした値と m の小さい方)へ移す。
+            //高さで変わる閾値を掛けた雲マップの値。細かい模様を含む値 m から、層の下から CLOUD_FINE_HEIGHT の割合までに形の値 mShape(ぼかした値と m の小さい方)へ移す。
             //雲底の輪郭は細かい模様のまま、雲頂の高さは形の値で決まる(細かい模様の山がそのまま雲頂の針になっていた)。
-            //小さい雲(形の値が閾値より下)は低い雲になる
-            float CloudHeightValue(float m, float mShape, float h, float envTop)
+            //小さい雲(形の値が閾値より下)は低い雲になる。高さに比例して移すだけだと、細い雲でも細かい模様の値が高ければ層の 6 割ほどまで届き、細い塔(スパイク)になった。
+            //読んだ範囲のばらつきの幅 spread も同じ割合で形の値のばらつき spreadShape へ移し、spreadEff に返す
+            //(遠くで広い範囲を読むと細かい模様のばらつきが大きく、範囲の中の山の部分が上まで届くとみなされて、高い所まで薄い膜が一様に残り、浅い角度でカーテンになった)
+            #define CLOUD_FINE_HEIGHT 0.3
+            float CloudHeightValue(float m, float mShape, float spread, float spreadShape, float h, float envTop, out float spreadEff)
             {
                 float eta = saturate((h - _CloudShape.x) / max(envTop - _CloudShape.x, 1e-3));
-                return lerp(m, mShape, eta) - CloudHeightShift(h, envTop);
+                float w = saturate(eta / CLOUD_FINE_HEIGHT);
+                spreadEff = lerp(spread, spreadShape, w);
+                return lerp(m, mShape, w) - CloudHeightShift(h, envTop);
             }
 
             //CloudColumn から雲頂のノイズを除いたもの(自己遮蔽の光路で読む点用)
@@ -536,8 +541,9 @@
             //lod は長い方の軸のミップで、雲頂のフラクタルノイズ(フィルタされないので長い方に合わせる)と、焼き込んでいない雲マップの幅に使う
             //焼き込んだ雲マップは R 値・G 値の 2 乗・A 値。焼き込んでいなければ A だけを使い、2 乗の平均は値の 2 乗とみなす
             //高さ h(km)は縁の侵食の 3D ノイズ(_CloudDetail)に使う
-            //mShape は雲頂の高さを決める形の値(雲マップをぼかした値と m の小さい方。ぼかさないなら m)
-            void CloudSampleMap(float2 uv, float2 gx, float2 gy, float lod, float h, out float m, out float spread, out float4 col, out float envTop, out float mShape)
+            //mShape は雲頂の高さを決める形の値(雲マップをぼかした値と m の小さい方。ぼかさないなら m)、spreadShape はその読んだ範囲の中のばらつきの幅
+            //(読む範囲のばらつきから、ぼかす大きさの中のばらつきを分散で引いたもの。読む範囲がぼかす大きさより狭ければ 0)
+            void CloudSampleMap(float2 uv, float2 gx, float2 gy, float lod, float h, out float m, out float spread, out float4 col, out float envTop, out float mShape, out float spreadShape)
             {
                 float4 c = tex2Dgrad(_CloudMap, uv, gx, gy);
                 m = c.a;
@@ -560,10 +566,14 @@
                 float sl = CloudShapeLod();
                 float lodShape = lod;
                 mShape = m;
+                spreadShape = spread;
                 [branch] if (sl >= 0)
                 {
                     lodShape = max(lod, sl);
-                    mShape = min(m, tex2Dlod(_CloudMap, float4(uv, 0, lodShape)).a);
+                    float4 cs = tex2Dlod(_CloudMap, float4(uv, 0, sl));
+                    mShape = min(m, cs.a);
+                    float spIn = CloudSpread(cs.a, _CloudForm.w > 0.5 ? cs.g : cs.a * cs.a, sl); //ぼかす大きさの中のばらつき
+                    spreadShape = sqrt(max(spread * spread - spIn * spIn, 0.0));
                 }
                 col = CloudColumn(mShape, uv, lodShape, envTop);
             }
@@ -578,7 +588,7 @@
             //    端点の間隔が水平に進む距離(端点の間を直線で補間するので、その間隔より細かい模様は読まない)
             //dlnT は端点の距離の対数の、視線の天頂角に対する変化率。lenSeg は端点の間隔 km
             void CloudSampleAt(float t, float lenSeg, float dlnT, float3 o3, float3 dir, float Rref, float rObs, float mu, float hObs,
-                float pixAng, float lodPerKm, float maxDist, out float h, out float m, out float spread, out float4 col, out float fade, out float2 uv, out float envTop, out float mShape)
+                float pixAng, float lodPerKm, float maxDist, out float h, out float m, out float spread, out float4 col, out float fade, out float2 uv, out float envTop, out float mShape, out float spreadShape)
             {
                 h = CloudHeightAt(t, rObs, mu, hObs);
                 float3 p = o3 + dir * t;
@@ -597,7 +607,7 @@
                 float2 gy = eR.xz * (radKm * uvPerKm);
                 float lod = clamp(log2(max(radKm * lodPerKm, 1.0)), 0.0, 12.0);
                 uv = CloudUV(p, Rref);
-                CloudSampleMap(uv, gx, gy, lod, h, m, spread, col, envTop, mShape);
+                CloudSampleMap(uv, gx, gy, lod, h, m, spread, col, envTop, mShape, spreadShape);
                 fade = 1.0 - smoothstep(0.6 * maxDist, maxDist, t);
             }
 
@@ -872,10 +882,10 @@
                 float dlnA = hasNear ? 0.0 : dlnS;
                 float2 uva;
                 float ea; //ノイズで上下した上端
-                float msa; //雲頂の高さを決める形の値
-                CloudSampleAt(ta, max(ta * gap, nearLen), dlnA, o3, dir, Rref, rObs, mu, hObs, pixAng, lodPerKm, maxDist, ha, ma, sa, ca, fa, uva, ea, msa);
+                float msa, ssa; //雲頂の高さを決める形の値とそのばらつきの幅
+                CloudSampleAt(ta, max(ta * gap, nearLen), dlnA, o3, dir, Rref, rObs, mu, hObs, pixAng, lodPerKm, maxDist, ha, ma, sa, ca, fa, uva, ea, msa, ssa);
                 float ra = CloudMargin(ma, sa); //雲の中心からの度合い(高さで上がる閾値を引く前の値で求める)
-                ma = CloudHeightValue(ma, msa, ha, ea); //高さで上がる閾値の分を引いた値で被覆率を求める
+                ma = CloudHeightValue(ma, msa, sa, ssa, ha, ea, sa); //高さで上がる閾値の分を引いた値で被覆率を求める
                 //区切りのずらし：画素ごとのブルーノイズで、内側の端点を区切り 1 つ分の幅(-0.5〜0.5)の中でずらす(全端点で同じ量なので順序は保つ)
                 float jit = 0.0;
                 if (_CloudJitter > 0.5)
@@ -908,10 +918,10 @@
                     float fk = gj / nGeo; //等比の内分の割合
                     float2 uvb;
                     float eb;
-                    float msb;
-                    CloudSampleAt(tb, max(tb * gap, nearLen), lerp(dlnA, dlnE, fk), o3, dir, Rref, rObs, mu, hObs, pixAng, lodPerKm, maxDist, hb, mb, sb, cb, fb, uvb, eb, msb);
+                    float msb, ssb;
+                    CloudSampleAt(tb, max(tb * gap, nearLen), lerp(dlnA, dlnE, fk), o3, dir, Rref, rObs, mu, hObs, pixAng, lodPerKm, maxDist, hb, mb, sb, cb, fb, uvb, eb, msb, ssb);
                     float rb = CloudMargin(mb, sb);
-                    mb = CloudHeightValue(mb, msb, hb, eb);
+                    mb = CloudHeightValue(mb, msb, sb, ssb, hb, eb, sb);
                     float cosB0 = lerp(cosN[0], cosF[0], saturate((tb - tS) * invSpan));
                     float tanB = cosB0 / max(sqrt(saturate(1.0 - cosB0 * cosB0)), 1e-3);
                     float exB = 0.0;
@@ -999,8 +1009,8 @@
                     //柱の形はボリューメトリックと同じ(雲頂が低い柱ほど光学的厚さが小さい)。平均の消散係数 = σ × 柱の分布の積分 / 殻の厚さ
                     float m, spread;
                     float4 col;
-                    float envTop2, mShape2;
-                    CloudSampleMap(uvR, uvDx, uvDy, lod, CloudHeightAt(tR, rObs, mu, hObs), m, spread, col, envTop2, mShape2);
+                    float envTop2, mShape2, spreadShape2;
+                    CloudSampleMap(uvR, uvDx, uvDy, lod, CloudHeightAt(tR, rObs, mu, hObs), m, spread, col, envTop2, mShape2, spreadShape2);
                     float covD = CloudCoverage(m, spread); //読んだ範囲の密度の平均
                     float frac = max(CloudFraction(m, spread), covD); //雲のある割合
                     float cov = frac > 0 ? covD / frac : 0.0; //雲のある所の密度
