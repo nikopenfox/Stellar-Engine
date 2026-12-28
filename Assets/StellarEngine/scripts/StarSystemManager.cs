@@ -3819,9 +3819,10 @@ public class StarSystemManager : UdonSharpBehaviour
         float cull = Mathf.Max(meshCullDiameter, 0.01f);
         float fade = 1f - Mathf.InverseLerp(cull, cull * pointFadeRatio, diameterArcmin);
 
-        //地上の全光量の等級(全体輝度)。空が明るいほど小さい
-        bool isAllMagnValid = fluxAllSurface > 0f;
-        float allMagn = isAllMagnValid ? (float)CalcVisMagnitude(fluxAllSurface) : 0f;
+        //地上の全光量の等級(全体輝度。天空光を含む)。空が明るいほど小さい
+        float illumFlux = GetIlluminanceFlux();
+        bool isAllMagnValid = illumFlux > 0f;
+        float allMagn = isAllMagnValid ? (float)CalcVisMagnitude(illumFlux) : 0f;
 
         if (point != null && pointBlock != null)
         {
@@ -5135,7 +5136,7 @@ public class StarSystemManager : UdonSharpBehaviour
         //温度・光度の書き換えは ApplyTempLumControl(天体の更新の前)で行う。ここでは表示だけ
         debug_tempTx.text = L_teff[0].ToString() + "K";
         debug_lumBolTx.text = L_fluxBol[0].ToString() + "";
-        debug_lxTx.text = fluxAllSurface * LX + " lx";
+        debug_lxTx.text = GetIlluminanceLx() + " lx"; //天空光を含む
         debug_VL_Tx.text = TempToFlux(profile_teff, profile_visibleLightRatio, profile_count[currentPresetIndex], profile_index[currentPresetIndex], L_teff[0]) * 100 + " %";
 
         if (debug_toggleStar2)
@@ -5949,8 +5950,9 @@ public class StarSystemManager : UdonSharpBehaviour
     private bool sky_isObserverYSet; //空に観測者の y を渡したか(false なら必ず渡す)
 
     /// <summary>
-    /// 空(StEAtmosphere)の観測者の高さを、カメラではなく天球(cSphere)の y にする(_UseObserverY = 1, _ObserverY)。
-    /// Manager の UpdateAtmParams(地上の光の透過率・霧)と同じ点を使い、シーンビュー・ライトベイクでもプレイモードと同じ空にする
+    /// 空(StEAtmosphere)の観測者の高さ _ObserverY に天球(cSphere)の y を渡す。
+    /// マテリアルの UseObserverY(_UseObserverY)が ON なら、空はカメラではなくこの高さを使う(Manager の UpdateAtmParams(地上の光の透過率・霧)と同じ点で、
+    /// シーンビュー・ライトベイクでもプレイモードと同じ空になる)。OFF なら空はカメラの y を使う。トグルは Manager からは変えない
     /// </summary>
     private void ApplySkyObserverY()
     {
@@ -5961,8 +5963,7 @@ public class StarSystemManager : UdonSharpBehaviour
         if (sky_isObserverYSet && y == sky_prevObserverY) { return; }
         sky_isObserverYSet = true;
         sky_prevObserverY = y;
-        sky.SetFloat("_UseObserverY", 1f);
-        sky.SetFloat("_ObserverY", y);
+        sky.SetFloat("_ObserverY", y); //_UseObserverY はマテリアルの設定のまま(以前は毎回 1 にしていたので OFF にできなかった)
         //地平線も観測者の高さに合わせる(天体の更新を待たない)
         if (atm_isValid) { UpdateHorizonGlobal(CalcSkyObserverH0(sky, y)); }
     }
@@ -6175,6 +6176,21 @@ public class StarSystemManager : UdonSharpBehaviour
         skyDiffuseFlux = isSkyLightFluxOrder ? 0f : skyAdaptWeight * Mathf.Max(sumEff + cloudAdaptWeight * cloudDelta, 0f);
         skyAdaptFlux = fluxAllSurface + skyDiffuseFlux;
         skyAdaptLx = fluxAllSurface_lx + skyDiffuseFlux * LX;
+    }
+
+    //地表の照度に当たる放射束(直接光 fluxAllSurface + 天空光 skyDiffuseFlux)。
+    //地平線の下の光源は直接光の透過率がほぼ0になるので、薄明の明るさは天空光だけが持つ。
+    //照度の表示・星空・光点と光芒の昼間の抑制に使う(StEAtmosphere を使わないときは skyDiffuseFlux = 0 で fluxAllSurface と同じ)
+    private float GetIlluminanceFlux()
+    {
+        float f = fluxAllSurface + skyDiffuseFlux;
+        return f > 0f ? f : fluxAllSurface;
+    }
+
+    //GetIlluminanceFlux の照度(lx)
+    private float GetIlluminanceLx()
+    {
+        return fluxAllSurface_lx + skyDiffuseFlux * LX;
     }
 
     //-------------------------------
@@ -6747,15 +6763,15 @@ public class StarSystemManager : UdonSharpBehaviour
 
         if (atmOpacity != 0)
         {
-            atmCor = LogScaling(LogScaling(fluxAllSurface_lx) * atmOpacity * atmOpacity);
+            atmCor = LogScaling(LogScaling(GetIlluminanceLx()) * atmOpacity * atmOpacity);
         }
         else
         {
             atmCor = 0;
         }
 
-        //星空は従来どおり地表の全光量で決める(intensityAll は順応量を使うので、ここでは使わない)
-        starMapMat.SetFloat("_brightness", 1 * LogScaling(fluxAllSurface) * atmCor);
+        //星空は地表の照度(天空光を含む。薄明の空で星が明るく出ないように)で決める(intensityAll は順応量を使うので、ここでは使わない)
+        starMapMat.SetFloat("_brightness", 1 * LogScaling(GetIlluminanceFlux()) * atmCor);
         starMapMat.SetVector("_LightVector", currentLightVec);
 
         //大気の透過率(シェーダーが視線ごとに空と同じ Chapman で求め、地面・見えない底に当たる視線は0にする)

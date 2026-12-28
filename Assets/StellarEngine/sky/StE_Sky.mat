@@ -15,7 +15,6 @@ Material:
   m_InvalidKeywords:
   - _GROUNDENABLE_ON
   - _SUNDISK_HIGH_QUALITY
-  - _USEOBSERVERY_ON
   m_LightmapFlags: 4
   m_EnableInstancingVariants: 0
   m_DoubleSidedGI: 0
