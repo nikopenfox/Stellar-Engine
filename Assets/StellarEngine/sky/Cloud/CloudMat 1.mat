@@ -92,8 +92,8 @@ Material:
     - _LightIntensity2: 0
     - _LightIntensity3: 0
     - _Metallic: 0
-    - _MieG: 0.76
-    - _MieRatio: 0.84
+    - _MieG: 0.447
+    - _MieRatio: 1
     - _Mode: 0
     - _ObserverY: 0
     - _OcclusionStrength: 1
