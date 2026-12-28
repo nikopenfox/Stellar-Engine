@@ -49,7 +49,8 @@
         _CloudLight ("Light (isotropic, ambient, maxDist km, shape size km)", Vector) = (0.3, 1, 200, 0)
         _CloudForm ("Form (roundness, noise, noise size km, -)", Vector) = (0.6, 0.5, 4, 0) //雲頂の形(StarSystemManager が CloudAsset から設定する)
         _CloudShadow ("Self Shadow (on, spacing km, -, -)", Vector) = (1, 1, 0, 0) //太陽方向の自己遮蔽(StarSystemManager の isUseCloudSelfShadow・cloudShadowSpacing)
-        _CloudDetail ("Detail (slice km, scale, erosion, edge)", Vector) = (0, 1, 0, 2) //高さによる模様の変化(StarSystemManager が CloudAsset から設定する)
+        _CloudDetail ("Detail (noise size km, -, erosion, edge)", Vector) = (0, 0, 0, 2) //縁の侵食(StarSystemManager が CloudAsset から設定する)
+        _CloudDetailTex ("Detail Noise 3D", 3D) = "" {} //縁の侵食の 3D ノイズ(StarSystemManager の cloudDetailNoise)
         _CloudNoise ("Blue Noise", 2D) = "black" {} //レイマーチングの区切りのずらし(StarSystemManager の cloudBlueNoise。ポイントフィルタ・リニア)
         _CloudJitter ("Jitter", Float) = 0 //1 で _CloudNoise を使う
         _CloudWind ("Wind (offset x, z km, velocity x, z km/s)", Vector) = (0, 0, 0, 0)
@@ -164,6 +165,8 @@
             float4 _CloudForm;
             float4 _CloudShadow;
             float4 _CloudDetail;
+            sampler3D _CloudDetailTex;
+            float4 _CloudDetailTex_TexelSize;
             sampler2D _CloudNoise;
             float4 _CloudNoise_TexelSize;
             float _CloudJitter;
@@ -507,40 +510,32 @@
                 return saturate((RampIntegral(mB, a, w) - RampIntegral(mA, a, w)) / dm);
             }
 
-            //---- 高さによる模様の変化 ----
-            //層を高さ _CloudDetail.x km ごとのスライスに分け、スライスごとにランダムな位置(タイル内のずれ)で細かさ _CloudDetail.y 倍の雲マップを読み、
-            //隣のスライスと smoothstep で混ぜた値(0〜1)を返す(spreadD はその読んだ範囲のばらつきの幅)。呼ぶ側はこれで雲の縁を削る。
-            //以前は高さで読む位置をずらしていたが、どの雲も同じ向きに同じだけ傾くので筆で描いたような形になった。模様そのものを高さで変える
-            float CloudDetailRead(float2 uv, float2 gx, float2 gy, float lod, float s, out float spreadD)
+            //---- 縁の侵食(3D ノイズ) ----
+            //タイル状の 3D ノイズ(反転した Worley ノイズ、0〜1)を、雲マップの水平の座標(風で一緒に流れる)と雲底からの高さで読む。
+            //1 タイルは _CloudDetail.x km をマップ 1 枚の大きさを割り切れる数に丸めた大きさ(風のずれの剰余で跳ばないように)。
+            //ミップは雲マップの読む範囲(lod)をノイズのテクセルに換算したもので、遠くでは平均に寄る。spreadD は読んだ範囲の中のばらつきの幅の見積もり。
+            //雲は 2D の雲マップを持ち上げた形なので、側面は輪郭を鉛直に押し出した壁になり、斜めから見ると縦筋になった。
+            //高さで変わる 3D ノイズで縁を削り、側面にも高さ方向の変化を付ける(以前は高さのスライスごとに 2D の雲マップを読んでいた)
+            #define CLOUD_DETAIL_SIGMA 0.2 //ノイズの値の標準偏差の目安
+            float CloudDetail(float2 uv, float lod, float h, out float spreadD)
             {
-                float4 c = tex2Dgrad(_CloudMap, uv, gx * s, gy * s);
-                float d = c.a;
-                float d2 = _CloudForm.w > 0.5 ? c.g : d * d;
-                spreadD = CloudSpread(d, d2, lod + log2(s));
+                float tile = max(_CloudCover.w, 1e-3);
+                float period = max(round(tile / max(_CloudDetail.x, 1e-3)), 1.0);
+                float sizeKm = tile / period;
+                float3 q = float3(uv.x * period, (h - _CloudShape.x) / sizeKm, uv.y * period);
+                float mapTexelKm = tile / max(max(_CloudMap_TexelSize.z, _CloudMap_TexelSize.w), 1.0);
+                float noiseTexelKm = sizeKm / max(_CloudDetailTex_TexelSize.z, 1.0);
+                float lodN = max(lod + log2(mapTexelKm / noiseTexelKm), 0.0);
+                float d = tex3Dlod(_CloudDetailTex, float4(q, lodN)).r;
+                spreadD = CLOUD_DETAIL_SIGMA * sqrt(saturate(1.0 - exp2(-2.0 * lodN)));
                 return d;
-            }
-
-            float CloudDetail(float2 uv, float2 gx, float2 gy, float lod, float h, out float spreadD)
-            {
-                float s = max(_CloudDetail.y, 0.01);
-                float hs = max(h - _CloudShape.x, 0.0) / _CloudDetail.x;
-                float k = floor(hs);
-                float f = smoothstep(0.0, 1.0, hs - k);
-                uint k0 = (uint)k;
-                float2 o0 = float2(CloudHash(uint2(k0, 0x51u)), CloudHash(uint2(k0, 0xa7u)));
-                float2 o1 = float2(CloudHash(uint2(k0 + 1u, 0x51u)), CloudHash(uint2(k0 + 1u, 0xa7u)));
-                float sp0, sp1;
-                float d0 = CloudDetailRead(uv * s + o0, gx, gy, lod, s, sp0);
-                float d1 = CloudDetailRead(uv * s + o1, gx, gy, lod, s, sp1);
-                spreadD = lerp(sp0, sp1, f);
-                return lerp(d0, d1, f);
             }
 
             //雲マップを UV uv で読み、値 m・smoothstep の幅を広げる量 spread・柱の形 col を返す
             //gx, gy は読む範囲の 2 つの軸(UV)。tex2Dgrad で読み、細長い範囲は異方性フィルタに任せる(焼き込みの anisoLevel)
             //lod は長い方の軸のミップで、雲頂のフラクタルノイズ(フィルタされないので長い方に合わせる)と、焼き込んでいない雲マップの幅に使う
             //焼き込んだ雲マップは R 値・G 値の 2 乗・A 値。焼き込んでいなければ A だけを使い、2 乗の平均は値の 2 乗とみなす
-            //高さ h(km)は高さによる模様の変化(_CloudDetail)に使う
+            //高さ h(km)は縁の侵食の 3D ノイズ(_CloudDetail)に使う
             //mShape は雲頂の高さを決める形の値(雲マップをぼかした値と m の小さい方。ぼかさないなら m)
             void CloudSampleMap(float2 uv, float2 gx, float2 gy, float lod, float h, out float m, out float spread, out float4 col, out float envTop, out float mShape)
             {
@@ -557,7 +552,7 @@
                     float edge = 1.0 - saturate(r * _CloudDetail.w);
                     float sp;
                     float w = _CloudDetail.z * edge;
-                    m -= w * CloudDetail(uv, gx, gy, lod, h, sp);
+                    m -= w * CloudDetail(uv, lod, h, sp);
                     //細部は元の雲マップと独立なので、読んだ範囲のばらつきは 2 乗で足す(削る量の分だけ)
                     spread = sqrt(spread * spread + w * w * sp * sp);
                 }
@@ -619,7 +614,7 @@
                     float hLo = h + j * s * tanE;
                     if (hLo >= _CloudShape.y) { break; }
                     float hHi = (j == CLOUD_SHADOW_TAPS - 1) ? _CloudShape.y + 1.0 : h + (j + 1) * s * tanE;
-                    float2 uvT = uv + sunUVPerKm * ((j + 0.5) * s); //高さによる模様の変化は光路の点では省く(粗いミップで読むので細部はほぼ平均になる)
+                    float2 uvT = uv + sunUVPerKm * ((j + 0.5) * s); //縁の侵食は光路の点では省く(粗いミップで読むので細部はほぼ平均になる)
                     float4 c = tex2Dlod(_CloudMap, float4(uvT, 0, lod));
                     float m = c.a;
                     float m2 = _CloudForm.w > 0.5 ? c.g : m * m;

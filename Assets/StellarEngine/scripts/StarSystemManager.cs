@@ -5061,6 +5061,7 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField, Tooltip("雲の太陽方向の自己遮蔽を使うか(最も明るい光源の方向へ雲マップを読み、光路上の雲で光を弱める。日の当たらない側面・逆光の雲が暗くなる)。OFF なら真上の雲の量だけで弱める")] private bool isUseCloudSelfShadow = true;
     [SerializeField, Range(0.1f, 10f), Tooltip("雲の自己遮蔽で光源の方向へ雲マップを読む間隔(km、水平の距離)。広いほど遠くの雲の影まで入るが粗くなる")] private float cloudShadowSpacing = 1f;
     [SerializeField, Tooltip("雲(ボリューメトリック)のレイマーチングの区切りを画素ごとにずらすブルーノイズ(メニュー StellarEngine/Generate Blue Noise で作る BlueNoise64)。区切りが作る縞を細かいノイズにならす。未設定ならずらさない")] private Texture2D cloudBlueNoise;
+    [SerializeField, Tooltip("雲の縁を削るタイル状の 3D ノイズ(メニュー StellarEngine/Generate Worley Noise 3D で作る WorleyNoise64)。側面の壁に高さ方向の変化を付ける。未設定なら削らない")] private Texture cloudDetailNoise;
 
     //天体ごとの雲(Importer が書き込む)。同じ CloudAsset を使う天体は 1 つの雲の番号を共有する
     [HideInInspector] public int[] cloudIndex_planet; //惑星番号 → 雲の番号(-1 は雲なし)
@@ -5071,7 +5072,7 @@ public class StarSystemManager : UdonSharpBehaviour
     [HideInInspector] public Vector4[] scatter_cloud; //rgb 単一散乱アルベド ω・a HG の g
     [HideInInspector] public Vector4[] light_cloud; //x 等方散乱の割合・y 環境光の倍率・z 最大の距離(km)・w 雲頂の高さを決める模様の大きさ(km。0 でぼかさない)
     [HideInInspector] public Vector2[] wind_cloud; //風の速度(km/s。ワールドの x, z)
-    [HideInInspector] public Vector4[] detail_cloud; //高さによる模様の変化。x スライスの高さ(km。0 で使わない)・y 細部の細かさ(雲マップに対する倍率)・z 削る強さ・w 縁に寄せる度合い
+    [HideInInspector] public Vector4[] detail_cloud; //縁の侵食(3D ノイズ)。x ノイズの大きさ(km。0 で使わない)・y 未使用・z 削る強さ・w 縁に寄せる度合い
     [HideInInspector] public Vector4[] form_cloud; //雲頂の形。x roundness(0〜1)・y フラクタルノイズの強さ(0〜1)・z ノイズの大きさ(km)
     private int cloud_current = -1; //今の雲の番号(-1 は雲なし)
     private int cloud_modePrev = -1; //マテリアルのキーワードに最後に設定した描き方
@@ -6847,8 +6848,10 @@ public class StarSystemManager : UdonSharpBehaviour
         //雲頂の形(再インポート前で配列がなければ、roundness 0・ノイズなしの鉛直な柱 = 以前と同じ形)
         Vector4 form = (form_cloud != null && c < form_cloud.Length) ? form_cloud[c] : new Vector4(0f, 0f, 1f, 0f);
         cloudMaterialBlock.SetVector("_CloudForm", form);
-        //高さによる模様の変化(再インポート前で配列がなければ使わない)
-        Vector4 detail = (detail_cloud != null && c < detail_cloud.Length) ? detail_cloud[c] : new Vector4(0f, 1f, 0f, 0f);
+        //縁の侵食(3D ノイズ。再インポート前で配列がない・ノイズが未設定なら使わない。MaterialPropertyBlock には null のテクスチャを渡せない)
+        Vector4 detail = (detail_cloud != null && c < detail_cloud.Length) ? detail_cloud[c] : Vector4.zero;
+        if (cloudDetailNoise != null) { cloudMaterialBlock.SetTexture("_CloudDetailTex", cloudDetailNoise); }
+        else { detail.x = 0f; }
         cloudMaterialBlock.SetVector("_CloudDetail", detail);
         cloudMaterialBlock.SetFloat("_CloudSteps", Mathf.Clamp(cloudSteps, CLOUD_STEPS_MIN, CLOUD_STEPS_MAX));
         cloudMaterialBlock.SetVector("_CloudShadow", new Vector4(isUseCloudSelfShadow ? 1f : 0f, Mathf.Max(cloudShadowSpacing, 0.01f), 0f, 0f));
