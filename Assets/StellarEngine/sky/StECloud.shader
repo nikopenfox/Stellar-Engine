@@ -731,7 +731,9 @@
                         sunUVPerKm = shDir.xz / max(lh, 1e-3) / max(_CloudCover.w, 1e-3);
                     }
                 }
-                float shLod = clamp(log2(max(shS * lodPerKm, 1.0)), 0.0, 12.0); //光路の区間の間隔までぼかして読む(影は細かくなくてよい)
+                //光路の点のミップの段：区間の間隔と、その端点で読む範囲(画素の大きさ・端点の間隔)の大きい方までぼかす
+                //(間隔だけで決めると、遠くの端点では隣の画素が離れたテクセルを細かい段で読み、視点を振るとテクスチャのキャッシュが外れて負荷が跳んだ)
+                float shLod = clamp(log2(max(shS * lodPerKm, 1.0)), 0.0, 12.0);
 
                 float3 radiance = 0;
                 float trans = 1.0; //雲の透過率(灰色)
@@ -766,7 +768,11 @@
                 float tanA = cosA0 / max(sqrt(saturate(1.0 - cosA0 * cosA0)), 1e-3);
                 //条件演算子 ?: は両辺を計算するので、OFF のときに雲マップを読まないよう if で分ける
                 float exA = 0.0;
-                [branch] if (isShadow) { exA = CloudShadowExtra(uva, ha, sunUVPerKm, max(tanA, 0.0), shS, shLod) * fa; }
+                [branch] if (isShadow)
+                {
+                    float lodA = max(shLod, log2(max(max(ta * pixAng, max(ta * gap, nearLen)) * lodPerKm, 1.0)));
+                    exA = CloudShadowExtra(uva, ha, sunUVPerKm, max(tanA, 0.0), shS, min(lodA, 12.0)) * fa;
+                }
                 float wSum = 0.0; //視線側の大気の透過率を求める距離の重み(各小区間の見えている不透明度)
                 float twSum = 0.0;
                 [loop]
@@ -783,7 +789,11 @@
                     float cosB0 = lerp(cosN[0], cosF[0], saturate((tb - tS) * invSpan));
                     float tanB = cosB0 / max(sqrt(saturate(1.0 - cosB0 * cosB0)), 1e-3);
                     float exB = 0.0;
-                    [branch] if (isShadow) { exB = CloudShadowExtra(uvb, hb, sunUVPerKm, max(tanB, 0.0), shS, shLod) * fb; }
+                    [branch] if (isShadow)
+                    {
+                        float lodB = max(shLod, log2(max(max(tb * pixAng, max(tb * gap, nearLen)) * lodPerKm, 1.0)));
+                        exB = CloudShadowExtra(uvb, hb, sunUVPerKm, max(tanB, 0.0), shS, min(lodB, 12.0)) * fb;
+                    }
 
                     float dt = tb - ta;
                     float t = 0.5 * (ta + tb);
@@ -875,7 +885,7 @@
                     [branch] if (isShadow)
                     {
                         above0 = sigma * sunTauScale * (cov * max(CloudProfileIntegral(hL0 + shS * tan0, col) - CloudProfileIntegral(hL0, col), 0.0)
-                            + CloudShadowExtra(uvR, hL0, sunUVPerKm, tan0, shS, shLod));
+                            + CloudShadowExtra(uvR, hL0, sunUVPerKm, tan0, shS, max(shLod, lod)));
                     }
                     float3 inScatter = 0;
                     [unroll]
