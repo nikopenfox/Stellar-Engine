@@ -633,7 +633,7 @@
                 //ボリューメトリック：区間 [tS, tE] を、観測者からの距離に比例して広がる間隔(等比)で n 個の小区間に分ける
                 //観測者が雲の中にいる(tS = 0)ときは CLOUD_NEAR_KM から等比に広げ、最初の [0, CLOUD_NEAR_KM] も 1 つの小区間にする
                 //雲マップは小区間の端点で読み(隣の小区間と共有するので n + 1 回)、その間は値が直線で変わるとみなして被覆率を積分する。
-                //柱の形・光源側の光学的厚さも端点の値を使うので、小区間の境目で密度・明るさが跳ばない
+                //柱の形も端点の値の平均なので、小区間の境目で密度が跳ばない。光源側の光学的厚さは密度と同じ小区間の被覆率・柱の形で求める
                 int steps = (int)clamp(_CloudSteps, 2.0, (float)CLOUD_MAX_STEPS);
                 int n = min(steps * CLOUD_SAMPLES_PER_STEP, CLOUD_MAX_SAMPLES);
                 float tA = max(tS, min(CLOUD_NEAR_KM, 0.5 * tE));
@@ -643,7 +643,6 @@
                 float gap = exp(logRatio) - 1.0; //端点の間隔 / 距離
                 float nearLen = hasNear ? tA - tS : 0.0;
                 float invSpan = 1.0 / max(tE - tS, 1e-3);
-                float colTop;
 
                 //端点の値(a：小区間の始点、b：終点)
                 float ta = tS;
@@ -653,9 +652,6 @@
                 //(観測者が雲の中にいるときの tA = CLOUD_NEAR_KM は向きによらない)
                 float dlnA = hasNear ? 0.0 : dlnS;
                 CloudSampleAt(ta, max(ta * gap, nearLen), dlnA, o3, dir, Rref, rObs, mu, hObs, pixAng, lodPerKm, maxDist, ha, ma, sa, ca, fa);
-                //光源側：端点からその柱の雲頂までの鉛直の光学的厚さ(雲マップの値は上まで同じとみなす。高さ方向は分布の積分の差)
-                colTop = CloudProfileIntegral(ca.y, ca);
-                float upA = sigma * CloudCoverage(ma, sa) * fa * max(colTop - CloudProfileIntegral(ha, ca), 0.0) * sunTauScale;
                 float wSum = 0.0; //視線側の大気の透過率を求める距離の重み(各小区間の見えている不透明度)
                 float twSum = 0.0;
                 [loop]
@@ -668,16 +664,18 @@
                     float4 cb;
                     float fk = (hasNear && ki == 1) ? 0.0 : (float)(hasNear ? ki - 1 : ki) / nGeo; //等比の内分の割合
                     CloudSampleAt(tb, max(tb * gap, nearLen), lerp(dlnA, dlnE, fk), o3, dir, Rref, rObs, mu, hObs, pixAng, lodPerKm, maxDist, hb, mb, sb, cb, fb);
-                    colTop = CloudProfileIntegral(cb.y, cb);
-                    float upB = sigma * CloudCoverage(mb, sb) * fb * max(colTop - CloudProfileIntegral(hb, cb), 0.0) * sunTauScale;
 
                     float dt = tb - ta;
                     float t = 0.5 * (ta + tb);
                     float4 colS = 0.5 * (ca + cb); //小区間の柱の形(両端の平均)
                     float cov = CloudCoverageAvg(ma, mb, 0.5 * (sa + sb)) * (0.5 * (fa + fb));
                     float dens = cov > 0 ? cov * CloudProfileAvg(ta, tb, ha, hb, rObs, mu, hObs, colS) : 0.0;
-                    float aboveS = upA;
-                    float aboveE = upB;
+                    //光源側：小区間の両端からその柱の雲頂までの鉛直の光学的厚さ(雲マップの値は上まで同じとみなす。高さ方向は分布の積分の差)
+                    //被覆率・柱の形は密度と同じ小区間の値を使う。端点の被覆率を使うと、雲の縁の外にある端点は「上に雲がない」として
+                    //日向の明るさになり、浅い角度で視点を振って端点が縁をまたぐたびに明るさが跳んで、ちらついていた
+                    float colTop = CloudProfileIntegral(colS.y, colS);
+                    float aboveS = sigma * cov * max(colTop - CloudProfileIntegral(ha, colS), 0.0) * sunTauScale;
+                    float aboveE = sigma * cov * max(colTop - CloudProfileIntegral(hb, colS), 0.0) * sunTauScale;
                     float hMid = 0.5 * (ha + hb);
                     ta = tb;
                     ha = hb;
@@ -685,7 +683,6 @@
                     sa = sb;
                     fa = fb;
                     ca = cb;
-                    upA = upB;
                     if (dens <= 0) { continue; }
 
                     float tauStep = sigma * dens * dt;
