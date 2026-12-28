@@ -1172,8 +1172,8 @@ public class StarSystemImporter : MonoBehaviour
             manager.light_cloud[c] = new Vector4(Mathf.Clamp01(cloud.isotropicRatio), Mathf.Max(cloud.ambientScale, 0f), Mathf.Max(cloud.maxDistance, 0.001f), 0f);
             manager.wind_cloud[c] = new Vector2(-Mathf.Sin(dir) * speed, -Mathf.Cos(dir) * speed);
             manager.form_cloud[c] = new Vector4(Mathf.Clamp01(cloud.roundness), Mathf.Clamp01(cloud.topNoise), Mathf.Max(cloud.topNoiseSize, 0.001f), isBaked ? 1f : 0f);
-            //高さによる模様の変化：x スライスの高さ km(0 で使わない)・y 細部の細かさ(倍率)・z 細部の強さ
-            manager.detail_cloud[c] = new Vector4(Mathf.Max(cloud.sliceHeight, 0f), Mathf.Max(cloud.detailScale, 0.01f), Mathf.Clamp01(cloud.detailStrength), 0f);
+            //高さによる模様の変化：x スライスの高さ km(0 で使わない)・y 細部の細かさ(倍率)・z 削る強さ・w 縁に寄せる度合い
+            manager.detail_cloud[c] = new Vector4(Mathf.Max(cloud.sliceHeight, 0f), Mathf.Max(cloud.detailScale, 0.01f), Mathf.Clamp01(cloud.detailStrength), Mathf.Max(cloud.erosionEdge, 0f));
         }
         manager.ResetCloudCurrent();
 

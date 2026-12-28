@@ -5071,7 +5071,7 @@ public class StarSystemManager : UdonSharpBehaviour
     [HideInInspector] public Vector4[] scatter_cloud; //rgb 単一散乱アルベド ω・a HG の g
     [HideInInspector] public Vector4[] light_cloud; //x 等方散乱の割合・y 環境光の倍率・z 最大の距離(km)
     [HideInInspector] public Vector2[] wind_cloud; //風の速度(km/s。ワールドの x, z)
-    [HideInInspector] public Vector4[] detail_cloud; //高さによる模様の変化。x スライスの高さ(km。0 で使わない)・y 細部の細かさ(雲マップに対する倍率)・z 細部の強さ
+    [HideInInspector] public Vector4[] detail_cloud; //高さによる模様の変化。x スライスの高さ(km。0 で使わない)・y 細部の細かさ(雲マップに対する倍率)・z 削る強さ・w 縁に寄せる度合い
     [HideInInspector] public Vector4[] form_cloud; //雲頂の形。x roundness(0〜1)・y フラクタルノイズの強さ(0〜1)・z ノイズの大きさ(km)
     private int cloud_current = -1; //今の雲の番号(-1 は雲なし)
     private int cloud_modePrev = -1; //マテリアルのキーワードに最後に設定した描き方

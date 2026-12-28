@@ -49,7 +49,7 @@
         _CloudLight ("Light (isotropic, ambient, maxDist km, -)", Vector) = (0.3, 1, 200, 0)
         _CloudForm ("Form (roundness, noise, noise size km, -)", Vector) = (0.6, 0.5, 4, 0) //雲頂の形(StarSystemManager が CloudAsset から設定する)
         _CloudShadow ("Self Shadow (on, spacing km, -, -)", Vector) = (1, 1, 0, 0) //太陽方向の自己遮蔽(StarSystemManager の isUseCloudSelfShadow・cloudShadowSpacing)
-        _CloudDetail ("Detail (slice km, scale, strength, -)", Vector) = (0, 1, 0, 0) //高さによる模様の変化(StarSystemManager が CloudAsset から設定する)
+        _CloudDetail ("Detail (slice km, scale, erosion, edge)", Vector) = (0, 1, 0, 2) //高さによる模様の変化(StarSystemManager が CloudAsset から設定する)
         _CloudNoise ("Blue Noise", 2D) = "black" {} //レイマーチングの区切りのずらし(StarSystemManager の cloudBlueNoise。ポイントフィルタ・リニア)
         _CloudJitter ("Jitter", Float) = 0 //1 で _CloudNoise を使う
         _CloudWind ("Wind (offset x, z km, velocity x, z km/s)", Vector) = (0, 0, 0, 0)
@@ -478,7 +478,7 @@
 
             //---- 高さによる模様の変化 ----
             //層を高さ _CloudDetail.x km ごとのスライスに分け、スライスごとにランダムな位置(タイル内のずれ)で細かさ _CloudDetail.y 倍の雲マップを読み、
-            //隣のスライスと smoothstep で混ぜた値の、雲マップの平均からの差を返す(spreadD はその読んだ範囲のばらつきの幅)。
+            //隣のスライスと smoothstep で混ぜた値(0〜1)を返す(spreadD はその読んだ範囲のばらつきの幅)。呼ぶ側はこれで雲の縁を削る。
             //以前は高さで読む位置をずらしていたが、どの雲も同じ向きに同じだけ傾くので筆で描いたような形になった。模様そのものを高さで変える
             float CloudDetailRead(float2 uv, float2 gx, float2 gy, float lod, float s, out float spreadD)
             {
@@ -502,9 +502,7 @@
                 float d0 = CloudDetailRead(uv * s + o0, gx, gy, lod, s, sp0);
                 float d1 = CloudDetailRead(uv * s + o1, gx, gy, lod, s, sp1);
                 spreadD = lerp(sp0, sp1, f);
-                //雲マップの平均(最も粗いミップ。焼き込んだ雲マップはミップを持つ)
-                float mean = tex2Dlod(_CloudMap, float4(0.5, 0.5, 0, 16)).a;
-                return lerp(d0, d1, f) - mean;
+                return lerp(d0, d1, f);
             }
 
             //雲マップを UV uv で読み、値 m・smoothstep の幅を広げる量 spread・柱の形 col を返す
@@ -520,10 +518,16 @@
                 spread = CloudSpread(m, m2, lod);
                 [branch] if (_CloudDetail.x > 0 && _CloudDetail.z > 0)
                 {
+                    //削る(引くだけ)。縁ほど強く、雲の中心(閾値からの高さ r が 1 / _CloudDetail.w より上)は削らない。
+                    //以前は平均からの差を足していたので、晴れた所にも破片の雲が生まれ、被覆率が低くても雲が残りすぎた
+                    float lo = 1.0 - _CloudCover.x;
+                    float r = saturate((m - lo) / max(_CloudCover.x, 1e-3));
+                    float edge = 1.0 - saturate(r * _CloudDetail.w);
                     float sp;
-                    m += _CloudDetail.z * CloudDetail(uv, gx, gy, lod, h, sp);
-                    //細部は元の雲マップと独立なので、読んだ範囲のばらつきは 2 乗で足す
-                    spread = sqrt(spread * spread + _CloudDetail.z * _CloudDetail.z * sp * sp);
+                    float w = _CloudDetail.z * edge;
+                    m -= w * CloudDetail(uv, gx, gy, lod, h, sp);
+                    //細部は元の雲マップと独立なので、読んだ範囲のばらつきは 2 乗で足す(削る量の分だけ)
+                    spread = sqrt(spread * spread + w * w * sp * sp);
                 }
                 col = CloudColumn(m, uv, lod, envTop);
             }

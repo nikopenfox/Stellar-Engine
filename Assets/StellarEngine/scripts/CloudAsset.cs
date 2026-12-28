@@ -34,9 +34,10 @@ public class CloudAsset : ScriptableObject
     [Tooltip("フラクタルノイズの最も粗い模様の大きさ(km)。マップ 1 枚の大きさを割り切れる数に丸める(タイルの継ぎ目が出ないように)")] public float topNoiseSize = 4f; //km
 
     [Header("高さによる模様の変化(縦方向の変化)")]
-    [Tooltip("模様を切り替える高さの間隔(km)。層を高さのスライスに分け、スライスごとにランダムな位置で読んだ雲マップを細部として足し、隣のスライスとなめらかに混ぜる。0 で使わない")] public float sliceHeight = 0f; //km
+    [Tooltip("模様を切り替える高さの間隔(km)。層を高さのスライスに分け、スライスごとにランダムな位置で読んだ雲マップで雲の縁を削り、隣のスライスとなめらかに混ぜる。0 で使わない")] public float sliceHeight = 0f; //km
     [Tooltip("細部に読む雲マップの細かさ(元の雲マップに対する倍率。大きいほど細かい模様)")] public float detailScale = 2f;
-    [Range(0f, 1f), Tooltip("細部の強さ(雲マップの値に足す量。雲マップの平均からの差 × この値)")] public float detailStrength = 0.5f;
+    [Range(0f, 1f), Tooltip("細部で削る強さ(雲マップの値から引く量。細部の値 × この値 × 縁の重み)。削るだけなので、晴れた所に雲は生まれない")] public float detailStrength = 0.5f;
+    [Tooltip("削る範囲を縁に寄せる度合い。閾値からの雲マップの高さ(0〜1)がこの逆数を超える雲の中心は削らない(大きいほど縁だけを削る)")] public float erosionEdge = 2f;
 
     [Header("散乱")]
     [Tooltip("単一散乱アルベド ω(RGB、0〜1)。水の雲はほぼ 1")] public Vector3 albedo = new Vector3(0.99f, 0.99f, 0.99f);
