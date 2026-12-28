@@ -30,7 +30,7 @@ MonoBehaviour:
   ambientScale: 1
   windDirection: 90
   windSpeed: 30
-  maxDistance: 50
+  maxDistance: 300
   bakedMap: {fileID: 7648027149330481165}
   baked_map: {fileID: 2800000, guid: 6c310e85d4e08454cb47111121044bf9, type: 3}
   baked_hash: 86a3d1cb98d76ae7ee17d69b3fe4e7d2
