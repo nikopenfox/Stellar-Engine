@@ -59,6 +59,14 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField, Range(0f, 0.1f), Tooltip("ライトを持つ惑星は、地上の全光量に対する寄与度がこれ未満のときだけ光点の段にする(L_* の更新が少し遅れてよい弱いライト)。これの2倍以上でフル更新に戻す")] private float pointLightRatioMax = 0.001f;
     private const float POINT_LIGHT_PROMOTE_RATIO = 2f; //光点の段のライトの惑星は、寄与度が pointLightRatioMax のこの倍以上でフル更新に戻す
     private const float BODY_TIER_DEMOTE_RATIO = 0.8f; //視直径が meshCullDiameter のこの倍以下で光点の段に下げる(上げるのは meshCullDiameter を超えたとき)
+    [SerializeField, Tooltip("ON: 天体ごとの位置・測光・描画(Transform・描画順・スパイクの遮蔽・塵円盤)の更新を、updateInterval の周期の中の FixedUpdate に分けて順番に行う(負荷を平均化する。同じフレームで天体どうしの時刻が最大1周期ずれるので、低い時間倍率向け)。ライトの更新をするフレームでは天体を処理しない。ジャンプ中・観測者の天体や星系が変わった周期は従来どおり一度に更新する")] private bool isSpreadBodyUpdate = false;
+    private int spread_cursor; //今の周期で次に処理する天体(惑星 → 恒星の通し番号。0 が curPlanetStart)
+    private int spread_remaining; //今の周期で、まだ処理していない天体の数(0 なら周期の外)
+    private int spread_total; //周期を始めたときの天体の数(惑星 + 恒星)
+    private int spread_system = -1; //周期を始めたときの星系
+    private bool spread_isLightLast; //前の FixedUpdate でライトの更新をした(続けて2回は行わず、天体の処理の番を作る)
+    private bool spread_isDiskDist; //このフレームで塵円盤の深度用の天体の距離を求めたか
+    private int spread_diskBodyCount; //その天体の数
     private string obs_body_name_prev; //観測者の天体の名前の前回値(変わったときだけ番号を探す)
     private float debug_prevRotAxis = -1e30f, debug_prevLat = -1e30f, debug_prevLon = -1e30f, debug_prevYaw = -1e30f; //デバッグUIの表示の前回値
     private float debug_prevAtmOpacity = -1e30f, debug_prevTestFloat = -1e30f;
@@ -133,7 +141,8 @@ public class StarSystemManager : UdonSharpBehaviour
     private const int PROF_SUB_SPIKEOCC = 14; //スパイクの遮蔽判定 UpdateSpikeOcclusion(恒星更新の内訳)
     private const int PROF_SUB_RR = 15; //光点の惑星のラウンドロビン(天体の更新がない FixedUpdate。FixedUpdate全体の内訳)
     private const int PROF_SUB_DISK = 16; //塵円盤 UpdateDisk(天体その他の内訳)
-    private const int PROF_NUM = 17;
+    private const int PROF_SUB_SPREAD = 17; //天体の分散更新の1回分(isSpreadBodyUpdate。FixedUpdate全体の内訳)
+    private const int PROF_NUM = 18;
 
     [Header("時間")]
     private const int YEAR2SEC = 31557600;
@@ -740,18 +749,27 @@ public class StarSystemManager : UdonSharpBehaviour
         {
             isLightTickPending = false;
             LightModuleUpdate();
+            //分散更新では、ライトの更新をしたフレームに天体を処理しない
+            if (isSpreadBodyUpdate && !isJumping)
+            {
+                spread_isLightLast = true;
+                return;
+            }
         }
+
+        //分散更新: 天体ごとの更新を周期の中の FixedUpdate に分ける(ジャンプ中は従来どおり毎回すべて更新する)
+        if (isSpreadBodyUpdate && !isJumping)
+        {
+            FixedUpdateSpread();
+            return;
+        }
+        spread_remaining = 0; //従来の更新に戻ったら、途中の周期は捨てる(次に分散更新にしたときは新しい周期から始める)
 
         //ジャンプ中は景色が速く動くので、毎回更新する
         if (time < updateInterval && !isJumping)
         {
             //天体の更新がないフレームで、光点の段の惑星の測光を数個ずつ行う
-            if (isUsePointRoundRobin)
-            {
-                double profRR = ProfileNow();
-                UpdatePointBodiesRoundRobin();
-                ProfileAdd(PROF_SUB_RR, profRR);
-            }
+            UpdatePointRoundRobinProfiled();
             return;
         }
         else
@@ -759,8 +777,16 @@ public class StarSystemManager : UdonSharpBehaviour
             time = 0;
         }
 
-        prof = ProfileNow();
+        BodyTickBegin();
+        BodyTickFull();
+    }
 
+    /// <summary>
+    /// 天体の更新の前半(周期の始めに1回): デバッグ UI・ヨーイング・重力・天球の回転・星系図・温度光度コントロール・公転・観測者の位置。
+    /// </summary>
+    private void BodyTickBegin()
+    {
+        double prof = ProfileNow();
 
         if (isDebug)
         {
@@ -834,7 +860,15 @@ public class StarSystemManager : UdonSharpBehaviour
             UpdatePointBodiesRoundRobin(); //ジャンプ中は天体の更新がない FixedUpdate がないので、ここで行う
             if (starMap != null) { starMap.transform.rotation = view_surfaceQUnity; } //星空はライトの更新でしか回らないので、天体に合わせる
         }
-        prof = ProfileAdd(PROF_ORBIT, prof);
+        ProfileAdd(PROF_ORBIT, prof);
+    }
+
+    /// <summary>
+    /// 天体の更新の後半(従来の一度に更新する方式): すべての天体の位置・測光・描画順・塵円盤と、ライトの更新の予約。
+    /// </summary>
+    private void BodyTickFull()
+    {
+        double prof = ProfileNow();
         UpdatePlanet();
         //超低頻度ティック: 小さくなった惑星を光点の段に下げる(上げるのは UpdatePlanet ですぐに行う)
         if (slowTickTime >= slowTickInterval)
@@ -899,6 +933,166 @@ public class StarSystemManager : UdonSharpBehaviour
             return;
         }
         LightModuleUpdate();
+    }
+
+    //---------------- 負荷分散: 天体の分散更新(isSpreadBodyUpdate) ----------------
+
+    /// <summary>
+    /// 分散更新の FixedUpdate。ライトの更新をするフレームでは天体を処理しない(続けて2回は行わず、間に天体の処理の番を作る)。
+    /// それ以外のフレームでは、周期の残りの天体を残りのフレーム数で割った数ずつ処理する。
+    /// </summary>
+    private void FixedUpdateSpread()
+    {
+        if (L_time >= lightUpdateInterval && !spread_isLightLast)
+        {
+            L_time = 0;
+            spread_isLightLast = true;
+            LightModuleUpdate();
+            return;
+        }
+        spread_isLightLast = false;
+
+        //周期の途中で星系・天体の数が変わったら(同期の受信など)、周期を始め直す
+        if (spread_remaining > 0 && (spread_system != curSystem || spread_total != GetSpreadTotal()))
+        {
+            spread_remaining = 0;
+            time = updateInterval;
+        }
+
+        if (spread_remaining <= 0)
+        {
+            if (time < updateInterval)
+            {
+                UpdatePointRoundRobinProfiled();
+                return;
+            }
+            time = 0;
+            if (!StartSpreadCycle()) { return; } //一度に更新した
+        }
+
+        double prof = ProfileNow();
+        UpdateSpreadSlice();
+        ProfileAdd(PROF_SUB_SPREAD, prof);
+
+        UpdatePointRoundRobinProfiled();
+    }
+
+    //光点の段の惑星の測光を数個ずつ行う(処理時間はラウンドロビンの区間に入れる)
+    private void UpdatePointRoundRobinProfiled()
+    {
+        if (!isUsePointRoundRobin) { return; }
+        double profRR = ProfileNow();
+        UpdatePointBodiesRoundRobin();
+        ProfileAdd(PROF_SUB_RR, profRR);
+    }
+
+    //分散更新の対象の天体の数(現在の星系の惑星 + 恒星)
+    private int GetSpreadTotal()
+    {
+        return (curPlanetEnd - curPlanetStart) + (curStarEnd - curStarStart);
+    }
+
+    /// <summary>
+    /// 分散更新の周期を始める。前半(公転・天球の回転など)はここで1回だけ行い、周期の中のどの天体もこの時刻・回転で求める。
+    /// ジャンプを始めた・観測者の天体や星系が変わった周期は、景色が天体ごとにばらばらに飛ばないよう一度に更新して false を返す。
+    /// </summary>
+    private bool StartSpreadCycle()
+    {
+        string prevName = obs_body_name_prev;
+        int prevSys = curSystem;
+        BodyTickBegin();
+
+        if (isJumping || jump_isForceLight || prevName != obs_body_name_prev || prevSys != curSystem)
+        {
+            spread_remaining = 0;
+            BodyTickFull();
+            return false;
+        }
+
+        double prof = ProfileNow();
+        //UpdatePlanet・UpdateStar の前処理(周期の中では観測者の高さ・地平線はこの値を使う)
+        EnsureOcclusionArrays();
+        UpdateAtmParams();
+        UpdateHorizonGlobal(atm_h0);
+        EnsurePointBlocks();
+        EnsureTierArrays();
+
+        //段の判定と光点の段の周期は、前の周期で求めた値で行う
+        if (slowTickTime >= slowTickInterval)
+        {
+            slowTickTime = 0f;
+            SlowTickClassifyBodies();
+        }
+        if (pointCycleTime >= pointUpdateInterval)
+        {
+            pointCycleTime = 0f;
+            StartPointCycle();
+        }
+
+        //背景恒星(明るさはもともと bgStarsPerTick 個ずつ)
+        UpdateBackgroundStars(!IsRenderQueueReady());
+
+        if (isExtractOnPlaymode)
+        {
+            ExtractStar();
+            ExtractPlanet();
+        }
+        ProfileAdd(PROF_BODY_OTHER, prof);
+
+        spread_system = curSystem;
+        spread_total = GetSpreadTotal();
+        spread_cursor = 0;
+        spread_remaining = spread_total;
+        return true;
+    }
+
+    /// <summary>
+    /// 分散更新の1回分: 周期の残りの天体を、残りのフレーム数(ライトの更新のフレームを除いた見積もり)で割った数だけ、惑星 → 恒星の順に処理する。
+    /// 天体ごとに位置・測光・Transform・描画順・回折スパイクの遮蔽・その天体の塵円盤を更新する(描画順・遮蔽は、まだ番の来ていない天体の前の周期の値と比べる)。
+    /// 周期の時間を過ぎても残っていれば、一度に片付けず周期の始めと同じ割合で続ける。
+    /// </summary>
+    private void UpdateSpreadSlice()
+    {
+        float dt = Mathf.Max(Time.deltaTime, 1e-4f);
+        //周期全体で均等に割ったときの数
+        int framesAll = Mathf.RoundToInt(updateInterval / dt);
+        if (lightUpdateInterval > 0f) { framesAll -= Mathf.FloorToInt(updateInterval / lightUpdateInterval); }
+        framesAll = Mathf.Max(framesAll, 1);
+        int count = (spread_total + framesAll - 1) / framesAll;
+        //残りの時間で割った数(ライトの更新で処理できなかったフレームの分を取り戻す)
+        float left = updateInterval - time;
+        if (left > dt * 0.5f)
+        {
+            int framesLeft = Mathf.RoundToInt(left / dt);
+            if (lightUpdateInterval > 0f) { framesLeft -= Mathf.FloorToInt(left / lightUpdateInterval); }
+            framesLeft = Mathf.Max(framesLeft, 1);
+            count = Mathf.Max(count, (spread_remaining + framesLeft - 1) / framesLeft);
+        }
+
+        int planetCount = curPlanetEnd - curPlanetStart;
+        bool isOrderReady = IsRenderQueueReady();
+        spread_isDiskDist = false;
+        for (int k = 0; k < count && spread_remaining > 0; k++)
+        {
+            int ka = spread_cursor;
+            spread_cursor++;
+            spread_remaining--;
+
+            if (ka < planetCount)
+            {
+                int i = curPlanetStart + ka;
+                UpdatePlanetSingle(i);
+                UpdateDiskForHost((int)PlanetParentTypes.Planet, i);
+            }
+            else
+            {
+                int s = curStarStart + ka - planetCount;
+                UpdateStarSingle(s);
+                UpdateDiskForHost((int)PlanetParentTypes.Star, s);
+            }
+            if (isOrderReady) { UpdateRenderQueueSingle(ka); }
+            UpdateSpikeOcclusionSingle(ka);
+        }
     }
 
     //観測者の天体と位置を設定する(PlanetPositionUpdate の直後に呼ぶ)
@@ -1705,7 +1899,7 @@ public class StarSystemManager : UdonSharpBehaviour
             debug_profileCount = new int[PROF_NUM];
             debug_profileMax = new double[PROF_NUM];
             debug_profileName = new string[] { "時刻更新", "公転", "惑星更新", "恒星更新", "天体その他", "惑星の光源", "ライト", "大気", "雲", "星空", "FixedUpdate全体",
-                "(内訳)透過率", "(内訳)光点・スパイク", "(内訳)描画順", "(内訳)スパイク遮蔽", "(内訳)ラウンドロビン", "(内訳)塵円盤" };
+                "(内訳)透過率", "(内訳)光点・スパイク", "(内訳)描画順", "(内訳)スパイク遮蔽", "(内訳)ラウンドロビン", "(内訳)塵円盤", "(内訳)分散更新" };
             debug_profileLogStart = debug_profileWatch.Elapsed.TotalMilliseconds;
         }
         return debug_profileWatch.Elapsed.TotalMilliseconds;
@@ -2552,76 +2746,84 @@ public class StarSystemManager : UdonSharpBehaviour
 
         for (int i = curPlanetStart; i < curPlanetEnd; i++)
         {
-            //着陸時の処理
-            if (isLanded[i])
+            UpdatePlanetSingle(i);
+        }
+    }
+
+    /// <summary>
+    /// 惑星 i の1回分の更新(着陸時の処理・位置・段の昇格・測光)。前処理(UpdateAtmParams・Ensure*)は呼ぶ側で済ませておく。
+    /// </summary>
+    private void UpdatePlanetSingle(int i)
+    {
+        //着陸時の処理
+        if (isLanded[i])
+        {
+            body_planet[i].SetActive(false);
+
+            //壊れた Transform(以前の距離0の計算で NaN・Infinity になったもの)を戻す。NaN・無限大は x - x が 0 にならない
+            Transform bt = body_planet[i].transform;
+            Vector3 bp = bt.position;
+            Vector3 bs = bt.localScale;
+            if (!(bp.x - bp.x == 0f && bp.y - bp.y == 0f && bp.z - bp.z == 0f && bs.x - bs.x == 0f && bs.y - bs.y == 0f && bs.z - bs.z == 0f))
             {
-                body_planet[i].SetActive(false);
-
-                //壊れた Transform(以前の距離0の計算で NaN・Infinity になったもの)を戻す。NaN・無限大は x - x が 0 にならない
-                Transform bt = body_planet[i].transform;
-                Vector3 bp = bt.position;
-                Vector3 bs = bt.localScale;
-                if (!(bp.x - bp.x == 0f && bp.y - bp.y == 0f && bp.z - bp.z == 0f && bs.x - bs.x == 0f && bs.y - bs.y == 0f && bs.z - bs.z == 0f))
-                {
-                    bt.position = cSphere != null ? cSphere.transform.position : Vector3.zero;
-                    bt.localScale = Vector3.one;
-                }
-
-                occlusion_planet[i] = 1f;
-
-                flux_planet_obs[i] = MIN_F;
-                flux_planet_obs_surface[i] = MIN_F;
-
-                appDiameter_planet[i] = 180f;
-                height_planet[i] = -1f;
-                height_planet_angle[i] = -90f;
-                distance_planet[i] = MIN_F;
-
-                //ライトを持たない惑星の lightIndex_planet は 0(恒星0)のままなので、L_* には書かない
-                if (isUseLight[i])
-                {
-                    int li = lightIndex_planet[i];
-                    L_isLanded[li] = true;
-
-                    L_flux[li] = MIN_F;
-                    L_flux_light[li] = MIN_F;
-                    L_flux_surface[li] = MIN_F;
-                    L_surfaceBrightness[li] = MIN_F;
-                    L_airmass[li] = 1f;
-                    L_transmittance[li] = Vector3.one;
-
-                    L_exposureness[li] = 0f;
-                }
-
-                if (spikeIntensity_planet != null && i < spikeIntensity_planet.Length) { spikeIntensity_planet[i] = 0f; }
-
-                //Debug.Log("landed:" + body_planet[obs_body_index].name);
-
-                continue;
+                bt.position = cSphere != null ? cSphere.transform.position : Vector3.zero;
+                bt.localScale = Vector3.one;
             }
 
-            //位置(天球上の位置・Transform・高度)は、すべての天体で毎回求める(自転で天球が回るため)
-            UpdatePlanetGeom(i);
+            occlusion_planet[i] = 1f;
 
-            //光点の段の天体の視直径がメッシュを描く大きさになったら(ライトの惑星は寄与度が大きくなったら)、すぐにフル更新に上げる
-            bool isPromoted = false;
-            if (bodyTier[i] != BODY_TIER_FULL && (!isUsePointRoundRobin || !IsPointSize(i, 1f) || !IsLightSmall(i, POINT_LIGHT_PROMOTE_RATIO)))
+            flux_planet_obs[i] = MIN_F;
+            flux_planet_obs_surface[i] = MIN_F;
+
+            appDiameter_planet[i] = 180f;
+            height_planet[i] = -1f;
+            height_planet_angle[i] = -90f;
+            distance_planet[i] = MIN_F;
+
+            //ライトを持たない惑星の lightIndex_planet は 0(恒星0)のままなので、L_* には書かない
+            if (isUseLight[i])
             {
-                bodyTier[i] = BODY_TIER_FULL;
-                isPromoted = true;
+                int li = lightIndex_planet[i];
+                L_isLanded[li] = true;
+
+                L_flux[li] = MIN_F;
+                L_flux_light[li] = MIN_F;
+                L_flux_surface[li] = MIN_F;
+                L_surfaceBrightness[li] = MIN_F;
+                L_airmass[li] = 1f;
+                L_transmittance[li] = Vector3.one;
+
+                L_exposureness[li] = 0f;
             }
 
-            if (bodyTier[i] == BODY_TIER_FULL)
-            {
-                UpdatePlanetPhoto(i);
-                //上げた天体は、メッシュを出すフレームで光源も合わせる(光点の段では UpdatePlanetLightning を飛ばしているため)
-                if (isPromoted) { UpdatePlanetLightningSingle(i); }
-            }
-            else if (spikeIntensity_planet != null && i < spikeIntensity_planet.Length)
-            {
-                //測光はラウンドロビンで行う。回折スパイクの遮蔽判定に使う向きだけ、今の天球の位置で求め直す
-                spikeDir_planet[i] = CalcPhotocenterDir(view_position_planetUnity[i], phaseDir_planet[i], (float)appDiameter_planet[i]);
-            }
+            if (spikeIntensity_planet != null && i < spikeIntensity_planet.Length) { spikeIntensity_planet[i] = 0f; }
+
+            //Debug.Log("landed:" + body_planet[obs_body_index].name);
+
+            return;
+        }
+
+        //位置(天球上の位置・Transform・高度)は、すべての天体で毎回求める(自転で天球が回るため)
+        UpdatePlanetGeom(i);
+
+        //光点の段の天体の視直径がメッシュを描く大きさになったら(ライトの惑星は寄与度が大きくなったら)、すぐにフル更新に上げる
+        bool isPromoted = false;
+        if (bodyTier[i] != BODY_TIER_FULL && (!isUsePointRoundRobin || !IsPointSize(i, 1f) || !IsLightSmall(i, POINT_LIGHT_PROMOTE_RATIO)))
+        {
+            bodyTier[i] = BODY_TIER_FULL;
+            isPromoted = true;
+        }
+
+        if (bodyTier[i] == BODY_TIER_FULL)
+        {
+            UpdatePlanetPhoto(i);
+            //上げた天体は、メッシュを出すフレームで光源も合わせる(光点の段では UpdatePlanetLightning を飛ばしているため)
+            if (isPromoted) { UpdatePlanetLightningSingle(i); }
+        }
+        else if (spikeIntensity_planet != null && i < spikeIntensity_planet.Length)
+        {
+            //測光はラウンドロビンで行う。回折スパイクの遮蔽判定に使う向きだけ、今の天球の位置で求め直す
+            spikeDir_planet[i] = CalcPhotocenterDir(view_position_planetUnity[i], phaseDir_planet[i], (float)appDiameter_planet[i]);
         }
     }
 
@@ -3084,105 +3286,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
         for (int i = curStarStart; i < curStarEnd; i++)
         {
-            //恒星の位置は PlanetPositionUpdate が決める(共通重心に入っていなければ原点)
-            positionRelative_star[i] = (position_star[i] - obs_base) - obs_offset; //相対位置を求める
-
-
-
-            var distCor = (float)distUnity / positionRelative_star[i].magnitude; //距離正規化のための補正値
-
-
-            view_position_starUnity[i] = view_surfaceQUnity * new Vector3(positionRelative_star[i].x * (float)distCor,
-                                                positionRelative_star[i].z * (float)distCor,
-                                                positionRelative_star[i].y * (float)distCor);
-
-            body_star[i].transform.position = cSphere.transform.position + view_position_starUnity[i];
-
-            body_star[i].transform.localScale = new Vector3((float)rad_star[i], (float)rad_star[i], (float)rad_star[i]) * distCor;
-
-            //視直径。半径と同じ単位(スケール済みkm)の相対位置から求める
-            //(distance_starはAUで、しかもこの後で更新されるので使わない。Asinは半径より近いとNaNになるのでAtanを使う)
-            float starDist = positionRelative_star[i].magnitude;
-            float starDiameterDeg = starDist > 0 ? 2f * Mathf.Rad2Deg * Mathf.Atan((float)rad_star[i] / starDist) : 180f;
-            appDiameter_star[i] = starDiameterDeg;
-
-
-
-            var scaledAuPos = positionRelative_star[i] / (float)scaledAU;
-            distance_star[i] = scaledAuPos.magnitude;
-            obsFlux_star[i] =  lum[i] / (distance_star[i] * distance_star[i]);
-
-            //食: 観測者のいる天体の遮蔽天体に隠されている分を減らす
-            occlusion_star[i] = CalcOcclusion(obs_position, position_star[i], (float)rad_star[i], obs_body_index);
-            obsFlux_star[i] *= occlusion_star[i];
-            obsFlux_star_vis[i] = obsFlux_star[i] * TempToFlux(profile_teff, profile_visibleLightRatio, profile_count[currentPresetIndex], profile_index[currentPresetIndex], (float)teff_star[i]);
-            appMagn_star[i] = CalcVisMagnitude(obsFlux_star_vis[i]);
-
-
-            //高度の計算
-            var ots = positionRelative_star[i].normalized;
-            //ots = new Vector3 (ots.x, ots.z, ots.y);
-            sunVecObj.rotation = Quaternion.LookRotation(ots);
-            height_star[i] = Vector3.Dot(surfaceVec, ots);
-            height_star_angle[i] = (180 / Mathf.PI) * Mathf.Asin(Mathf.Clamp(height_star[i], -1f, 1f)); //内積は誤差で1を超えることがある
-            //Debug.Log("ots: " + ots + " surface: " + surfaceVec);
-
-            //視直径が小さい恒星・地平線の下に沈み切った恒星はメッシュを描画しない
-            SetMeshVisible(mesh_star[i], starDiameterDeg, (float)height_star_angle[i]);
-
-            var airmass = CalcAirMass(height_star[i], appDiameter_star[i], false);
-            double profSub = ProfileNow();
-            Vector3 trans = atm_isValid ? CalcStETransmittance((float)height_star[i]) : Vector3.one; //空と同じ大気での透過率
-            ProfileAdd(PROF_SUB_TRANS, profSub);
-
-            //大気密度による地平線下での散乱強さ
-            float scatterDensity = atmOpacity * atmOpacity;
-            float exposureness = jump_isSpace ? 1f : CalcExposureness(height_star_angle[i], appDiameter_star[i], GetHorizonDeg()); //大気の外では地平線に隠れない
-            float surfaceFlux = CalcSurfaceFlux(obsFlux_star_vis[i], airmass, trans);
-
-            obsFlux_star_surface[i] = Mathf.Lerp(surfaceFlux * scatterDensity, surfaceFlux, exposureness);
-
-            //lightObj_star[i].transform.LookAt(cSphere.transform.position);
-            //lightObj_star[i].intensity = LogScaling((float)obsFlux_star[i]);
-
-
-
-            //Light Module更新
-
-            //L_lightVector[i] = StarSystemManager.Vec3Mul( ots, view_surfaceVecUnity);
-            L_teff[i] = (float)teff_star[i];
-            L_lightPhase[i] = 1f; //恒星は常に1
-            L_fluxBol[i] = (float)obsFlux_star[i];
-            L_flux_light[i] = (float)obsFlux_star_surface[i];
-            L_flux_surface[i] = (float)obsFlux_star_surface[i];
-            //見えている部分の表面輝度は食で変わらないので、隠された分を戻して求める
-            double unoccludedFlux = occlusion_star[i] > 0f ? obsFlux_star_surface[i] / occlusion_star[i] : 0;
-            L_surfaceBrightness[i] = CalcSurfaceBrightness(unoccludedFlux, rad_star[i] / scaledAU, distance_star[i]);
-            L_airmass[i] = (float)airmass;
-            L_transmittance[i] = trans;
-            L_absLum[i] = (float)lum[i];
-            L_dist[i] = distance_star[i];
-
-            L_exposureness[i] = exposureness;
-
-            //光点・回折スパイク・光芒(大気減光後の明るさで描く。恒星は自ら光るので中心はずらさない)
-            {
-                Color pointCol = ObsTempToColor((float)teff_star[i])
-                    * GetAtmReddening((float)airmass, trans);
-                profSub = ProfileNow();
-                float spikeIntensity = UpdatePoint(GetRenderer(point_star, i), GetBlock(pointBlock_star, i),
-                    GetRenderer(spike_star, i), GetBlock(spikeBlock_star, i),
-                    starDiameterDeg, CalcVisMagnitude(obsFlux_star_surface[i]), pointCol, Vector4.zero, GetFlag(isUsePSF_star, i));
-                ProfileAdd(PROF_SUB_POINT, profSub);
-                if (spikeIntensity_star != null && i < spikeIntensity_star.Length)
-                {
-                    spikeIntensity_star[i] = spikeIntensity;
-                    spikeDir_star[i] = view_position_starUnity[i].normalized;
-                }
-            }
-
-
-            //Debug.Log("obsFlux: " + obsFlux_star[i]);
+            UpdateStarSingle(i);
         }
 
         //他の星系の恒星(背景恒星)。エディタのプレビュー・ジャンプ中は明るさもすべて求め直す
@@ -3192,6 +3296,112 @@ public class StarSystemManager : UdonSharpBehaviour
         double profOcc = ProfileNow();
         UpdateSpikeOcclusion();
         ProfileAdd(PROF_SUB_SPIKEOCC, profOcc);
+    }
+
+    /// <summary>
+    /// 恒星 i の1回分の更新(位置・Transform・放射束・食・大気減光・Light Module・光点)。前処理(UpdateAtmParams・Ensure*)は呼ぶ側で済ませておく。
+    /// </summary>
+    private void UpdateStarSingle(int i)
+    {
+        //恒星の位置は PlanetPositionUpdate が決める(共通重心に入っていなければ原点)
+        positionRelative_star[i] = (position_star[i] - obs_base) - obs_offset; //相対位置を求める
+
+
+
+        var distCor = (float)distUnity / positionRelative_star[i].magnitude; //距離正規化のための補正値
+
+
+        view_position_starUnity[i] = view_surfaceQUnity * new Vector3(positionRelative_star[i].x * (float)distCor,
+                                            positionRelative_star[i].z * (float)distCor,
+                                            positionRelative_star[i].y * (float)distCor);
+
+        body_star[i].transform.position = cSphere.transform.position + view_position_starUnity[i];
+
+        body_star[i].transform.localScale = new Vector3((float)rad_star[i], (float)rad_star[i], (float)rad_star[i]) * distCor;
+
+        //視直径。半径と同じ単位(スケール済みkm)の相対位置から求める
+        //(distance_starはAUで、しかもこの後で更新されるので使わない。Asinは半径より近いとNaNになるのでAtanを使う)
+        float starDist = positionRelative_star[i].magnitude;
+        float starDiameterDeg = starDist > 0 ? 2f * Mathf.Rad2Deg * Mathf.Atan((float)rad_star[i] / starDist) : 180f;
+        appDiameter_star[i] = starDiameterDeg;
+
+
+
+        var scaledAuPos = positionRelative_star[i] / (float)scaledAU;
+        distance_star[i] = scaledAuPos.magnitude;
+        obsFlux_star[i] =  lum[i] / (distance_star[i] * distance_star[i]);
+
+        //食: 観測者のいる天体の遮蔽天体に隠されている分を減らす
+        occlusion_star[i] = CalcOcclusion(obs_position, position_star[i], (float)rad_star[i], obs_body_index);
+        obsFlux_star[i] *= occlusion_star[i];
+        obsFlux_star_vis[i] = obsFlux_star[i] * TempToFlux(profile_teff, profile_visibleLightRatio, profile_count[currentPresetIndex], profile_index[currentPresetIndex], (float)teff_star[i]);
+        appMagn_star[i] = CalcVisMagnitude(obsFlux_star_vis[i]);
+
+
+        //高度の計算
+        var ots = positionRelative_star[i].normalized;
+        //ots = new Vector3 (ots.x, ots.z, ots.y);
+        sunVecObj.rotation = Quaternion.LookRotation(ots);
+        height_star[i] = Vector3.Dot(surfaceVec, ots);
+        height_star_angle[i] = (180 / Mathf.PI) * Mathf.Asin(Mathf.Clamp(height_star[i], -1f, 1f)); //内積は誤差で1を超えることがある
+        //Debug.Log("ots: " + ots + " surface: " + surfaceVec);
+
+        //視直径が小さい恒星・地平線の下に沈み切った恒星はメッシュを描画しない
+        SetMeshVisible(mesh_star[i], starDiameterDeg, (float)height_star_angle[i]);
+
+        var airmass = CalcAirMass(height_star[i], appDiameter_star[i], false);
+        double profSub = ProfileNow();
+        Vector3 trans = atm_isValid ? CalcStETransmittance((float)height_star[i]) : Vector3.one; //空と同じ大気での透過率
+        ProfileAdd(PROF_SUB_TRANS, profSub);
+
+        //大気密度による地平線下での散乱強さ
+        float scatterDensity = atmOpacity * atmOpacity;
+        float exposureness = jump_isSpace ? 1f : CalcExposureness(height_star_angle[i], appDiameter_star[i], GetHorizonDeg()); //大気の外では地平線に隠れない
+        float surfaceFlux = CalcSurfaceFlux(obsFlux_star_vis[i], airmass, trans);
+
+        obsFlux_star_surface[i] = Mathf.Lerp(surfaceFlux * scatterDensity, surfaceFlux, exposureness);
+
+        //lightObj_star[i].transform.LookAt(cSphere.transform.position);
+        //lightObj_star[i].intensity = LogScaling((float)obsFlux_star[i]);
+
+
+
+        //Light Module更新
+
+        //L_lightVector[i] = StarSystemManager.Vec3Mul( ots, view_surfaceVecUnity);
+        L_teff[i] = (float)teff_star[i];
+        L_lightPhase[i] = 1f; //恒星は常に1
+        L_fluxBol[i] = (float)obsFlux_star[i];
+        L_flux_light[i] = (float)obsFlux_star_surface[i];
+        L_flux_surface[i] = (float)obsFlux_star_surface[i];
+        //見えている部分の表面輝度は食で変わらないので、隠された分を戻して求める
+        double unoccludedFlux = occlusion_star[i] > 0f ? obsFlux_star_surface[i] / occlusion_star[i] : 0;
+        L_surfaceBrightness[i] = CalcSurfaceBrightness(unoccludedFlux, rad_star[i] / scaledAU, distance_star[i]);
+        L_airmass[i] = (float)airmass;
+        L_transmittance[i] = trans;
+        L_absLum[i] = (float)lum[i];
+        L_dist[i] = distance_star[i];
+
+        L_exposureness[i] = exposureness;
+
+        //光点・回折スパイク・光芒(大気減光後の明るさで描く。恒星は自ら光るので中心はずらさない)
+        {
+            Color pointCol = ObsTempToColor((float)teff_star[i])
+                * GetAtmReddening((float)airmass, trans);
+            profSub = ProfileNow();
+            float spikeIntensity = UpdatePoint(GetRenderer(point_star, i), GetBlock(pointBlock_star, i),
+                GetRenderer(spike_star, i), GetBlock(spikeBlock_star, i),
+                starDiameterDeg, CalcVisMagnitude(obsFlux_star_surface[i]), pointCol, Vector4.zero, GetFlag(isUsePSF_star, i));
+            ProfileAdd(PROF_SUB_POINT, profSub);
+            if (spikeIntensity_star != null && i < spikeIntensity_star.Length)
+            {
+                spikeIntensity_star[i] = spikeIntensity;
+                spikeDir_star[i] = view_position_starUnity[i].normalized;
+            }
+        }
+
+
+        //Debug.Log("obsFlux: " + obsFlux_star[i]);
     }
 
     /// <summary>
@@ -3263,57 +3473,67 @@ public class StarSystemManager : UdonSharpBehaviour
     {
         if (!IsRenderQueueReady()) { return; }
 
+        int total = GetSpreadTotal();
+        for (int ka = 0; ka < total; ka++)
+        {
+            UpdateRenderQueueSingle(ka);
+        }
+    }
+
+    /// <summary>
+    /// 天体 ka(現在の星系の惑星 → 恒星の通し番号。0 が curPlanetStart)の描画順と深度の順位を、ほかの天体の今の距離と比べて決める。
+    /// IsRenderQueueReady を呼ぶ側で確かめておく。
+    /// </summary>
+    private void UpdateRenderQueueSingle(int ka)
+    {
         //現在の星系の天体だけを並べる。a・b は GetRenderDistance の通し番号(背景恒星は最も遠い深度で固定)
         int planetNum = name_planet.Length;
         int planetCount = curPlanetEnd - curPlanetStart;
         int starBase = planetNum + curStarStart - planetCount;
         int total = planetCount + curStarEnd - curStarStart;
 
-        for (int ka = 0; ka < total; ka++)
+        int a = ka < planetCount ? curPlanetStart + ka : starBase + ka;
+        double distA = GetRenderDistance(a);
+        if (distA < 0) { return; }
+
+        //自分より近い天体の数(描画順)と遠い天体の数(深度の順位)。同じ距離なら番号の小さい方を遠いとみなす
+        int nearer = 0;
+        int farther = 0;
+        for (int kb = 0; kb < total; kb++)
         {
-            int a = ka < planetCount ? curPlanetStart + ka : starBase + ka;
-            double distA = GetRenderDistance(a);
-            if (distA < 0) { continue; }
+            if (kb == ka) { continue; }
+            int b = kb < planetCount ? curPlanetStart + kb : starBase + kb;
+            double distB = GetRenderDistance(b);
+            if (distB < 0) { continue; }
+            if (distB > distA || (distB == distA && b < a)) { farther++; }
+            else { nearer++; }
+        }
 
-            //自分より近い天体の数(描画順)と遠い天体の数(深度の順位)。同じ距離なら番号の小さい方を遠いとみなす
-            int nearer = 0;
-            int farther = 0;
-            for (int kb = 0; kb < total; kb++)
+        int queue = BASEQUEUE + nearer;
+
+        //変わったときだけ設定する
+        if (a < planetNum)
+        {
+            if (mat_planet[a] != null && (renderQueue_planet[a] != queue || depthRank_planet[a] != farther))
             {
-                if (kb == ka) { continue; }
-                int b = kb < planetCount ? curPlanetStart + kb : starBase + kb;
-                double distB = GetRenderDistance(b);
-                if (distB < 0) { continue; }
-                if (distB > distA || (distB == distA && b < a)) { farther++; }
-                else { nearer++; }
+                mat_planet[a].renderQueue = queue;
+                renderQueue_planet[a] = queue;
+                depthRank_planet[a] = farther;
+                SetOrderedDepth(mesh_planet[a], renderBlock_planet[a], farther);
+                //光点・光芒も本体と同じ深度にして、手前の天体に隠れるようにする(回折スパイクは UpdateSpikeOcclusion で判定する)
+                SetOrderedDepthIfExists(GetRenderer(point_planet, a), GetBlock(pointBlock_planet, a), farther);
             }
-
-            int queue = BASEQUEUE + nearer;
-
-            //変わったときだけ設定する
-            if (a < planetNum)
+        }
+        else
+        {
+            int s = a - planetNum;
+            if (mat_star[s] != null && (renderQueue_star[s] != queue || depthRank_star[s] != farther))
             {
-                if (mat_planet[a] != null && (renderQueue_planet[a] != queue || depthRank_planet[a] != farther))
-                {
-                    mat_planet[a].renderQueue = queue;
-                    renderQueue_planet[a] = queue;
-                    depthRank_planet[a] = farther;
-                    SetOrderedDepth(mesh_planet[a], renderBlock_planet[a], farther);
-                    //光点・光芒も本体と同じ深度にして、手前の天体に隠れるようにする(回折スパイクは UpdateSpikeOcclusion で判定する)
-                    SetOrderedDepthIfExists(GetRenderer(point_planet, a), GetBlock(pointBlock_planet, a), farther);
-                }
-            }
-            else
-            {
-                int s = a - planetNum;
-                if (mat_star[s] != null && (renderQueue_star[s] != queue || depthRank_star[s] != farther))
-                {
-                    mat_star[s].renderQueue = queue;
-                    renderQueue_star[s] = queue;
-                    depthRank_star[s] = farther;
-                    SetOrderedDepth(mesh_star[s], renderBlock_star[s], farther);
-                    SetOrderedDepthIfExists(GetRenderer(point_star, s), GetBlock(pointBlock_star, s), farther);
-                }
+                mat_star[s].renderQueue = queue;
+                renderQueue_star[s] = queue;
+                depthRank_star[s] = farther;
+                SetOrderedDepth(mesh_star[s], renderBlock_star[s], farther);
+                SetOrderedDepthIfExists(GetRenderer(point_star, s), GetBlock(pointBlock_star, s), farther);
             }
         }
     }
@@ -3473,7 +3693,39 @@ public class StarSystemManager : UdonSharpBehaviour
     {
         if (mesh_disk == null || block_disk == null || mesh_disk.Length == 0) { return; }
 
-        //深度の判定に使う天体の距離(UpdateRenderQueue と同じ GetRenderDistance。観測者のいる天体は除く)
+        int bodyCount = CollectDiskBodyDist();
+        for (int d = 0; d < mesh_disk.Length && d < block_disk.Length; d++)
+        {
+            UpdateDiskSingle(d, bodyCount);
+        }
+    }
+
+    /// <summary>
+    /// 分散更新: 中心天体(hostType は PlanetParentTypes の値)を更新した直後に、その天体の塵円盤を更新する。
+    /// 深度の判定に使う天体の距離は、そのフレームで最初に必要になったときに1回だけ求める。
+    /// </summary>
+    private void UpdateDiskForHost(int hostType, int h)
+    {
+        if (mesh_disk == null || block_disk == null || mesh_disk.Length == 0) { return; }
+        if (hostType_disk == null || hostIndex_disk == null) { return; }
+
+        for (int d = 0; d < mesh_disk.Length && d < block_disk.Length && d < hostType_disk.Length && d < hostIndex_disk.Length; d++)
+        {
+            if (hostType_disk[d] != hostType || hostIndex_disk[d] != h) { continue; }
+            if (!spread_isDiskDist)
+            {
+                spread_diskBodyCount = CollectDiskBodyDist();
+                spread_isDiskDist = true;
+            }
+            UpdateDiskSingle(d, spread_diskBodyCount);
+        }
+    }
+
+    /// <summary>
+    /// 深度の判定に使う天体の距離(UpdateRenderQueue と同じ GetRenderDistance。観測者のいる天体は除く)を diskBodyDist に入れ、その数を返す。
+    /// </summary>
+    private int CollectDiskBodyDist()
+    {
         int bodyCount = 0;
         int planetCount = curPlanetEnd - curPlanetStart;
         int total = planetCount + curStarEnd - curStarStart;
@@ -3485,160 +3737,164 @@ public class StarSystemManager : UdonSharpBehaviour
             diskBodyDist[bodyCount] = (float)dk;
             bodyCount++;
         }
+        return bodyCount;
+    }
 
+    /// <summary>
+    /// 塵円盤 d の向き・表示・光源・大気・露出・深度用の天体の距離を設定する。bodyCount は CollectDiskBodyDist の戻り値。
+    /// </summary>
+    private void UpdateDiskSingle(int d, int bodyCount)
+    {
         double radSun2 = RAD_SUN_AU * RAD_SUN_AU;
 
-        for (int d = 0; d < mesh_disk.Length && d < block_disk.Length; d++)
+        MeshRenderer mr = mesh_disk[d];
+        if (mr == null || lutBaked_disk[d] == null || lutProfile_disk[d] == null) { return; }
+
+        int h = hostIndex_disk[d];
+        bool isStarHost = hostType_disk[d] == (int)PlanetParentTypes.Star;
+        //他の星系の円盤は描かない
+        if (isStarHost ? (h < curStarStart || h >= curStarEnd) : !IsPlanetInCurrentSystem(h))
         {
-            MeshRenderer mr = mesh_disk[d];
-            if (mr == null || lutBaked_disk[d] == null || lutProfile_disk[d] == null) { continue; }
-
-            int h = hostIndex_disk[d];
-            bool isStarHost = hostType_disk[d] == (int)PlanetParentTypes.Star;
-            //他の星系の円盤は描かない
-            if (isStarHost ? (h < curStarStart || h >= curStarEnd) : !IsPlanetInCurrentSystem(h))
-            {
-                if (mr.enabled) { mr.enabled = false; }
-                continue;
-            }
-            double dist, rad, height, appDiameterHost, atten;
-            Quaternion hostRot;
-            bool isGround = false; //観測者のいる天体(ジャンプで空を描いている天体を含む)の円盤を、地上から描く
-            if (isStarHost)
-            {
-                dist = positionRelative_star[h].magnitude;
-                rad = rad_star[h];
-                height = height_star[h];
-                appDiameterHost = appDiameter_star[h];
-                hostRot = view_surfaceQUnity * bodys_baseRotationQ;
-                atten = obsFlux_star_vis[h] > 0 ? obsFlux_star_surface[h] / obsFlux_star_vis[h] : 0;
-            }
-            else
-            {
-                isGround = isLanded[h];
-                dist = isGround ? -1 : distance_planet[h];
-                rad = rad_planet[h];
-                height = height_planet[h];
-                appDiameterHost = appDiameter_planet[h];
-                //地上から見るときもメッシュと同じ式(ジャンプで空とメッシュを切り替えても向きが変わらない)。降りた天体は UpdatePlanetGeom を通らないのでここで求める
-                hostRot = isGround ? rotation_planet[h] * view_surfaceQUnity * bodys_baseRotationQ : view_rotation_planetUnity[h];
-                atten = flux_planet_obs[h] > 0 ? flux_planet_obs_surface[h] / flux_planet_obs[h] : 0;
-            }
-
-            //外側の視直径が小さい円盤・観測者のいる天体の円盤は描かない
-            float outer = shape_disk[d].y;
-            float appDiameterDeg = dist > 0 ? 2f * Mathf.Rad2Deg * Mathf.Atan((float)(outer * rad / dist)) : 180f;
-            bool isVisible = isUseDisk && (isGround || (dist > 0 && !(appDiameterDeg * 60f <= meshCullDiameter)));
-            //地上から見るときは天球(頭)の側に付け替えて置く(中心天体の body は降りている間は非表示のため)。それ以外は元の親に戻す
-            float groundUnit = PlaceDiskGround(d, isGround && isVisible, rad);
-            if (mr.enabled != isVisible) { mr.enabled = isVisible; }
-            if (!isVisible) { continue; }
-
-            Quaternion diskRot = hostRot * tilt_disk[d];
-            mr.transform.rotation = diskRot;
-            Quaternion invRot = Quaternion.Inverse(diskRot);
-
-            MaterialPropertyBlock b = block_disk[d];
-
-            //光源
-            int lightCount = 0;
-            double groundPower = 0; //地上から見るときの露出の見積もりに使う、中心天体が受ける光の合計
-            if (isStarHost)
-            {
-                //中心の恒星: r = 1(恒星の半径)での値。シェーダーが 1/r^2 で減らす
-                double radAU = rad / scaledAU;
-                double power = radAU > 0 ? lum[h] / (radAU * radAU) : 0;
-                Color c = GetCachedStarColor(h) * (float)(power * radSun2);
-                b.SetVector(diskProp_lightRad[0], new Vector4(c.r, c.g, c.b, 0f));
-                lightCount = 1;
-            }
-            else
-            {
-                int count = Mathf.Min(lightSourceType_planet[h].Length, MAX_LIGHT_SOURCE);
-                for (int j = 0; j < count; j++)
-                {
-                    int srcIdx = lightSourceIndex_planet[h][j];
-                    Vector3 dirSys;
-                    double power = 0;
-                    Color col;
-                    if (lightSourceType_planet[h][j] == (int)PlanetParentTypes.Star)
-                    {
-                        dirSys = position_star[srcIdx] - position_planet[h];
-                        double distAU = dirSys.magnitude / scaledAU;
-                        power = distAU > 0 ? lum[srcIdx] / (distAU * distAU) : 0;
-                        power *= CalcOcclusion(position_planet[h], position_star[srcIdx], (float)rad_star[srcIdx], h);
-                        col = GetCachedStarColor(srcIdx);
-                    }
-                    else
-                    {
-                        //惑星照(UpdatePlanetLightningSingle と同じ式)
-                        int starIdx = GetRootStarIndex(srcIdx);
-                        Vector3 srcPos = position_planet[srcIdx];
-                        dirSys = srcPos - position_planet[h];
-                        double distSrc = dirSys.magnitude;
-                        double starDistAU = (position_star[starIdx] - srcPos).magnitude / scaledAU;
-                        if (distSrc > 0 && starDistAU > 0)
-                        {
-                            float cosAlpha = Vector3.Dot((position_star[starIdx] - srcPos).normalized, (position_planet[h] - srcPos).normalized);
-                            float obsFactor = ObserverFactor((float)(rad_planet[srcIdx] / distSrc), cosAlpha);
-                            power = lum[starIdx] / (starDistAU * starDistAU) * albedoGeom[srcIdx] * obsFactor * occlusion_planet[srcIdx];
-                        }
-                        Color baseCol = lightBaseColor_planet[srcIdx];
-                        if (Mathf.Max(baseCol.r, Mathf.Max(baseCol.g, baseCol.b)) <= 0f) { baseCol = Color.white; }
-                        col = ColorScaling(baseCol * GetCachedStarColor(starIdx));
-                    }
-
-                    Vector3 lw = view_surfaceQUnity * new Vector3(dirSys.x, dirSys.z, dirSys.y);
-                    Vector3 ld = invRot * lw.normalized; //円盤の座標(R を 1 とした等方なスケールなので向きは回転だけ)
-                    groundPower += power;
-                    Color rc = col * (float)(power * radSun2);
-                    b.SetVector(diskProp_lightDir[j], new Vector4(ld.x, ld.y, ld.z, 0f));
-                    b.SetVector(diskProp_lightRad[j], new Vector4(rc.r, rc.g, rc.b, 0f));
-                }
-                lightCount = count;
-            }
-            b.SetFloat("_LightCount", lightCount);
-
-            //観測者の大気(中心天体の高度での赤化 × 減光)
-            double airmass = CalcAirMass(height, appDiameterHost, false);
-            Vector3 trans = atm_isValid ? CalcStETransmittance((float)height) : Vector3.one;
-            Color red = GetAtmReddening((float)airmass, trans) * (float)atten * diskBrightness;
-            if (isGround)
-            {
-                //地上から見るときは、視線ごとにシェーダーが大気の透過率を掛ける(観測者より上の鉛直の光学的厚さ × Chapman 関数の近似)
-                red = new Color(diskBrightness, diskBrightness, diskBrightness);
-                Vector4 g = Vector4.zero;
-                if (atm_isValid && !jump_isSpace)
-                {
-                    Vector3 tauUp = atm_tauZ * (Mathf.Max(atmOpacity, 0f) * Mathf.Exp(-atm_h0));
-                    g = new Vector4(tauUp.x, tauUp.y, tauUp.z, Mathf.Max(Mathf.Sqrt(Mathf.PI * (atm_X + atm_h0) * 0.5f), 1.001f));
-                }
-                b.SetVector("_DiskGround", g);
-            }
-            else
-            {
-                b.SetVector("_DiskGround", Vector4.zero);
-            }
-            b.SetVector("_DiskAtm", new Vector4(red.r, red.g, red.b, 0f));
-
-            //露出(中心天体と同じ。円盤は反射体なので planetBrightness を掛ける)
-            float[] expArr = isStarHost ? diskExposure_star : diskExposure_planet;
-            float exposure = (expArr != null && h < expArr.Length) ? expArr[h] : 1f;
-            if (isGround)
-            {
-                //地上から見るとき: 中心天体が受ける光と地上の全光量の比で、ほかの天体と同じダイナミックレンジの露出にする(夜は明るく、昼は空と同程度)
-                float ratio = fluxAllSurface > 0f ? (float)(groundPower / fluxAllSurface) : 100f;
-                exposure = LogScaling(CalcDynamicRangeRatio(ratio)) * obs_exposureCor;
-            }
-            b.SetFloat("_DiskExposure", exposure * planetBrightness);
-
-            b.SetFloat("_DiskVolumeAll", appDiameterDeg > diskVolumeDiameter ? 1f : 0f);
-            b.SetFloat("_HostDistScale", isGround ? (float)(rad / groundUnit) : (float)(dist / distUnity));
-            b.SetFloatArray("_BodyDist", diskBodyDist);
-            b.SetFloat("_BodyCount", bodyCount);
-
-            mr.SetPropertyBlock(b);
+            if (mr.enabled) { mr.enabled = false; }
+            return;
         }
+        double dist, rad, height, appDiameterHost, atten;
+        Quaternion hostRot;
+        bool isGround = false; //観測者のいる天体(ジャンプで空を描いている天体を含む)の円盤を、地上から描く
+        if (isStarHost)
+        {
+            dist = positionRelative_star[h].magnitude;
+            rad = rad_star[h];
+            height = height_star[h];
+            appDiameterHost = appDiameter_star[h];
+            hostRot = view_surfaceQUnity * bodys_baseRotationQ;
+            atten = obsFlux_star_vis[h] > 0 ? obsFlux_star_surface[h] / obsFlux_star_vis[h] : 0;
+        }
+        else
+        {
+            isGround = isLanded[h];
+            dist = isGround ? -1 : distance_planet[h];
+            rad = rad_planet[h];
+            height = height_planet[h];
+            appDiameterHost = appDiameter_planet[h];
+            //地上から見るときもメッシュと同じ式(ジャンプで空とメッシュを切り替えても向きが変わらない)。降りた天体は UpdatePlanetGeom を通らないのでここで求める
+            hostRot = isGround ? rotation_planet[h] * view_surfaceQUnity * bodys_baseRotationQ : view_rotation_planetUnity[h];
+            atten = flux_planet_obs[h] > 0 ? flux_planet_obs_surface[h] / flux_planet_obs[h] : 0;
+        }
+
+        //外側の視直径が小さい円盤・観測者のいる天体の円盤は描かない
+        float outer = shape_disk[d].y;
+        float appDiameterDeg = dist > 0 ? 2f * Mathf.Rad2Deg * Mathf.Atan((float)(outer * rad / dist)) : 180f;
+        bool isVisible = isUseDisk && (isGround || (dist > 0 && !(appDiameterDeg * 60f <= meshCullDiameter)));
+        //地上から見るときは天球(頭)の側に付け替えて置く(中心天体の body は降りている間は非表示のため)。それ以外は元の親に戻す
+        float groundUnit = PlaceDiskGround(d, isGround && isVisible, rad);
+        if (mr.enabled != isVisible) { mr.enabled = isVisible; }
+        if (!isVisible) { return; }
+
+        Quaternion diskRot = hostRot * tilt_disk[d];
+        mr.transform.rotation = diskRot;
+        Quaternion invRot = Quaternion.Inverse(diskRot);
+
+        MaterialPropertyBlock b = block_disk[d];
+
+        //光源
+        int lightCount = 0;
+        double groundPower = 0; //地上から見るときの露出の見積もりに使う、中心天体が受ける光の合計
+        if (isStarHost)
+        {
+            //中心の恒星: r = 1(恒星の半径)での値。シェーダーが 1/r^2 で減らす
+            double radAU = rad / scaledAU;
+            double power = radAU > 0 ? lum[h] / (radAU * radAU) : 0;
+            Color c = GetCachedStarColor(h) * (float)(power * radSun2);
+            b.SetVector(diskProp_lightRad[0], new Vector4(c.r, c.g, c.b, 0f));
+            lightCount = 1;
+        }
+        else
+        {
+            int count = Mathf.Min(lightSourceType_planet[h].Length, MAX_LIGHT_SOURCE);
+            for (int j = 0; j < count; j++)
+            {
+                int srcIdx = lightSourceIndex_planet[h][j];
+                Vector3 dirSys;
+                double power = 0;
+                Color col;
+                if (lightSourceType_planet[h][j] == (int)PlanetParentTypes.Star)
+                {
+                    dirSys = position_star[srcIdx] - position_planet[h];
+                    double distAU = dirSys.magnitude / scaledAU;
+                    power = distAU > 0 ? lum[srcIdx] / (distAU * distAU) : 0;
+                    power *= CalcOcclusion(position_planet[h], position_star[srcIdx], (float)rad_star[srcIdx], h);
+                    col = GetCachedStarColor(srcIdx);
+                }
+                else
+                {
+                    //惑星照(UpdatePlanetLightningSingle と同じ式)
+                    int starIdx = GetRootStarIndex(srcIdx);
+                    Vector3 srcPos = position_planet[srcIdx];
+                    dirSys = srcPos - position_planet[h];
+                    double distSrc = dirSys.magnitude;
+                    double starDistAU = (position_star[starIdx] - srcPos).magnitude / scaledAU;
+                    if (distSrc > 0 && starDistAU > 0)
+                    {
+                        float cosAlpha = Vector3.Dot((position_star[starIdx] - srcPos).normalized, (position_planet[h] - srcPos).normalized);
+                        float obsFactor = ObserverFactor((float)(rad_planet[srcIdx] / distSrc), cosAlpha);
+                        power = lum[starIdx] / (starDistAU * starDistAU) * albedoGeom[srcIdx] * obsFactor * occlusion_planet[srcIdx];
+                    }
+                    Color baseCol = lightBaseColor_planet[srcIdx];
+                    if (Mathf.Max(baseCol.r, Mathf.Max(baseCol.g, baseCol.b)) <= 0f) { baseCol = Color.white; }
+                    col = ColorScaling(baseCol * GetCachedStarColor(starIdx));
+                }
+
+                Vector3 lw = view_surfaceQUnity * new Vector3(dirSys.x, dirSys.z, dirSys.y);
+                Vector3 ld = invRot * lw.normalized; //円盤の座標(R を 1 とした等方なスケールなので向きは回転だけ)
+                groundPower += power;
+                Color rc = col * (float)(power * radSun2);
+                b.SetVector(diskProp_lightDir[j], new Vector4(ld.x, ld.y, ld.z, 0f));
+                b.SetVector(diskProp_lightRad[j], new Vector4(rc.r, rc.g, rc.b, 0f));
+            }
+            lightCount = count;
+        }
+        b.SetFloat("_LightCount", lightCount);
+
+        //観測者の大気(中心天体の高度での赤化 × 減光)
+        double airmass = CalcAirMass(height, appDiameterHost, false);
+        Vector3 trans = atm_isValid ? CalcStETransmittance((float)height) : Vector3.one;
+        Color red = GetAtmReddening((float)airmass, trans) * (float)atten * diskBrightness;
+        if (isGround)
+        {
+            //地上から見るときは、視線ごとにシェーダーが大気の透過率を掛ける(観測者より上の鉛直の光学的厚さ × Chapman 関数の近似)
+            red = new Color(diskBrightness, diskBrightness, diskBrightness);
+            Vector4 g = Vector4.zero;
+            if (atm_isValid && !jump_isSpace)
+            {
+                Vector3 tauUp = atm_tauZ * (Mathf.Max(atmOpacity, 0f) * Mathf.Exp(-atm_h0));
+                g = new Vector4(tauUp.x, tauUp.y, tauUp.z, Mathf.Max(Mathf.Sqrt(Mathf.PI * (atm_X + atm_h0) * 0.5f), 1.001f));
+            }
+            b.SetVector("_DiskGround", g);
+        }
+        else
+        {
+            b.SetVector("_DiskGround", Vector4.zero);
+        }
+        b.SetVector("_DiskAtm", new Vector4(red.r, red.g, red.b, 0f));
+
+        //露出(中心天体と同じ。円盤は反射体なので planetBrightness を掛ける)
+        float[] expArr = isStarHost ? diskExposure_star : diskExposure_planet;
+        float exposure = (expArr != null && h < expArr.Length) ? expArr[h] : 1f;
+        if (isGround)
+        {
+            //地上から見るとき: 中心天体が受ける光と地上の全光量の比で、ほかの天体と同じダイナミックレンジの露出にする(夜は明るく、昼は空と同程度)
+            float ratio = fluxAllSurface > 0f ? (float)(groundPower / fluxAllSurface) : 100f;
+            exposure = LogScaling(CalcDynamicRangeRatio(ratio)) * obs_exposureCor;
+        }
+        b.SetFloat("_DiskExposure", exposure * planetBrightness);
+
+        b.SetFloat("_DiskVolumeAll", appDiameterDeg > diskVolumeDiameter ? 1f : 0f);
+        b.SetFloat("_HostDistScale", isGround ? (float)(rad / groundUnit) : (float)(dist / distUnity));
+        b.SetFloatArray("_BodyDist", diskBodyDist);
+        b.SetFloat("_BodyCount", bodyCount);
+
+        mr.SetPropertyBlock(b);
     }
 
     /// <summary>
@@ -3714,46 +3970,55 @@ public class StarSystemManager : UdonSharpBehaviour
     /// </summary>
     private void UpdateSpikeOcclusion()
     {
+        int total = GetSpreadTotal();
+        for (int ka = 0; ka < total; ka++)
+        {
+            UpdateSpikeOcclusionSingle(ka);
+        }
+    }
+
+    /// <summary>
+    /// 天体 ka(現在の星系の惑星 → 恒星の通し番号)の回折スパイクが、手前の天体の円盤に隠れているかを判定して表示を切り替える。
+    /// </summary>
+    private void UpdateSpikeOcclusionSingle(int ka)
+    {
         int planetNum = name_planet.Length;
         int planetCount = curPlanetEnd - curPlanetStart;
         int starBase = planetNum + curStarStart - planetCount;
         int total = planetCount + curStarEnd - curStarStart;
-        for (int ka = 0; ka < total; ka++)
-        {
-            int a = ka < planetCount ? curPlanetStart + ka : starBase + ka;
-            bool isPlanet = a < planetNum;
-            int idx = isPlanet ? a : a - planetNum;
-            MeshRenderer spike = isPlanet ? GetRenderer(spike_planet, idx) : GetRenderer(spike_star, idx);
-            if (spike == null) { continue; }
+        int a = ka < planetCount ? curPlanetStart + ka : starBase + ka;
+        bool isPlanet = a < planetNum;
+        int idx = isPlanet ? a : a - planetNum;
+        MeshRenderer spike = isPlanet ? GetRenderer(spike_planet, idx) : GetRenderer(spike_star, idx);
+        if (spike == null) { return; }
 
-            float intensity = isPlanet ? spikeIntensity_planet[idx] : spikeIntensity_star[idx];
-            bool isVisible = intensity > 0f; //NaNは描かない側に倒す
-            if (isVisible)
+        float intensity = isPlanet ? spikeIntensity_planet[idx] : spikeIntensity_star[idx];
+        bool isVisible = intensity > 0f; //NaNは描かない側に倒す
+        if (isVisible)
+        {
+            Vector3 dir = isPlanet ? spikeDir_planet[idx] : spikeDir_star[idx];
+            double distA = GetRenderDistance(a);
+            for (int kb = 0; kb < total; kb++)
             {
-                Vector3 dir = isPlanet ? spikeDir_planet[idx] : spikeDir_star[idx];
-                double distA = GetRenderDistance(a);
-                for (int kb = 0; kb < total; kb++)
+                if (kb == ka) { continue; }
+                int b = kb < planetCount ? curPlanetStart + kb : starBase + kb;
+                double distB = GetRenderDistance(b);
+                if (distB < 0 || distB >= distA) { continue; } //手前の天体だけ
+                bool isPlanetB = b < planetNum;
+                int idxB = isPlanetB ? b : b - planetNum;
+                Vector3 posB = isPlanetB ? view_position_planetUnity[idxB] : view_position_starUnity[idxB];
+                float radB = (float)(isPlanetB ? appDiameter_planet[idxB] : appDiameter_star[idxB]) * 0.5f; //角半径(度)
+                if (Vector3.Angle(dir, posB) < radB)
                 {
-                    if (kb == ka) { continue; }
-                    int b = kb < planetCount ? curPlanetStart + kb : starBase + kb;
-                    double distB = GetRenderDistance(b);
-                    if (distB < 0 || distB >= distA) { continue; } //手前の天体だけ
-                    bool isPlanetB = b < planetNum;
-                    int idxB = isPlanetB ? b : b - planetNum;
-                    Vector3 posB = isPlanetB ? view_position_planetUnity[idxB] : view_position_starUnity[idxB];
-                    float radB = (float)(isPlanetB ? appDiameter_planet[idxB] : appDiameter_star[idxB]) * 0.5f; //角半径(度)
-                    if (Vector3.Angle(dir, posB) < radB)
-                    {
-                        isVisible = false;
-                        break;
-                    }
+                    isVisible = false;
+                    break;
                 }
             }
+        }
 
-            if (spike.enabled != isVisible)
-            {
-                spike.enabled = isVisible;
-            }
+        if (spike.enabled != isVisible)
+        {
+            spike.enabled = isVisible;
         }
     }
 
