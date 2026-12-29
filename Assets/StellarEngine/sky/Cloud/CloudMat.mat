@@ -32,8 +32,20 @@ Material:
         m_Texture: {fileID: 0}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
+    - _CloudDetailTex:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _CloudDirTex:
+        m_Texture: {fileID: 0}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
     - _CloudMap:
         m_Texture: {fileID: 2800000, guid: 6c310e85d4e08454cb47111121044bf9, type: 3}
+        m_Scale: {x: 1, y: 1}
+        m_Offset: {x: 0, y: 0}
+    - _CloudNoise:
+        m_Texture: {fileID: 0}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     - _DetailAlbedoMap:
@@ -77,6 +89,8 @@ Material:
     - _CloudBrightness: 1
     - _CloudDepth: 0
     - _CloudFade: 1
+    - _CloudJitter: 0
+    - _CloudJitterAnim: 0
     - _CloudSegmentBlur: 1
     - _CloudSteps: 4
     - _CloudVolume: 1
@@ -128,6 +142,7 @@ Material:
     - _AbsorbTau3: {r: 0, g: 0, b: 0, a: 0}
     - _CloudAmbient: {r: 0, g: 0, b: 0, a: 0}
     - _CloudCover: {r: 0.5, g: 0.2, b: 20, a: 40}
+    - _CloudDetail: {r: 0, g: 0, b: 0, a: 2}
     - _CloudForm: {r: 0.6, g: 0.5, b: 4, a: 0}
     - _CloudLight: {r: 0.3, g: 1, b: 200, a: 0}
     - _CloudScatter: {r: 0.99, g: 0.99, b: 0.99, a: 0.8}
