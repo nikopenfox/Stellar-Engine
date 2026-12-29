@@ -64,7 +64,8 @@ public class StarSystemManager : UdonSharpBehaviour
     private int spread_remaining; //今の周期で、まだ処理していない天体の数(0 なら周期の外)
     private int spread_total; //周期を始めたときの天体の数(惑星 + 恒星)
     private int spread_system = -1; //周期を始めたときの星系
-    private bool spread_isLightLast; //前の FixedUpdate でライトの更新をした(続けて2回は行わず、天体の処理の番を作る)
+    private int spread_lightPhase; //段に分けたライトの更新の、次に行う段(0: 更新中でない / 1: 惑星の光源 / 2: ライト / 3: 大気・雲・星空)
+    private const int SPREAD_LIGHT_PHASES = 3; //ライトの更新の段の数(1回のライトの更新に使うフレームの数)
     private bool spread_isDiskDist; //このフレームで塵円盤の深度用の天体の距離を求めたか
     private int spread_diskBodyCount; //その天体の数
     private string obs_body_name_prev; //観測者の天体の名前の前回値(変わったときだけ番号を探す)
@@ -748,13 +749,10 @@ public class StarSystemManager : UdonSharpBehaviour
         if (isLightTickPending)
         {
             isLightTickPending = false;
+            spread_lightPhase = 0; //ライトを一度にすべて更新したので、段に分けた更新の途中なら打ち切る
             LightModuleUpdate();
             //分散更新では、ライトの更新をしたフレームに天体を処理しない
-            if (isSpreadBodyUpdate && !isJumping)
-            {
-                spread_isLightLast = true;
-                return;
-            }
+            if (isSpreadBodyUpdate && !isJumping) { return; }
         }
 
         //分散更新: 天体ごとの更新を周期の中の FixedUpdate に分ける(ジャンプ中は従来どおり毎回すべて更新する)
@@ -764,6 +762,7 @@ public class StarSystemManager : UdonSharpBehaviour
             return;
         }
         spread_remaining = 0; //従来の更新に戻ったら、途中の周期は捨てる(次に分散更新にしたときは新しい周期から始める)
+        spread_lightPhase = 0; //ライトは従来どおり一度に更新する
 
         //ジャンプ中は景色が速く動くので、毎回更新する
         if (time < updateInterval && !isJumping)
@@ -938,20 +937,13 @@ public class StarSystemManager : UdonSharpBehaviour
     //---------------- 負荷分散: 天体の分散更新(isSpreadBodyUpdate) ----------------
 
     /// <summary>
-    /// 分散更新の FixedUpdate。ライトの更新をするフレームでは天体を処理しない(続けて2回は行わず、間に天体の処理の番を作る)。
-    /// それ以外のフレームでは、周期の残りの天体を残りのフレーム数で割った数ずつ処理する。
+    /// 分散更新の FixedUpdate。1 フレームに行うのは次のどれか(重い処理どうしを重ねない):
+    /// ・周期の始め(StartSpreadCycle)だけ。ライトの段の途中なら、段が終わるまで待つ
+    /// ・ライトの段 2(UpdateLight)だけ
+    /// ・ライトの段 1(惑星の光源)・段 3(大気・雲・星空)・段なし のフレームでは、天体を残りのフレーム数で割った数ずつ処理する
     /// </summary>
     private void FixedUpdateSpread()
     {
-        if (L_time >= lightUpdateInterval && !spread_isLightLast)
-        {
-            L_time = 0;
-            spread_isLightLast = true;
-            LightModuleUpdate();
-            return;
-        }
-        spread_isLightLast = false;
-
         //周期の途中で星系・天体の数が変わったら(同期の受信など)、周期を始め直す
         if (spread_remaining > 0 && (spread_system != curSystem || spread_total != GetSpreadTotal()))
         {
@@ -959,22 +951,73 @@ public class StarSystemManager : UdonSharpBehaviour
             time = updateInterval;
         }
 
-        if (spread_remaining <= 0)
+        //周期の始めは、それだけを1フレームで行う(ライトの更新は次のフレームから)
+        if (spread_remaining <= 0 && time >= updateInterval && spread_lightPhase == 0)
         {
-            if (time < updateInterval)
-            {
-                UpdatePointRoundRobinProfiled();
-                return;
-            }
             time = 0;
-            if (!StartSpreadCycle()) { return; } //一度に更新した
+            StartSpreadCycle(); //一度に更新したとき(観測者の天体が変わったなど)も、このフレームはここまで
+            return;
         }
 
-        double prof = ProfileNow();
-        UpdateSpreadSlice();
-        ProfileAdd(PROF_SUB_SPREAD, prof);
+        //ライトの更新を段に分けて始める
+        if (spread_lightPhase == 0 && L_time >= lightUpdateInterval)
+        {
+            L_time = 0;
+            spread_lightPhase = 1;
+        }
+
+        if (spread_lightPhase == 2)
+        {
+            //最も重い段なので、このフレームは天体を処理しない
+            LightPhaseLight();
+            spread_lightPhase = 3;
+            return;
+        }
+        if (spread_lightPhase == 1)
+        {
+            LightPhasePlanet();
+            spread_lightPhase = 2;
+        }
+        else if (spread_lightPhase == 3)
+        {
+            LightPhaseSky();
+            spread_lightPhase = 0;
+        }
+
+        if (spread_remaining > 0)
+        {
+            double prof = ProfileNow();
+            UpdateSpreadSlice();
+            ProfileAdd(PROF_SUB_SPREAD, prof);
+        }
 
         UpdatePointRoundRobinProfiled();
+    }
+
+    /// <summary>
+    /// 分散更新で、今のフレーム(番号 0)から次の周期の始めの前までの frames フレームのうち、ライトの段 2(天体を処理しないフレーム)になる数の見積もり。
+    /// 今のフレームの段を進めた後に呼ぶ。
+    /// </summary>
+    private int CountSpreadLightFrames(int frames, float dt)
+    {
+        if (frames <= 1) { return 0; }
+        //次の段 2 のフレームの番号
+        int next;
+        if (spread_lightPhase == 2)
+        {
+            next = 1;
+        }
+        else
+        {
+            //段 3 が残っていれば、次の更新を始められるのは 2 フレーム後から
+            int minStart = spread_lightPhase == 3 ? 2 : 1;
+            int start = Mathf.CeilToInt((lightUpdateInterval - L_time) / dt - 1e-3f);
+            next = Mathf.Max(start, minStart) + 1;
+        }
+        int period = Mathf.Max(Mathf.CeilToInt(lightUpdateInterval / dt - 1e-3f), SPREAD_LIGHT_PHASES);
+        int n = 0;
+        for (int idx = next; idx < frames; idx += period) { n++; }
+        return n;
     }
 
     //光点の段の惑星の測光を数個ずつ行う(処理時間はラウンドロビンの区間に入れる)
@@ -1047,26 +1090,27 @@ public class StarSystemManager : UdonSharpBehaviour
     }
 
     /// <summary>
-    /// 分散更新の1回分: 周期の残りの天体を、残りのフレーム数(ライトの更新のフレームを除いた見積もり)で割った数だけ、惑星 → 恒星の順に処理する。
+    /// 分散更新の1回分: 周期の残りの天体を、次の周期の始めまでに天体を処理できるフレームの数(ライトの段 2 のフレームを除いた見積もり)で割った数だけ、惑星 → 恒星の順に処理する。
+    /// 均等に割るので、周期の終わりに何もしないフレームが余らない。
     /// 天体ごとに位置・測光・Transform・描画順・回折スパイクの遮蔽・その天体の塵円盤を更新する(描画順・遮蔽は、まだ番の来ていない天体の前の周期の値と比べる)。
-    /// 周期の時間を過ぎても残っていれば、一度に片付けず周期の始めと同じ割合で続ける。
+    /// 周期の時間を過ぎても残っていれば、一度に片付けず、周期全体で均等に割ったときの数ずつ続ける。
     /// </summary>
     private void UpdateSpreadSlice()
     {
         float dt = Mathf.Max(Time.deltaTime, 1e-4f);
-        //周期全体で均等に割ったときの数
-        int framesAll = Mathf.RoundToInt(updateInterval / dt);
-        if (lightUpdateInterval > 0f) { framesAll -= Mathf.FloorToInt(updateInterval / lightUpdateInterval); }
-        framesAll = Mathf.Max(framesAll, 1);
-        int count = (spread_total + framesAll - 1) / framesAll;
-        //残りの時間で割った数(ライトの更新で処理できなかったフレームの分を取り戻す)
-        float left = updateInterval - time;
-        if (left > dt * 0.5f)
+        int count;
+        //次の周期の始めの前までのフレームの数(今のフレームを含む。time がそれぞれ updateInterval 未満のフレーム)
+        int framesLeft = time < updateInterval ? Mathf.CeilToInt((updateInterval - time) / dt - 1e-3f) : 0;
+        if (framesLeft >= 1)
         {
-            int framesLeft = Mathf.RoundToInt(left / dt);
-            if (lightUpdateInterval > 0f) { framesLeft -= Mathf.FloorToInt(left / lightUpdateInterval); }
-            framesLeft = Mathf.Max(framesLeft, 1);
-            count = Mathf.Max(count, (spread_remaining + framesLeft - 1) / framesLeft);
+            int slots = Mathf.Max(framesLeft - CountSpreadLightFrames(framesLeft, dt), 1);
+            count = (spread_remaining + slots - 1) / slots;
+        }
+        else
+        {
+            //周期を過ぎた: 周期の始め・ライトの段 2 のフレームを除いて、周期全体で均等に割ったときの数
+            int framesAll = Mathf.Max(Mathf.RoundToInt(updateInterval / dt) - 2, 1);
+            count = (spread_total + framesAll - 1) / framesAll;
         }
 
         int planetCount = curPlanetEnd - curPlanetStart;
@@ -1860,17 +1904,35 @@ public class StarSystemManager : UdonSharpBehaviour
     //ライト・大気・雲・星空の更新(lightUpdateInterval ごと)
     private void LightModuleUpdate()
     {
-        double prof;
+        LightPhasePlanet();
+        LightPhaseLight();
+        LightPhaseSky();
+    }
+
+    //ライトの更新の段 1: デバッグ表示・惑星のメッシュの光源(分散更新では段ごとに別のフレームで行う)
+    private void LightPhasePlanet()
+    {
         if (L_isDebug)
         {
             UpdateDebug();
         }
-        prof = ProfileNow();
+        double prof = ProfileNow();
         UpdatePlanetLightning();
-        prof = ProfileAdd(PROF_PLANET_LIGHT, prof);
-        UpdateLight();
-        prof = ProfileAdd(PROF_LIGHT, prof);
+        ProfileAdd(PROF_PLANET_LIGHT, prof);
+    }
 
+    //ライトの更新の段 2: ワールドのライト・地表の全光量・順応(段 3 の大気・雲が使う)
+    private void LightPhaseLight()
+    {
+        double prof = ProfileNow();
+        UpdateLight();
+        ProfileAdd(PROF_LIGHT, prof);
+    }
+
+    //ライトの更新の段 3: 大気(空・環境光・霧)・雲・星空
+    private void LightPhaseSky()
+    {
+        double prof = ProfileNow();
         if (isUseAtmosphere)
         {
             UpdateAtmosphere();
@@ -1881,7 +1943,6 @@ public class StarSystemManager : UdonSharpBehaviour
         prof = ProfileAdd(PROF_CLOUD, prof);
         UpdateStarMap();
         ProfileAdd(PROF_STARMAP, prof);
-
     }
 
     //---------------- 処理時間の計測 ----------------
