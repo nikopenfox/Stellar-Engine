@@ -7204,8 +7204,8 @@ public class StarSystemManager : UdonSharpBehaviour
         CloudSetVector("_CloudForm", form);
         //縁の侵食(3D ノイズ。再インポート前で配列がない・ノイズが未設定なら使わない。MaterialPropertyBlock には null のテクスチャを渡せない)
         Vector4 detail = (detail_cloud != null && c < detail_cloud.Length) ? detail_cloud[c] : Vector4.zero;
-        CloudSetTexture("_CloudDetailTex", cloudDetailNoise);
-        else { detail.x = 0f; }
+        CloudSetTexture("_CloudDetailTex", cloudDetailNoise); //null なら何もしない
+        if (cloudDetailNoise == null) { detail.x = 0f; }
         CloudSetVector("_CloudDetail", detail);
         CloudSetFloat("_CloudSteps", Mathf.Clamp(cloudSteps, CLOUD_STEPS_MIN, CLOUD_STEPS_MAX));
         CloudSetVector("_CloudShadow", new Vector4(isUseCloudSelfShadow ? 1f : 0f, Mathf.Max(cloudShadowSpacing, 0.01f), Mathf.Max(cloudDiffuseGain, 0f), 0f));
