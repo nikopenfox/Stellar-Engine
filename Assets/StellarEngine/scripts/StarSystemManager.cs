@@ -7180,7 +7180,14 @@ public class StarSystemManager : UdonSharpBehaviour
     {
         if (this == null) { return; }
         Editor_Refresh();
-        if (!cloudDir_isActive || cloudDirComputeTex == null || cloudDirAccumTex == null) { return; }
+        //OnValidate は isLightUpdate が OFF だと雲を更新しないので、ここで更新する(空のマテリアルの今の値を写し、雲の値をグローバル変数に設定する)
+        UpdateCloud();
+        if (!isUseCloudDirTex || cloudDirComputeTex == null || cloudDirAccumTex == null) { return; } //方向テクスチャを使わない
+        if (!cloudDir_isActive)
+        {
+            Debug.Log("StE_Cloud: 雲を描いていない(描き方が Off・ボリューメトリックでない・StEAtmosphere を使わない・今の雲や雲マップがない・被覆率 0 など)ので、方向テクスチャは描きませんでした");
+            return;
+        }
         Material mat = cloudDirComputeTex.material;
         if (mat == null || mat.passCount < 2) { Debug.LogWarning("StE_Cloud: 方向テクスチャの計算側のマテリアルがないか、シェーダーが古いため一度に描けません"); return; }
         if (!cloudDirAccumTex.IsCreated()) { cloudDirAccumTex.Create(); }
