@@ -699,6 +699,15 @@ public class StarSystemManager : UdonSharpBehaviour
 
     
 
+    //雲の方向テクスチャの番を毎フレーム進める(計算側・蓄積側の CustomRenderTexture が同じ番で 4 × 4 の格子の 1 点を描く)
+    private void Update()
+    {
+        if (!cloudDir_isActive) { return; }
+        cloudDir_phase = (cloudDir_phase + 1) & 15;
+        VRCShader.SetGlobalFloat(cloudDirProp_phase, cloudDir_phase);
+        VRCShader.SetGlobalFloat(cloudDirProp_phaseAccum, isCloudDirPhaseLag ? ((cloudDir_phase + 15) & 15) : cloudDir_phase);
+    }
+
     private void FixedUpdate()
     {
         double profTotal = ProfileNow();
@@ -5403,7 +5412,19 @@ public class StarSystemManager : UdonSharpBehaviour
     [HideInInspector] public Vector4[] detail_cloud; //縁の侵食(3D ノイズ)。x ノイズの大きさ(km。0 で使わない)・y 未使用・z 削る強さ・w 縁に寄せる度合い
     [HideInInspector] public Vector4[] form_cloud; //雲頂の形。x roundness(0〜1)・y フラクタルノイズの強さ(0〜1)・z ノイズの大きさ(km)
     private int cloud_current = -1; //今の雲の番号(-1 は雲なし)
-    private int cloud_modePrev = -1; //マテリアルのキーワードに最後に設定した描き方
+    private int cloud_modePrev = -1; //マテリアルのキーワードに最後に設定した描き方(描き方 × 2 + 方向テクスチャを使うなら 1)
+
+    [Header("雲の方向テクスチャ(ボリューメトリックの負荷対策)")]
+    [SerializeField, Tooltip("ボリューメトリックの雲を画面の画素ごとではなく、方向テクスチャ(CustomRenderTexture)に 4 × 4 の格子の 1 点ずつ間引いて描き(16 フレームで全体を更新)、空の雲はそれを向きから読むだけにする。画面の解像度・VR・向きによらず軽いが、4K の画面よりは柔らかく、時間を速く進めると雲の動きが格子状にずれることがある。計算側・蓄積側の CustomRenderTexture がなければ使わない")] private bool isUseCloudDirTex = false;
+    [SerializeField, Tooltip("計算側の CustomRenderTexture(シェーダー StellarEngine/StECloudDirCompute。蓄積側の 1/4 の大きさ)")] private CustomRenderTexture cloudDirComputeTex;
+    [SerializeField, Tooltip("蓄積側の CustomRenderTexture(シェーダー StellarEngine/StECloudDirAccum、Double Buffered。例 4096 × 1024)")] private CustomRenderTexture cloudDirAccumTex;
+    [SerializeField, Tooltip("蓄積側に 1 つ前の番を渡す(Unity が蓄積側を計算側より先に更新するとき用。雲が 4 × 4 の格子状に崩れるなら ON にする)")] private bool isCloudDirPhaseLag = false;
+    private bool cloudDir_isActive; //方向テクスチャで描いているか(Update が番を進める)
+    private bool cloudDir_isRealtime; //CustomRenderTexture を Realtime にしているか
+    private bool cloud_isDirGlobal; //雲の値をグローバル変数にも設定するか(UpdateCloud の中だけ)
+    private int cloudDir_phase;
+    private int cloudDirProp_phase = -1;
+    private int cloudDirProp_phaseAccum = -1;
 
     private MaterialPropertyBlock starMapMat;
     [Header("星空")]
@@ -7159,37 +7180,42 @@ public class StarSystemManager : UdonSharpBehaviour
         bool isDraw = cloudMode != CLOUD_MODE_OFF && isUseStEAtmosphere && sky != null && !jump_isSpace && jump_atmFade > 0f
             && c >= 0 && map_cloud != null && c < map_cloud.Length && map_cloud[c] != null && coverage > 0f;
         if (cloudMesh.enabled != isDraw) { cloudMesh.enabled = isDraw; }
+        //方向テクスチャ：ボリューメトリックで、計算側・蓄積側の CustomRenderTexture があるときだけ。描かないときは更新を止める(OnDemand)
+        bool isDir = isUseCloudDirTex && cloudMode == CLOUD_MODE_VOLUME && cloudDirComputeTex != null && cloudDirAccumTex != null;
+        SetCloudDirActive(isDraw && isDir);
         if (!isDraw) { return; }
 
-        ApplyCloudMode();
+        cloud_isDirGlobal = isDir;
+        ApplyCloudMode(isDir);
         CopySkyToCloud(sky);
+        if (isDir) { cloudMaterialBlock.SetTexture("_CloudDirTex", cloudDirAccumTex); }
 
         //雲の形・光学特性(Importer が CloudAsset から書き込んだ値)
         Vector4 cover = cover_cloud[c];
         cover.x = Mathf.Clamp01(cover.x * coverage);
-        cloudMaterialBlock.SetTexture("_CloudMap", map_cloud[c]);
-        cloudMaterialBlock.SetVector("_CloudShape", shape_cloud[c]);
-        cloudMaterialBlock.SetVector("_CloudCover", cover);
-        cloudMaterialBlock.SetVector("_CloudScatter", scatter_cloud[c]);
+        CloudSetTexture("_CloudMap", map_cloud[c]);
+        CloudSetVector("_CloudShape", shape_cloud[c]);
+        CloudSetVector("_CloudCover", cover);
+        CloudSetVector("_CloudScatter", scatter_cloud[c]);
         Vector4 light = light_cloud[c];
-        cloudMaterialBlock.SetVector("_CloudLight", light);
+        CloudSetVector("_CloudLight", light);
         //雲頂の形(再インポート前で配列がなければ、roundness 0・ノイズなしの鉛直な柱 = 以前と同じ形)
         Vector4 form = (form_cloud != null && c < form_cloud.Length) ? form_cloud[c] : new Vector4(0f, 0f, 1f, 0f);
-        cloudMaterialBlock.SetVector("_CloudForm", form);
+        CloudSetVector("_CloudForm", form);
         //縁の侵食(3D ノイズ。再インポート前で配列がない・ノイズが未設定なら使わない。MaterialPropertyBlock には null のテクスチャを渡せない)
         Vector4 detail = (detail_cloud != null && c < detail_cloud.Length) ? detail_cloud[c] : Vector4.zero;
-        if (cloudDetailNoise != null) { cloudMaterialBlock.SetTexture("_CloudDetailTex", cloudDetailNoise); }
+        CloudSetTexture("_CloudDetailTex", cloudDetailNoise);
         else { detail.x = 0f; }
-        cloudMaterialBlock.SetVector("_CloudDetail", detail);
-        cloudMaterialBlock.SetFloat("_CloudSteps", Mathf.Clamp(cloudSteps, CLOUD_STEPS_MIN, CLOUD_STEPS_MAX));
-        cloudMaterialBlock.SetVector("_CloudShadow", new Vector4(isUseCloudSelfShadow ? 1f : 0f, Mathf.Max(cloudShadowSpacing, 0.01f), Mathf.Max(cloudDiffuseGain, 0f), 0f));
+        CloudSetVector("_CloudDetail", detail);
+        CloudSetFloat("_CloudSteps", Mathf.Clamp(cloudSteps, CLOUD_STEPS_MIN, CLOUD_STEPS_MAX));
+        CloudSetVector("_CloudShadow", new Vector4(isUseCloudSelfShadow ? 1f : 0f, Mathf.Max(cloudShadowSpacing, 0.01f), Mathf.Max(cloudDiffuseGain, 0f), 0f));
         //レイマーチングの区切りのずらし(MaterialPropertyBlock には null のテクスチャを渡せないので、ないときは 0 で使わない)
-        if (cloudBlueNoise != null) { cloudMaterialBlock.SetTexture("_CloudNoise", cloudBlueNoise); }
-        cloudMaterialBlock.SetFloat("_CloudJitter", cloudBlueNoise != null ? Mathf.Clamp01(cloudJitterStrength) : 0f);
-        cloudMaterialBlock.SetFloat("_CloudJitterAnim", isCloudJitterAnimate ? 1f : 0f);
-        cloudMaterialBlock.SetFloat("_CloudFade", jump_atmFade);
+        CloudSetTexture("_CloudNoise", cloudBlueNoise);
+        CloudSetFloat("_CloudJitter", cloudBlueNoise != null ? Mathf.Clamp01(cloudJitterStrength) : 0f);
+        CloudSetFloat("_CloudJitterAnim", isCloudJitterAnimate ? 1f : 0f);
+        CloudSetFloat("_CloudFade", jump_atmFade);
         //明るさは空の散乱光と同じ尺度(物理モードの LUT の明るさ。消散層の散乱光の _ScatterBrightness と同じ考え方)
-        cloudMaterialBlock.SetFloat("_CloudBrightness", cloudBrightness * (isAtmImported ? atmLutBrightness : 1f));
+        CloudSetFloat("_CloudBrightness", cloudBrightness * (isAtmImported ? atmLutBrightness : 1f));
         //深度：どの天体よりも手前(描画順の枠の外)。遠くの地上のオブジェクトより奥になるので、それには隠される
         int bodyCount = (name_planet != null ? name_planet.Length : 0) + (name_star != null ? name_star.Length : 0);
         cloudMaterialBlock.SetFloat("_CloudDepth", BASEDEPTH + (bodyCount + 1) * BASEDEPTH_INC);
@@ -7202,8 +7228,8 @@ public class StarSystemManager : UdonSharpBehaviour
         float offX = (float)Repeat(wind.x * sec, tile);
         float offZ = (float)Repeat(wind.y * sec, tile);
         float tf = (float)timeFactor;
-        cloudMaterialBlock.SetVector("_CloudWind", new Vector4(offX, offZ, wind.x * tf, wind.y * tf));
-        cloudMaterialBlock.SetFloat("_CloudWindTime", Time.timeSinceLevelLoad);
+        CloudSetVector("_CloudWind", new Vector4(offX, offZ, wind.x * tf, wind.y * tf));
+        CloudSetFloat("_CloudWindTime", Time.timeSinceLevelLoad);
 
         //空からの環境光(空の単位 / LUT の明るさ。シェーダーで _CloudBrightness を掛ける)
         //= Σ 選んだライトの放射束の割合 × 赤化前の色 × 空の色(EstimateSkyAmbientColor。大気を通った色なので夕方は赤く、夜は暗い)
@@ -7225,7 +7251,7 @@ public class StarSystemManager : UdonSharpBehaviour
             }
             if (!(amb.x - amb.x == 0f) || !(amb.y - amb.y == 0f) || !(amb.z - amb.z == 0f)) { amb = Vector3.zero; } //NaN・無限大
         }
-        cloudMaterialBlock.SetVector("_CloudAmbient", new Vector4(amb.x, amb.y, amb.z, 0f));
+        CloudSetVector("_CloudAmbient", new Vector4(amb.x, amb.y, amb.z, 0f));
 
         cloudMesh.SetPropertyBlock(cloudMaterialBlock);
     }
@@ -7240,14 +7266,60 @@ public class StarSystemManager : UdonSharpBehaviour
     /// 雲のマテリアルのキーワード _CLOUD_VOLUME(ボリューメトリック雲)を描き方に合わせる。変わったときだけ設定する
     /// (キーワードは MaterialPropertyBlock で変えられないので、マテリアル自体に設定する)
     /// </summary>
-    private void ApplyCloudMode()
+    private void ApplyCloudMode(bool isDir)
     {
-        if (cloudMode == cloud_modePrev) { return; }
+        int key = cloudMode * 2 + (isDir ? 1 : 0);
+        if (key == cloud_modePrev) { return; }
         Material mat = cloudMesh.sharedMaterial;
         if (mat == null) { return; }
-        cloud_modePrev = cloudMode;
+        cloud_modePrev = key;
         if (cloudMode == CLOUD_MODE_VOLUME) { mat.EnableKeyword("_CLOUD_VOLUME"); }
         else { mat.DisableKeyword("_CLOUD_VOLUME"); }
+        //方向テクスチャを読むだけにする(雲の計算は CustomRenderTexture の StECloudDirCompute が行う)
+        if (isDir) { mat.EnableKeyword("_CLOUD_DIRTEX"); }
+        else { mat.DisableKeyword("_CLOUD_DIRTEX"); }
+    }
+
+    //雲の方向テクスチャの CustomRenderTexture の更新を切り替える(使わないときは OnDemand にして、何も描かせない)
+    private void SetCloudDirActive(bool isActive)
+    {
+        if (isActive && cloudDirProp_phase < 0)
+        {
+            cloudDirProp_phase = VRCShader.PropertyToID("_UdonStE_CloudPhase");
+            cloudDirProp_phaseAccum = VRCShader.PropertyToID("_UdonStE_CloudPhaseAccum");
+        }
+        cloudDir_isActive = isActive;
+        if (isActive == cloudDir_isRealtime) { return; }
+        cloudDir_isRealtime = isActive;
+        CustomRenderTextureUpdateMode mode = isActive ? CustomRenderTextureUpdateMode.Realtime : CustomRenderTextureUpdateMode.OnDemand;
+        if (cloudDirComputeTex != null) { cloudDirComputeTex.updateMode = mode; }
+        if (cloudDirAccumTex != null) { cloudDirAccumTex.updateMode = mode; }
+    }
+
+    //雲の値を MaterialPropertyBlock に設定し、方向テクスチャで描くときはグローバル変数 _UdonStE<名前> にも設定する
+    //(StECloudDirCompute は CustomRenderTexture のシェーダーで MaterialPropertyBlock を使えないので、#define でこの名前を読む)
+    private void CloudSetFloat(string name, float v)
+    {
+        cloudMaterialBlock.SetFloat(name, v);
+        if (cloud_isDirGlobal) { VRCShader.SetGlobalFloat(VRCShader.PropertyToID("_UdonStE" + name), v); }
+    }
+
+    private void CloudSetVector(string name, Vector4 v)
+    {
+        cloudMaterialBlock.SetVector(name, v);
+        if (cloud_isDirGlobal) { VRCShader.SetGlobalVector(VRCShader.PropertyToID("_UdonStE" + name), v); }
+    }
+
+    //テクスチャは大きさ(_TexelSize)もグローバル変数で渡す(グローバルのテクスチャには Unity が _TexelSize を設定しないため)
+    private void CloudSetTexture(string name, Texture t)
+    {
+        if (t == null) { return; }
+        cloudMaterialBlock.SetTexture(name, t);
+        if (!cloud_isDirGlobal) { return; }
+        VRCShader.SetGlobalTexture(VRCShader.PropertyToID("_UdonStE" + name), t);
+        float w = Mathf.Max(t.width, 1);
+        float h = Mathf.Max(t.height, 1);
+        VRCShader.SetGlobalVector(VRCShader.PropertyToID("_UdonStE" + name + "_TexelSize"), new Vector4(1f / w, 1f / h, w, h));
     }
 
     //空のマテリアルの大気・吸収層・光源・観測者の高さ・明るさを雲の MaterialPropertyBlock に写す(同じ大気・露出で描く)
@@ -7270,17 +7342,17 @@ public class StarSystemManager : UdonSharpBehaviour
         }
         for (int k = 0; k < cloudProp_skyFloat.Length; k++)
         {
-            cloudMaterialBlock.SetFloat(cloudProp_skyFloat[k], sky.GetFloat(cloudProp_skyFloat[k]));
+            CloudSetFloat(cloudProp_skyFloat[k], sky.GetFloat(cloudProp_skyFloat[k]));
         }
         for (int k = 0; k < cloudProp_skyVector.Length; k++)
         {
-            cloudMaterialBlock.SetVector(cloudProp_skyVector[k], sky.GetVector(cloudProp_skyVector[k]));
+            CloudSetVector(cloudProp_skyVector[k], sky.GetVector(cloudProp_skyVector[k]));
         }
         //空の LUT(雲より手前の空の散乱光を雲のシェーダーで求め、雲が隠した分を足し戻すのに使う)
         Texture skyLUT = sky.GetTexture("_AtmLUT");
-        if (skyLUT != null) { cloudMaterialBlock.SetTexture("_AtmLUT", skyLUT); }
+        CloudSetTexture("_AtmLUT", skyLUT);
         //消散層の透過率の縮め方(τ' = (1 - ω g) τ)を空と揃える(雲のシェーダーは STE_ATM_DYNAMIC_SCATTER で値として受け取る)
-        cloudMaterialBlock.SetFloat("_LayerScatterOn", isUseLayerScatter ? 1f : 0f);
+        CloudSetFloat("_LayerScatterOn", isUseLayerScatter ? 1f : 0f);
     }
 
 
