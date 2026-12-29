@@ -750,7 +750,7 @@ public class StarSystemImporter : MonoBehaviour
             manager.orbitalPeriod_planet[i] = planet.orbitalPeriod;
             manager.rotationPeriod_planet[i] = planet.rotationPeriod;
             manager.isTidalLock_planet[i] = planet.isTidalLock;
-            Debug.Log("argofperi" + planet.argOfPeri);
+            //Debug.Log("argofperi" + planet.argOfPeri);
 
             manager.mass_planet[i] = planet.mass;
             manager.hapke[i] = (float)planet.hapke;
@@ -1405,7 +1405,7 @@ public class StarSystemImporter : MonoBehaviour
             }
         }
 
-        Debug.Log(name + "‚ÍŒ©‚Â‚©‚è‚Ü‚¹‚ñ‚Å‚µ‚½");
+        //Debug.Log(name + "‚ÍŒ©‚Â‚©‚è‚Ü‚¹‚ñ‚Å‚µ‚½");
         return -1;
     }
 
@@ -1421,7 +1421,7 @@ public class StarSystemImporter : MonoBehaviour
 
         }
 
-        Debug.Log(name + "‚ÍŒ©‚Â‚©‚è‚Ü‚¹‚ñ‚Å‚µ‚½");
+        //Debug.Log(name + "‚ÍŒ©‚Â‚©‚è‚Ü‚¹‚ñ‚Å‚µ‚½");
         return -1;
 
     }

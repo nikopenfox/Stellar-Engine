@@ -571,7 +571,7 @@ public class StarSystemManager : UdonSharpBehaviour
                     string bodyName = (names != null && indexes[j] >= 0 && indexes[j] < names.Length) ? names[indexes[j]] : "?";
                     log += " [" + j + "] type=" + types[j] + " index=" + indexes[j] + " (" + bodyName + ")";
                 }
-                Debug.Log(log);
+                //Debug.Log(log);
             }
         }
 
