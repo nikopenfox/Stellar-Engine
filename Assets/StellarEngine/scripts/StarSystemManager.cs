@@ -533,6 +533,15 @@ public class StarSystemManager : UdonSharpBehaviour
         obs_isPropInit = false;
         skyLM_isPropInit = false;
         cloudDirProp_phase = -1;
+#if !COMPILER_UDONSHARP && UNITY_EDITOR
+        //雲の方向テクスチャを一度に描く(OnValidate の中で描くと値の設定が終わる前なので、後で行う)
+        if (isUpdate)
+        {
+            isUpdate = false;
+            UnityEditor.EditorApplication.delayCall -= Editor_RenderCloudDirFull;
+            UnityEditor.EditorApplication.delayCall += Editor_RenderCloudDirFull;
+        }
+#endif
 
         //光源リストの確認用ログ(ライトベイクで何度も呼ぶときは出さない)
         if (editor_isQuiet) { }
@@ -5194,7 +5203,7 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField] float[] L_fluxRatio, L_fluxRatio_light, L_fluxRatio_surface;
 
     [SerializeField] private double distance;
-    [SerializeField] private bool isUpdate;
+    [SerializeField, Tooltip("エディタ：ON にすると雲の方向テクスチャを今の条件で全テクセル一度に描く(押すと OFF に戻る。Importer の isUpdate でも描く)")] private bool isUpdate;
     [SerializeField] private bool L_isDebug;
 
     [SerializeField] private bool isInit;
@@ -7166,6 +7175,7 @@ public class StarSystemManager : UdonSharpBehaviour
         ApplyObsCloud(obs_body_index);
 #if !COMPILER_UDONSHARP && UNITY_EDITOR
         //エディタ：Importer の処理(isUpdate・isUpdateAtmosphere)が終わってから、方向テクスチャを今の条件で一度に描く
+        UnityEditor.EditorApplication.delayCall -= Editor_RenderCloudDirFull;
         UnityEditor.EditorApplication.delayCall += Editor_RenderCloudDirFull;
 #endif
     }
@@ -7182,7 +7192,11 @@ public class StarSystemManager : UdonSharpBehaviour
         Editor_Refresh();
         //OnValidate は isLightUpdate が OFF だと雲を更新しないので、ここで更新する(空のマテリアルの今の値を写し、雲の値をグローバル変数に設定する)
         UpdateCloud();
-        if (!isUseCloudDirTex || cloudDirComputeTex == null || cloudDirAccumTex == null) { return; } //方向テクスチャを使わない
+        if (!isUseCloudDirTex || cloudDirComputeTex == null || cloudDirAccumTex == null)
+        {
+            Debug.Log("StE_Cloud: 方向テクスチャを使わない設定(isUseCloudDirTex が OFF か、計算側・蓄積側の CustomRenderTexture が未設定)なので描きませんでした");
+            return;
+        }
         if (!cloudDir_isActive)
         {
             Debug.Log("StE_Cloud: 雲を描いていない(描き方が Off・ボリューメトリックでない・StEAtmosphere を使わない・今の雲や雲マップがない・被覆率 0 など)ので、方向テクスチャは描きませんでした");
