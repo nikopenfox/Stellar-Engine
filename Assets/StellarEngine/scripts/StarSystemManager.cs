@@ -532,6 +532,7 @@ public class StarSystemManager : UdonSharpBehaviour
         //プロパティIDを取り直す(取り直さないと SetGlobal* が「Cannot set a global property」で失敗する)
         obs_isPropInit = false;
         skyLM_isPropInit = false;
+        cloudDirProp_phase = -1;
 
         //光源リストの確認用ログ(ライトベイクで何度も呼ぶときは出さない)
         if (editor_isQuiet) { }
@@ -7163,7 +7164,34 @@ public class StarSystemManager : UdonSharpBehaviour
     {
         cloud_modePrev = -1;
         ApplyObsCloud(obs_body_index);
+#if !COMPILER_UDONSHARP && UNITY_EDITOR
+        //エディタ：Importer の処理(isUpdate・isUpdateAtmosphere)が終わってから、方向テクスチャを今の条件で一度に描く
+        UnityEditor.EditorApplication.delayCall += Editor_RenderCloudDirFull;
+#endif
     }
+
+#if !COMPILER_UDONSHARP && UNITY_EDITOR
+    /// <summary>
+    /// エディタ：雲の方向テクスチャを、4 × 4 の格子の間引きを待たずに全テクセル一度に描く(Importer の雲の書き込みの後に呼ぶ)。
+    /// プレビューを更新(Editor_Refresh)して雲の値をグローバル変数に設定してから、計算側のマテリアルの 2 番目のパス(Full)で蓄積側の 2 つのバッファに描く。
+    /// エディタでは Update が動かず番が進まないので、これがないと 16 分の 1 のテクセルしか新しくならない
+    /// </summary>
+    public void Editor_RenderCloudDirFull()
+    {
+        if (this == null) { return; }
+        Editor_Refresh();
+        if (!cloudDir_isActive || cloudDirComputeTex == null || cloudDirAccumTex == null) { return; }
+        Material mat = cloudDirComputeTex.material;
+        if (mat == null || mat.passCount < 2) { Debug.LogWarning("StE_Cloud: 方向テクスチャの計算側のマテリアルがないか、シェーダーが古いため一度に描けません"); return; }
+        if (!cloudDirAccumTex.IsCreated()) { cloudDirAccumTex.Create(); }
+        Shader.SetGlobalVector("_UdonStE_CloudDirFullSize", new Vector4(cloudDirAccumTex.width, cloudDirAccumTex.height, 0f, 0f));
+        Graphics.Blit(null, cloudDirAccumTex, mat, 1);
+        RenderTexture other = cloudDirAccumTex.GetDoubleBufferRenderTexture();
+        if (other != null) { Graphics.Blit(cloudDirAccumTex, other); }
+        UnityEditor.SceneView.RepaintAll();
+        Debug.Log("StE_Cloud: 雲の方向テクスチャを今の条件で描きました(" + cloudDirAccumTex.width + " × " + cloudDirAccumTex.height + ")");
+    }
+#endif
 
     /// <summary>
     /// 雲(StECloud)を更新する(lightUpdateInterval ごと。UpdateAtmosphere の後)。
