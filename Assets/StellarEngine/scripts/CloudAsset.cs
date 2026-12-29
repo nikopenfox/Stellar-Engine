@@ -53,16 +53,19 @@ public class CloudAsset : ScriptableObject
     [Tooltip("雲を描く最大の距離(km、観測者から)。遠くは smoothstep で消す")] public float maxDistance = 200f; //km
 
     [Header("焼き込み")]
-    [Tooltip("焼き込んだ雲マップ(このアセットのサブアセット、雲マップと同じ大きさ・ミップ付き)。R: 値・G: 値の 2 乗・A: 値。ミップで平均されるので、読んだ範囲の値のばらつき √(G - R²) がわかる。インスペクタの右上のメニュー「雲マップを焼き込む」で作る")]
+    [Tooltip("焼き込んだ雲マップ(このアセットのサブアセット、雲マップと同じ大きさ・ミップ付き)。R: 雲頂のフラクタルノイズ・G: 値の 2 乗・B: 値の最大(ミップは 2×2 の最大を周りの 3×3 に広げたもの。晴れた区間を飛ばすのに使う)・A: 値。R・G・A はミップで平均されるので、読んだ範囲の値のばらつき √(G - A²) がわかる。インスペクタの右上のメニュー「雲マップを焼き込む」で作る")]
     public Texture2D bakedMap;
 
     //焼き込んだときの値(焼き込みが今の雲マップと揃っているかの確認用)
     [SerializeField, HideInInspector] private Texture2D baked_map;
     [SerializeField, HideInInspector] private string baked_hash;
     [SerializeField, HideInInspector] private int baked_version;
+    [SerializeField, HideInInspector] private float baked_tileSize;
+    [SerializeField, HideInInspector] private float baked_noiseSize;
 
-    //焼き込みの形式の版(形式を変えたら上げる。2 で異方性フィルタを有効にした)
-    private const int BAKE_VERSION = 2;
+    //焼き込みの形式の版(形式を変えたら上げる。2 で異方性フィルタを有効にした。3 で R を雲頂のフラクタルノイズ・B を値の最大にした)
+    private const int BAKE_VERSION = 3;
+    private const int NOISE_OCTAVES = 4; //雲頂のフラクタルノイズのオクターブ数(StECloud.shader の CLOUD_NOISE_OCTAVES と揃える)
     //焼き込んだ雲マップの異方性フィルタの段数(StECloud は浅い角度で画面の縦方向に引き伸ばされた範囲を tex2Dgrad で読む。
     //1 だと縦の長さに合わせて横方向も同じだけぼける)。品質設定の Anisotropic Textures が Disabled だと効かない
     private const int BAKE_ANISO_LEVEL = 16;
@@ -74,7 +77,9 @@ public class CloudAsset : ScriptableObject
         return bakedMap != null && map != null
             && baked_version == BAKE_VERSION
             && baked_map == map
-            && baked_hash == map.imageContentsHash.ToString();
+            && baked_hash == map.imageContentsHash.ToString()
+            && Mathf.Approximately(baked_tileSize, tileSize)
+            && Mathf.Approximately(baked_noiseSize, topNoiseSize);
     }
 
     [ContextMenu("雲マップを焼き込む")]
@@ -107,23 +112,75 @@ public class CloudAsset : ScriptableObject
         Color[] src = tmp.GetPixels();
         DestroyImmediate(tmp);
 
-        Color[] pixels = new Color[src.Length];
-        for (int i = 0; i < src.Length; i++)
+        //ミップ 0：R 雲頂のフラクタルノイズ・G 値の 2 乗・A 値・最大(B は周りの 3×3 に広げてから書く)
+        int n0 = w * h;
+        float[] lr = new float[n0], lg = new float[n0], la = new float[n0], lmax = new float[n0];
+        for (int y = 0; y < h; y++)
         {
-            float m = Mathf.Clamp01(src[i].a);
-            pixels[i] = new Color(m, m * m, 0f, m);
+            for (int x = 0; x < w; x++)
+            {
+                int i = y * w + x;
+                float m = Mathf.Clamp01(src[i].a);
+                lr[i] = CloudFbm((x + 0.5f) / w, (y + 0.5f) / h, Mathf.Max(w, h));
+                lg[i] = m * m;
+                la[i] = m;
+                lmax[i] = m;
+            }
         }
 
         Undo.RecordObject(this, "Bake Cloud Map");
 
-        //ミップは Apply が 2×2 の平均で作る(値と値の 2 乗をそれぞれ平均するので、ミップで読んだ範囲の平均と 2 乗の平均になる)
+        //ミップは自分で作る：R・G・A は 2×2 の平均(ミップで読んだ範囲の平均と 2 乗の平均になる)、B は 2×2 の最大を周りの 3×3 に広げたもの
+        //(広げておくと、テクセルの中の点をバイリニアで読んでも、その点の周り半テクセルの範囲の最大以上の値になる)
         Texture2D tex = new Texture2D(w, h, TextureFormat.RGBAHalf, true, true);
         tex.name = name + "_BakedMap";
         tex.wrapMode = TextureWrapMode.Repeat;
         tex.filterMode = FilterMode.Trilinear;
         tex.anisoLevel = BAKE_ANISO_LEVEL;
-        tex.SetPixels(pixels);
-        tex.Apply(true, false);
+        int lw = w, lh = h;
+        for (int mip = 0; mip < tex.mipmapCount; mip++)
+        {
+            Color[] cols = new Color[lw * lh];
+            for (int y = 0; y < lh; y++)
+            {
+                for (int x = 0; x < lw; x++)
+                {
+                    float mx = 0f;
+                    for (int dy = -1; dy <= 1; dy++)
+                    {
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            int sx = (x + dx + lw) % lw, sy = (y + dy + lh) % lh;
+                            mx = Mathf.Max(mx, lmax[sy * lw + sx]);
+                        }
+                    }
+                    int i = y * lw + x;
+                    cols[i] = new Color(lr[i], lg[i], mx, la[i]);
+                }
+            }
+            tex.SetPixels(cols, mip);
+            if (lw == 1 && lh == 1) { break; }
+            int nw = Mathf.Max(lw / 2, 1), nh = Mathf.Max(lh / 2, 1);
+            float[] nr = new float[nw * nh], ng = new float[nw * nh], na = new float[nw * nh], nmax = new float[nw * nh];
+            for (int y = 0; y < nh; y++)
+            {
+                for (int x = 0; x < nw; x++)
+                {
+                    float sr = 0f, sg = 0f, sa = 0f, smax = 0f;
+                    for (int k = 0; k < 4; k++)
+                    {
+                        int sx = Mathf.Min(2 * x + (k & 1), lw - 1), sy = Mathf.Min(2 * y + (k >> 1), lh - 1);
+                        int j = sy * lw + sx;
+                        sr += lr[j]; sg += lg[j]; sa += la[j]; smax = Mathf.Max(smax, lmax[j]);
+                    }
+                    int i = y * nw + x;
+                    nr[i] = sr * 0.25f; ng[i] = sg * 0.25f; na[i] = sa * 0.25f; nmax[i] = smax;
+                }
+            }
+            lr = nr; lg = ng; la = na; lmax = nmax;
+            lw = nw; lh = nh;
+        }
+        tex.Apply(false, false);
 
         if (bakedMap != null && AssetDatabase.GetAssetPath(bakedMap) == path)
         {
@@ -140,11 +197,57 @@ public class CloudAsset : ScriptableObject
         baked_map = map;
         baked_hash = map.imageContentsHash.ToString();
         baked_version = BAKE_VERSION;
+        baked_tileSize = tileSize;
+        baked_noiseSize = topNoiseSize;
 
         EditorUtility.SetDirty(this);
         AssetDatabase.SaveAssets();
         AssetDatabase.ImportAsset(path);
         Debug.Log("StE_CloudAsset: 雲マップを焼き込みました (" + name + ", " + w + " × " + h + ")");
+    }
+
+    //雲頂のフラクタルノイズ(StECloud.shader の CloudFbm と同じ式。uv は雲マップの UV、texSize は雲マップの大きさ)。
+    //最も粗いオクターブはマップ 1 枚を round(マップの大きさ / ノイズの大きさ) 個の格子に分け、格子がテクセルより細かいオクターブは平均の 0.5 に寄せる
+    private float CloudFbm(float u, float v, int texSize)
+    {
+        float period = Mathf.Max(Mathf.Round(Mathf.Max(tileSize, 1e-3f) / Mathf.Max(topNoiseSize, 1e-3f)), 1f);
+        float x = u * period, y = v * period;
+        float sum = 0f, amp = 0.5f, ampSum = 0f;
+        for (int o = 0; o < NOISE_OCTAVES; o++)
+        {
+            float wgt = Mathf.Clamp01(Mathf.Log(Mathf.Max(texSize / period, 1e-3f), 2f));
+            sum += amp * Mathf.Lerp(0.5f, CloudValueNoise(x, y, period), wgt);
+            ampSum += amp;
+            x *= 2f; y *= 2f; period *= 2f; amp *= 0.5f;
+        }
+        return sum / ampSum;
+    }
+
+    private static float CloudValueNoise(float x, float y, float period)
+    {
+        float ix = Mathf.Floor(x), iy = Mathf.Floor(y);
+        float fx = x - ix, fy = y - iy;
+        float ux = fx * fx * (3f - 2f * fx), uy = fy * fy * (3f - 2f * fy);
+        float x0 = ix - period * Mathf.Floor(ix / period), y0 = iy - period * Mathf.Floor(iy / period);
+        float x1 = x0 + 1f, y1 = y0 + 1f;
+        x1 -= period * Mathf.Floor(x1 / period);
+        y1 -= period * Mathf.Floor(y1 / period);
+        float v00 = CloudHash((uint)x0, (uint)y0), v10 = CloudHash((uint)x1, (uint)y0);
+        float v01 = CloudHash((uint)x0, (uint)y1), v11 = CloudHash((uint)x1, (uint)y1);
+        return Mathf.Lerp(Mathf.Lerp(v00, v10, ux), Mathf.Lerp(v01, v11, ux), uy);
+    }
+
+    //整数のハッシュ(0〜1。StECloud.shader の CloudHash と同じ)
+    private static float CloudHash(uint px, uint py)
+    {
+        unchecked
+        {
+            uint hh = (px * 0x8da6b343u) ^ (py * 0xd8163841u);
+            hh ^= hh >> 13;
+            hh *= 0x5bd1e995u;
+            hh ^= hh >> 15;
+            return (hh & 0x00FFFFFFu) / 16777215f;
+        }
     }
 #endif
 }

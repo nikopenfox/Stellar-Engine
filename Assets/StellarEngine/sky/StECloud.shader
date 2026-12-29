@@ -141,6 +141,8 @@
             #define CLOUD_NOISE_OCTAVES 4 //雲頂のフラクタルノイズのオクターブ数
             #define CLOUD_LOD_SPREAD 0.15 //粗いミップで読むときに被覆率の smoothstep の幅を両側に広げる最大の量
             #define CLOUD_LOD_SPREAD_LEVELS 6.0 //CLOUD_LOD_SPREAD まで広げるミップの段数
+            #define CLOUD_SKIP_CHUNKS 8 //晴れた区間を飛ばす判定で、視線の区間を分ける数
+            #define CLOUD_SKIP_MARGIN 0.05 //晴れとみなす雲マップの最大の値の余裕(閾値 1 - 被覆率 からこれだけ下)
             #define CLOUD_HALF_VAR_EPS 0.0015 //半精度の雲マップで G - R² が丸め誤差で揺れる分(相対 2^-11 の誤差 3 つ分)。これより小さい σ² は 0 とみなす
 
             struct appdata
@@ -417,14 +419,14 @@
                 return CloudEnvelope(_CloudShape.x + thick * CloudTopRatio(m));
             }
 
-            //柱の形(光源側の雲の量・2D の光学的厚さに使う)を、雲マップの値 m と UV から決める。
+            //柱の形(光源側の雲の量・2D の光学的厚さに使う)を、雲マップの値 m と雲頂のフラクタルノイズの値 fbm(0〜1)から決める。
             //雲頂の高さ = 層の厚さ × CloudTopRatio(m) × lerp(1, 2 × fBm, ノイズの強さ)(fBm の平均は 0.5 なので、平均の高さは変えない)。
             //envTop はノイズだけで上下した上端(ボリューメトリックの密度の分布と、高さで変わる閾値の η の基準)
-            float4 CloudColumn(float m, float2 uv, float lod, out float envTop)
+            float4 CloudColumn(float m, float fbm, out float envTop)
             {
                 float thick = max(_CloudShape.y - _CloudShape.x, 1e-3);
                 float nz = 1.0;
-                if (_CloudForm.y > 0) { nz = lerp(1.0, 2.0 * CloudFbm(uv, lod), saturate(_CloudForm.y)); }
+                if (_CloudForm.y > 0) { nz = lerp(1.0, 2.0 * fbm, saturate(_CloudForm.y)); }
                 envTop = _CloudShape.x + max(thick * saturate(nz), 1e-3);
                 return CloudEnvelope(_CloudShape.x + thick * saturate(nz * CloudTopRatio(m)));
             }
@@ -569,6 +571,8 @@
                 float lodShape = lod;
                 mShape = m;
                 spreadShape = spread;
+                //雲頂のフラクタルノイズ：焼き込んだ雲マップは R に焼いてある(ミップで平均されるので、読んだミップより細かいオクターブは平均に寄る)
+                float fbmMap = c.r;
                 [branch] if (sl >= 0)
                 {
                     lodShape = max(lod, sl);
@@ -576,8 +580,15 @@
                     mShape = min(m, cs.a);
                     float spIn = CloudSpread(cs.a, _CloudForm.w > 0.5 ? cs.g : cs.a * cs.a, sl); //ぼかす大きさの中のばらつき
                     spreadShape = sqrt(max(spread * spread - spIn * spIn, 0.0));
+                    if (sl > lod) { fbmMap = cs.r; }
                 }
-                col = CloudColumn(mShape, uv, lodShape, envTop);
+                float fbm = 0.5;
+                [branch] if (_CloudForm.y > 0)
+                {
+                    [branch] if (_CloudForm.w > 0.5) { fbm = fbmMap; }
+                    else { fbm = CloudFbm(uv, lodShape); }
+                }
+                col = CloudColumn(mShape, fbm, envTop);
             }
 
             //視線上の距離 t の点で雲マップを読む(ボリューメトリック。小区間の端点)
@@ -796,6 +807,45 @@
 
                 if (!isHit || _CloudCover.x <= 0) { return 0; }
 
+#ifdef _CLOUD_VOLUME
+                //ボリューメトリック：区間 [tS, tE] を、観測者からの距離に比例して広がる間隔(等比)で n 個の小区間に分ける
+                //観測者が雲の中にいる(tS = 0)ときは CLOUD_NEAR_KM から等比に広げ、最初の [0, CLOUD_NEAR_KM] も 1 つの小区間にする
+                int steps = (int)clamp(_CloudSteps, 2.0, (float)CLOUD_MAX_STEPS);
+                int n = min(steps * CLOUD_SAMPLES_PER_STEP, CLOUD_MAX_SAMPLES);
+                float tA = max(tS, min(CLOUD_NEAR_KM, 0.5 * tE));
+                bool hasNear = tA > tS; //最初の [tS, tA] を別の小区間にする
+                int nGeo = hasNear ? n - 1 : n;
+                float logRatio = log(max(tE, tA * 1.0001) / tA) / nGeo; //小区間ごとの距離の比の対数
+                float gap = exp(logRatio) - 1.0; //端点の間隔 / 距離
+                float nearLen = hasNear ? tA - tS : 0.0;
+
+                //晴れた区間を飛ばす：区間を等比の番号で CLOUD_SKIP_CHUNKS 個に分け、焼き込んだ雲マップの B(値の最大のミップ。周りの 3×3 に広げてある)を
+                //その区間が水平に動く範囲と読む範囲(画素・端点の間隔)を覆う段で 1 回ずつ読み、閾値より十分低ければ晴れとみなす(skipMask のビット)。
+                //高さで上がる閾値・縁の侵食・形の値は雲マップの値を下げるだけなので、最大が閾値より下なら雲はない。
+                //晴れた所の画素も雲マップの読み取り・自己遮蔽・光源の計算を最後まで回していたので、青空ほど重かった
+                uint skipMask = 0u;
+                float invChunk = (float)CLOUD_SKIP_CHUNKS / max(logRatio * nGeo, 1e-6);
+                [branch] if (_CloudForm.w > 0.5)
+                {
+                    float thr = 1.0 - _CloudCover.x - CLOUD_SKIP_MARGIN;
+                    float dlnMax = max(1.0, max(dlnS, dlnE));
+                    [unroll]
+                    for (int ck = 0; ck < CLOUD_SKIP_CHUNKS; ck++)
+                    {
+                        float t0 = (ck == 0) ? tS : tA * exp(logRatio * nGeo * ck / (float)CLOUD_SKIP_CHUNKS);
+                        float t1 = (ck == CLOUD_SKIP_CHUNKS - 1) ? tE : tA * exp(logRatio * nGeo * (ck + 1) / (float)CLOUD_SKIP_CHUNKS);
+                        float2 uv0 = CloudUV(o3 + dir * t0, Rref);
+                        float2 uv1 = CloudUV(o3 + dir * t1, Rref);
+                        float footKm = max(max(t1 * pixAng * dlnMax, t1 * gap), nearLen);
+                        float extTex = length(uv1 - uv0) * texN + 2.0 * footKm * lodPerKm;
+                        float lodC = min(ceil(log2(max(extTex, 1.0))), 14.0); //整数の段で読む(隣の段と混ぜない)
+                        float bMax = tex2Dlod(_CloudMap, float4(0.5 * (uv0 + uv1), 0, lodC)).b;
+                        if (bMax < thr) { skipMask |= (1u << ck); }
+                    }
+                    if (skipMask == (1u << CLOUD_SKIP_CHUNKS) - 1u) { return 0; } //視線の区間全体が晴れ
+                }
+#endif
+
                 //消散係数(km⁻¹)。高さ方向の分布の積分(実効の厚さ)で割り、鉛直の合計を光学的厚さにする
                 float thick = topH - _CloudShape.x;
                 float thickEff = max(thick - 0.5 * (min(_CloudShape.z, 0.5 * thick) + min(_CloudShape.w, 0.5 * thick)), 1e-3);
@@ -861,33 +911,23 @@
                 float tView = tR; //視線側の大気の透過率を求める距離
 
 #ifdef _CLOUD_VOLUME
-                //ボリューメトリック：区間 [tS, tE] を、観測者からの距離に比例して広がる間隔(等比)で n 個の小区間に分ける
-                //観測者が雲の中にいる(tS = 0)ときは CLOUD_NEAR_KM から等比に広げ、最初の [0, CLOUD_NEAR_KM] も 1 つの小区間にする
                 //雲マップは小区間の端点で読み(隣の小区間と共有するので n + 1 回)、その間は値が直線で変わるとみなして被覆率を積分する。
                 //柱の形も端点の値の平均なので、小区間の境目で密度が跳ばない。光源側の光学的厚さは密度と同じ小区間の被覆率・柱の形で求める
-                int steps = (int)clamp(_CloudSteps, 2.0, (float)CLOUD_MAX_STEPS);
-                int n = min(steps * CLOUD_SAMPLES_PER_STEP, CLOUD_MAX_SAMPLES);
-                float tA = max(tS, min(CLOUD_NEAR_KM, 0.5 * tE));
-                bool hasNear = tA > tS; //最初の [tS, tA] を別の小区間にする
-                int nGeo = hasNear ? n - 1 : n;
-                float logRatio = log(max(tE, tA * 1.0001) / tA) / nGeo; //小区間ごとの距離の比の対数
-                float gap = exp(logRatio) - 1.0; //端点の間隔 / 距離
-                float nearLen = hasNear ? tA - tS : 0.0;
+                //(小区間の分け方 n・tA・logRatio などは、晴れた区間を飛ばす判定の前に求めてある)
                 float invSpan = 1.0 / max(tE - tS, 1e-3);
 
-                //端点の値(a：小区間の始点、b：終点)
+                //端点の値(a：小区間の始点、b：終点)。始点は晴れた区間を飛ばした後に読み直すので、aValid が false のときに読む
                 float ta = tS;
-                float ha, ma, sa, fa;
-                float4 ca;
+                float ha = 0, ma = 0, sa = 0, fa = 0, ra = 0;
+                float4 ca = 0;
                 //端点の距離の対数は区間の端の等比の内分 ln t_k = (1 - f) ln tA + f ln tE なので、変化率も同じ割合で混ぜる
                 //(観測者が雲の中にいるときの tA = CLOUD_NEAR_KM は向きによらない)
                 float dlnA = hasNear ? 0.0 : dlnS;
-                float2 uva;
-                float ea; //ノイズで上下した上端
-                float msa, ssa; //雲頂の高さを決める形の値とそのばらつきの幅
-                CloudSampleAt(ta, max(ta * gap, nearLen), dlnA, o3, dir, Rref, rObs, mu, hObs, pixAng, lodPerKm, maxDist, ha, ma, sa, ca, fa, uva, ea, msa, ssa);
-                float ra = CloudMargin(ma, sa); //雲の中心からの度合い(高さで上がる閾値を引く前の値で求める)
-                ma = CloudHeightValue(ma, msa, sa, ssa, ha, ea, sa); //高さで上がる閾値の分を引いた値で被覆率を求める
+                float2 uva = 0;
+                float ea = 0; //ノイズで上下した上端
+                float msa = 0, ssa = 0; //雲頂の高さを決める形の値とそのばらつきの幅
+                bool aValid = false;
+                float fka = 0.0; //始点の等比の内分の割合
                 //区切りのずらし：画素ごとのブルーノイズで、内側の端点を区切り 1 つ分の幅(-0.5〜0.5)の中でずらす(全端点で同じ量なので順序は保つ)
                 float jit = 0.0;
                 if (_CloudJitter > 0)
@@ -898,16 +938,9 @@
                     if (_CloudJitterAnim > 0.5) { bn = frac(bn + 0.618034 * fmod(floor(_Time.y * 90.0), 4096.0)); }
                     jit = (bn - 0.5) * _CloudJitter;
                 }
-                //自己遮蔽：端点での光源の高度の tan(区間の手前と奥の cos を距離で補間)と、2 区間目以降の雲の量
-                float cosA0 = cosN[0];
-                float tanA = cosA0 / max(sqrt(saturate(1.0 - cosA0 * cosA0)), 1e-3);
-                //条件演算子 ?: は両辺を計算するので、OFF のときに雲マップを読まないよう if で分ける
+                //自己遮蔽：端点での光源の高度の tan(区間の手前と奥の cos を距離で補間)と、2 区間目以降の雲の量(始点は読み直すときに求める)
+                float tanA = 0.0;
                 float exA = 0.0;
-                [branch] if (isShadow)
-                {
-                    float lodA = max(shLod, log2(max(max(ta * pixAng, max(ta * gap, nearLen)) * lodPerKm, 1.0)));
-                    exA = CloudShadowExtra(uva, ha, sunUVPerKm, max(tanA, 0.0), shS, min(lodA, 12.0)) * fa;
-                }
                 float wSum = 0.0; //視線側の大気の透過率を求める距離の重み(各小区間の見えている不透明度)
                 float twSum = 0.0;
                 [loop]
@@ -918,9 +951,41 @@
                     int gi = hasNear ? ki - 1 : ki; //等比の番号(0 が tA、nGeo が tE)
                     float gj = (ki == n || gi == 0) ? (float)gi : gi + jit; //内側の端点だけずらす
                     float tb = (ki == n) ? tE : tA * exp(logRatio * gj);
+                    float fk = gj / nGeo; //等比の内分の割合
+                    //晴れた区間：小区間が掛かる区間がすべて晴れなら、雲マップを読まずに進む(始点は次に読み直す)
+                    if (skipMask != 0u)
+                    {
+                        int c0 = ta <= tA ? 0 : min((int)(log(ta / tA) * invChunk), CLOUD_SKIP_CHUNKS - 1);
+                        int c1 = tb <= tA ? 0 : min((int)(log(tb / tA) * invChunk), CLOUD_SKIP_CHUNKS - 1);
+                        uint need = ((2u << (uint)(c1 - c0)) - 1u) << (uint)c0;
+                        if ((skipMask & need) == need)
+                        {
+                            ta = tb;
+                            fka = fk;
+                            aValid = false;
+                            continue;
+                        }
+                    }
+                    //始点を読む(最初の小区間と、晴れた区間の後)
+                    [branch] if (!aValid)
+                    {
+                        float dlnAk = (ta <= tA) ? dlnA : lerp(dlnA, dlnE, fka);
+                        CloudSampleAt(ta, max(ta * gap, nearLen), dlnAk, o3, dir, Rref, rObs, mu, hObs, pixAng, lodPerKm, maxDist, ha, ma, sa, ca, fa, uva, ea, msa, ssa);
+                        ra = CloudMargin(ma, sa); //雲の中心からの度合い(高さで上がる閾値を引く前の値で求める)
+                        ma = CloudHeightValue(ma, msa, sa, ssa, ha, ea, sa); //高さで上がる閾値の分を引いた値で被覆率を求める
+                        float cosA0 = lerp(cosN[0], cosF[0], saturate((ta - tS) * invSpan));
+                        tanA = cosA0 / max(sqrt(saturate(1.0 - cosA0 * cosA0)), 1e-3);
+                        exA = 0.0;
+                        //条件演算子 ?: は両辺を計算するので、OFF のときに雲マップを読まないよう if で分ける
+                        [branch] if (isShadow)
+                        {
+                            float lodA = max(shLod, log2(max(max(ta * pixAng, max(ta * gap, nearLen)) * lodPerKm, 1.0)));
+                            exA = CloudShadowExtra(uva, ha, sunUVPerKm, max(tanA, 0.0), shS, min(lodA, 12.0)) * fa;
+                        }
+                        aValid = true;
+                    }
                     float hb, mb, sb, fb;
                     float4 cb;
-                    float fk = gj / nGeo; //等比の内分の割合
                     float2 uvb;
                     float eb;
                     float msb, ssb;
@@ -960,6 +1025,7 @@
                     tanA = tanB;
                     exA = exB;
                     ta = tb;
+                    fka = fk;
                     ha = hb;
                     ma = mb;
                     ra = rb;
