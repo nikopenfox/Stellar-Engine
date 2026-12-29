@@ -19,16 +19,15 @@ MonoBehaviour:
   softBottom: 0.3
   softTop: 1
   coverage: 0.5
-  edgeWidth: 0.2
-  opticalDepth: 20
+  edgeWidth: 0.052
+  opticalDepth: 30
   roundness: 1
   topNoise: 1
   topNoiseSize: 4
   shapeSize: 2
-  sliceHeight: 0.3
-  detailScale: 2
-  detailStrength: 0.65
-  erosionEdge: 1
+  detailNoiseSize: 0.6
+  detailStrength: 0.706
+  erosionEdge: 1.25
   albedo: {x: 0.99, y: 0.99, z: 0.99}
   phaseG: 0.8
   isotropicRatio: 0.3
