@@ -3944,7 +3944,6 @@ public class StarSystemManager : UdonSharpBehaviour
             {
                 glareT *= Mathf.Clamp01((allMagn + glareDaylightRange - m) / glareDaylightRange);
             }
-            //光点が消えた視直径(meshCullDiameter × pointFadeRatio)から出始め、その glareFadeRatio 倍で最大になる
             float glareStart = cull * pointFadeRatio;
             float glareFade = Mathf.InverseLerp(glareStart, glareStart * glareFadeRatio, diameterArcmin);
             float glareIntensity = isUseGlare ? glareBrightness * glareT * glareFade : 0f;
@@ -4019,13 +4018,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return Mathf.Max(spikeIntensity, psfIntensity);
     }
 
-    /// <summary>
-    /// 視点から見た光源の円盤のうち、bodyIndex の遮蔽天体(occluderIndex_planet)に隠されずに見えている割合(0〜1)を返す。
-    /// </summary>
-    /// <param name="viewPos">視点(スケール済みkm)</param>
-    /// <param name="lightPos">光源の位置</param>
-    /// <param name="lightRad">光源の半径(スケール済みkm)</param>
-    /// <param name="bodyIndex">遮蔽天体のリストを使う惑星番号(-1なら食なし)</param>
+    /// <summary>bodyIndex が -1 なら食なし・位置と半径はスケール済み km</summary>
     private float CalcOcclusion(Vector3 viewPos, Vector3 lightPos, float lightRad, int bodyIndex)
     {
         if (bodyIndex < 0 || occluderIndex_planet == null || bodyIndex >= occluderIndex_planet.Length) { return 1f; }
@@ -4045,10 +4038,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return visible;
     }
 
-    /// <summary>
-    /// 視点から見た光源の円盤が、手前の天体の円盤に隠されずに見えている面積の割合(0〜1)を返す。
-    /// 2つの円盤の角半径と離角から、重なった面積を求める(本影・半影・金環食を含む)。
-    /// </summary>
+    /// <summary>本影・半影・金環食を含む</summary>
     private float CalcDiskVisibility(Vector3 viewPos, Vector3 lightPos, float lightRad, Vector3 occPos, float occRad)
     {
         Vector3 toLight = lightPos - viewPos;
@@ -4092,7 +4082,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return Mathf.Clamp01(1f - overlap / (Mathf.PI * rL * rL));
     }
 
-    private Color[] starColorCache; //恒星の色(GetStarColor)。惑星×光源ごとに表を引かないよう、UpdatePlanetLightning の最初に恒星ごとに1回求める
+    private Color[] starColorCache; //惑星 × 光源ごとに表を引かないよう、UpdatePlanetLightning の最初に恒星ごとに 1 回求める
 
     private void UpdatePlanetLightning()
     {
@@ -4109,16 +4099,11 @@ public class StarSystemManager : UdonSharpBehaviour
 
         
 
-        //view_lightDir_planet[0] = position_star[parentBodyIdx[0]] - position_planet[0];
-        //body_planet[0].
 
     }
 
-    /// <summary>
-    /// 惑星のテクスチャの座標(天体に固定した座標)を、メッシュのシェーダーに渡す(_BodyFrameX/Y/Z: ワールド → 天体に固定した座標の行。X の w = 1 で有効)。
-    /// 空の地表(StEAtmosphere の GroundUV)と同じく、天体に固定した座標 = Ry(その天体のヨーイング) × Inverse(天球の回転) × ワールド なので、
-    /// 宇宙から見た模様と、その天体に降りたときの地表の模様が一致する
-    /// </summary>
+    /// <summary>宇宙から見た模様と降りたときの地表の模様を一致させる</summary>
+    //詳細: docs/lighting.md 天体に固定した座標
     private void SetBodyFrame(int i)
     {
         if (mesh_planet_block == null || i >= mesh_planet_block.Length || mesh_planet_block[i] == null) { return; }
@@ -4147,7 +4132,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return 0f;
     }
 
-    //現在の星系の恒星の色を求めておく(星系を切り替えたときも呼ぶ)
+    //星系を切り替えたときも呼ぶ
     private void UpdateStarColorCache()
     {
         if (starColorCache == null || starColorCache.Length != name_star.Length)
@@ -4166,16 +4151,13 @@ public class StarSystemManager : UdonSharpBehaviour
         return (starColorCache != null && s < starColorCache.Length) ? starColorCache[s] : GetStarColor(s);
     }
 
-    /// <summary>
-    /// 惑星 i のメッシュの光源(方向・色・明るさ比)を求めて MaterialPropertyBlock に設定する。
-    /// </summary>
     private void UpdatePlanetLightningSingle(int i)
     {
         int count = view_lightDir_planet[i].Length;
         double maxPower = 0;
         int brightest = 0;
 
-        //光源ごとの方向・色・明るさ(恒星の光度/AU^2 を単位とする放射束)を求める
+        //強さの単位は恒星の光度 / AU^2
         for (int j = 0; j < count; j++)
         {
             int srcIdx = lightSourceIndex_planet[i][j];
@@ -4187,7 +4169,6 @@ public class StarSystemManager : UdonSharpBehaviour
                 view_lightDir_planet[i][j] = position_star[srcIdx] - position_planet[i];
                 double distAU = view_lightDir_planet[i][j].magnitude / scaledAU;
                 power = distAU > 0 ? lum[srcIdx] / (distAU * distAU) : 0;
-                //食
                 power *= CalcOcclusion(position_planet[i], position_star[srcIdx], (float)rad_star[srcIdx], i);
                 lightSourceColor_planet[i][j] = GetCachedStarColor(srcIdx);
             }
@@ -4207,7 +4188,6 @@ public class StarSystemManager : UdonSharpBehaviour
                     float cosAlpha = Vector3.Dot((position_star[starIdx] - srcPos).normalized, (position_planet[i] - srcPos).normalized);
                     float obsFactor = ObserverFactor((float)(rad_planet[srcIdx] / dist), cosAlpha);
                     power = lum[starIdx] / (starDistAU * starDistAU) * albedoGeom[srcIdx] * obsFactor;
-                    //光源惑星が食で暗くなっている分
                     power *= occlusion_planet[srcIdx];
                 }
 
@@ -4225,9 +4205,8 @@ public class StarSystemManager : UdonSharpBehaviour
             }
         }
 
-        //光源ごとの強さ: 明度 L* = 116 (Y / Yn)^(1/3) − 16 を 100 で割った値(第一光源(最も明るい光源)は 1)
-        //Y:その光源の放射束、Yn:第一光源の放射束(どちらも観測者から見た位相は掛けない)
-        //Y / Yn が小さい所は CIE の定義どおり直線(903.3 × Y / Yn)にして、0 へ連続につなぐ
+        //明度 L* / 100(第一光源は 1)。Y・Yn には観測者から見た位相を掛けない
+        //詳細: docs/lighting.md 惑星の光源の強さ
         for (int j = 0; j < count; j++)
         {
             if (maxPower <= 0) { lightSourceRatio_planet[i][j] = 0f; continue; }
@@ -4238,7 +4217,6 @@ public class StarSystemManager : UdonSharpBehaviour
 
         //Debug.Log("meshBlock: " + mesh_planet_block[i]);
 
-        //ブロック取得
         mesh_planet[i].GetPropertyBlock(mesh_planet_block[i]);
 
         mesh_planet_block[i].SetFloat("_lightCount", count);
@@ -4326,10 +4304,7 @@ public class StarSystemManager : UdonSharpBehaviour
         ext_appDiameter_star = appDiameter_star[star];
     }
 
-    /// <summary>
-    /// 主星をたどり、惑星（衛星）が属する恒星のインデックスを返す。たどれない場合は0。
-    /// </summary>
-    /// <param name="planetIndex">惑星インデックス</param>
+    /// <summary>たどれないときはその惑星の星系の最初の恒星</summary>
     private int GetRootStarIndex(int planetIndex)
     {
         int idx = planetIndex;
@@ -4431,11 +4406,8 @@ public class StarSystemManager : UdonSharpBehaviour
         return (Mathf.Sin(a) + (Mathf.PI - a) * Mathf.Cos(a)) / Mathf.PI;
     }
 
-    /// <summary>
-    /// 有限の距離から見た、照らされた面の見え方(視直径が大きいときも破綻しない近似)。遠方の極限で PhaseLambert(位相角)、満ちていると 1。
-    /// </summary>
-    /// <param name="sinRho">天体の半径 / 観測者から天体の中心までの距離</param>
-    /// <param name="cosAlpha">天体の中心での (→恒星)・(→観測者)</param>
+    /// <summary>sinRho = 半径 / 中心までの距離・cosAlpha = 天体の中心での (→恒星)・(→観測者)</summary>
+    //詳細: docs/lighting.md 惑星の位相
     private float ObserverPhase(float sinRho, float cosAlpha)
     {
         float s = Mathf.Clamp01(sinRho);
@@ -4443,8 +4415,7 @@ public class StarSystemManager : UdonSharpBehaviour
         if (cosAlpha >= w) { return cosAlpha; }
         if (cosAlpha >= 0f) { return w * PhaseLambert(Mathf.Acos(cosAlpha / w)); }
 
-        //位相角 90° より先: acos(cosα / w) のままだと acos(−w) で 0 になり、見える面に光が当たる限界 π − ρ より早く消える
-        //(視直径 68.5° で 116°、実際は 146°)。角度 β を、90° で π/2(上の式と値・傾き 1/w が連続)から π − ρ で π になるよう 3 次の Hermite で張り替える
+        //位相角 90° より先は 3 次の Hermite で張り替える(詳細: docs/lighting.md 惑星の位相)
         float alpha = Mathf.Acos(Mathf.Max(cosAlpha, -1f));
         float span = Mathf.PI * 0.5f - Mathf.Asin(s); //π − ρ − π/2
         if (span <= 1e-4f || alpha >= Mathf.PI * 0.5f + span) { return 0f; }
@@ -4465,22 +4436,18 @@ public class StarSystemManager : UdonSharpBehaviour
         return 2f / 3f + s * (0.5f + s * (-2f / 15f - s / 30f));
     }
 
-    /// <summary>
-    /// 観測者正面の照度の係数。× アルベド × 天体が受ける照度 で観測者正面の照度になる。= sinRho^2 × g × ObserverPhase
-    /// </summary>
+    /// <summary>× アルベド × 天体が受ける照度 で観測者正面の照度(= sinRho^2 × g × ObserverPhase)</summary>
     private float ObserverFactor(float sinRho, float cosAlpha)
     {
         float s = Mathf.Clamp01(sinRho);
         return s * s * ObserverGeomFactor(s) * ObserverPhase(s, cosAlpha);
     }
 
-    //惑星の見かけの明るさを計算する
     private double CalcPlanetObsFlux(double rad, double pFlux, double dist, double phaseAngle)
     {
         return phaseAngle * pFlux * ( (rad / dist) * (rad / dist) );
     }
 
-    //明るさを等級スケールに変換する
     private double CalcVisMagnitude(double fluxObs)
     {
         var sunMagnitude = -26.74;
@@ -4496,11 +4463,9 @@ public class StarSystemManager : UdonSharpBehaviour
         if (!isSimpleMethod)
         {
             am = Mathf.Sqrt(r * r * c * c + 2.0f * r + 1.0f) - r * c;
-            //am = 1 / (hSin + 0.025 * Mathf.Exp(-11.0f * (float)hSin));
         }
         else
         {
-            //am = 1.0 / hSin + Mathf.Sqrt();
         }
 
         //Debug.Log("am" + am);
@@ -4530,10 +4495,7 @@ public class StarSystemManager : UdonSharpBehaviour
     private int obs_refSurface = REF_SURFACE_SOLID; //観測者のいる天体の基準面(ApplyObsGround が設定。フリーモードでは直前の値)
     private Vector3 atm_tauZ; //海抜0から天頂方向の光学的厚さ(RGB)
 
-    /// <summary>
-    /// 空のマテリアル(StEAtmosphere)から大気のパラメータを読み、観測者の高さを求める。
-    /// 観測者の高さはシェーダーと同じく、天球(プレイヤーの頭)の y と _SeaLevelY・_AltitudeScale から求める
-    /// </summary>
+    /// <summary>観測者の高さはシェーダーと同じく天球の y と _SeaLevelY・_AltitudeScale から求める</summary>
     private void UpdateAtmParams()
     {
         atm_isValid = false;
