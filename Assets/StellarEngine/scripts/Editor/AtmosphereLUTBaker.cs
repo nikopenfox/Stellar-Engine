@@ -2,18 +2,8 @@
 using UnityEditor;
 using UnityEngine;
 
-/// <summary>
-/// StEAtmosphere 用のLUT(海抜0での視線経路の色の鉛直方向の分布)を焼き込む。
-/// LUT には吸収層の色を含めない(Rayleigh + Mie、単一 H だけの色)。惑星固有の色付けはシェーダーの吸収層で行う
-/// ・LUT：幅 lutWidth × 高さ 1、RGBAFloat。画素中心が天頂角 (x + 0.5) / 幅 × 90°
-/// ・物理パラメータから焼くモード：吸収のない単一散乱の視線経路の色 = 明るさ × (1 - e^(-τ × 視線の空気の量))
-///   (位相関数と太陽側の透過率はシェーダーが掛けるので含めない)
-/// ・グラデーションから焼くモード(後方互換)：吸収層による色付けを含まないグラデーション(薄青〜白っぽい地平線)を使う
-///   中央が地平線、上端が天頂。上半分(太陽側の鉛直面)だけを使い、横方向は平均する
-///   シェーダーは LUT に「位相関数 × 太陽側の透過率」(Rayleigh と Mie を mieRatio で混ぜたもの)を掛けるので、焼き込みでは
-///   グラデーションを写したときの太陽高度での値(散乱角 = |視線の高度角 - 太陽高度|、観測者は海抜0)で割って取り除く
-///   透過率は Rayleigh が視線上で積分したもの、Mie が観測者の高さでのもの(シェーダーと同じ式)
-/// </summary>
+/// <summary>StEAtmosphere 用の LUT を焼き込む(吸収層の色は含めない)</summary>
+//詳細: docs/atmosphere.md LUT の焼き込み
 public class AtmosphereLUTBaker : EditorWindow
 {
     private const float MAX_EXPONENT = 80f;
@@ -97,7 +87,6 @@ public class AtmosphereLUTBaker : EditorWindow
 
         if (isPhysicalMode)
         {
-            //吸収のない単一散乱の視線経路の色 = 明るさ × (1 - e^(-τ × 視線の空気の量))
             for (int x = 0; x < lutWidth; x++)
             {
                 float zenith = (x + 0.5f) / lutWidth * 90f;
@@ -125,7 +114,7 @@ public class AtmosphereLUTBaker : EditorWindow
             Color col = SampleUpperHalf(rows, elevation);
             float viewColumn = ChapmanColumn(X, 0f, Mathf.Sin(elevation * Mathf.Deg2Rad));
 
-            //位相関数(取り除かないなら1)
+            //取り除かないなら 1
             float phaseR = 1f, phaseM = 1f;
             if (isRemovePhase)
             {
@@ -134,7 +123,7 @@ public class AtmosphereLUTBaker : EditorWindow
                 phaseM = PhaseMie(cosTheta);
             }
 
-            //シェーダーと同じく、Rayleigh は視線上で積分した透過率、Mie は観測者の高さ(海抜0)での透過率で割る
+            //シェーダーと同じく Rayleigh は視線上で積分した透過率・Mie は海抜 0 での透過率で割る
             Color result = Color.white;
             for (int c = 0; c < 3; c++)
             {
@@ -156,18 +145,17 @@ public class AtmosphereLUTBaker : EditorWindow
         Debug.Log(string.Format("StE_AtmosphereLUTBaker: 焼き込みました {0}\n天頂 {1} / 地平線 {2}", outputPath, lut[0], lut[lutWidth - 1]));
     }
 
-    //上半分(中央が地平線、上端が天頂)から高度角(度)の色を線形補間で読む
     private static Color SampleUpperHalf(Color[] rows, float elevation)
     {
         int h = rows.Length;
-        float v = 0.5f + Mathf.Clamp(elevation, 0f, 90f) / 180f; //0が下端
+        float v = 0.5f + Mathf.Clamp(elevation, 0f, 90f) / 180f; //0 が下端
         float fy = Mathf.Clamp(v * h - 0.5f, 0f, h - 1);
         int y0 = Mathf.FloorToInt(fy);
         int y1 = Mathf.Min(y0 + 1, h - 1);
         return Color.Lerp(rows[y0], rows[y1], fy - y0);
     }
 
-    //グラデーションの各行の平均色(線形)。読み取り不可のテクスチャでも読めるよう、RenderTexture を経由する
+    //読み取り不可のテクスチャでも読めるよう RenderTexture を経由する
     private static Color[] ReadRowAverages(Texture2D src)
     {
         int w = src.width, h = src.height;
@@ -191,12 +179,11 @@ public class AtmosphereLUTBaker : EditorWindow
             Color sum = Color.clear;
             for (int x = 0; x < w; x++) { sum += pixels[y * w + x]; }
             Color avg = sum / w;
-            rows[y] = isGamma ? avg.linear : avg; //ガンマ空間のプロジェクトでは Blit で線形にならないので変換する
+            rows[y] = isGamma ? avg.linear : avg; //ガンマ空間のプロジェクトでは Blit で線形にならない
         }
         return rows;
     }
 
-    //インポート設定で sRGB をオフにしたテクスチャか
     private static bool IsLinearTexture(Texture2D src)
     {
         string path = AssetDatabase.GetAssetPath(src);
@@ -217,7 +204,7 @@ public class AtmosphereLUTBaker : EditorWindow
         Texture2D saved;
         if (existing != null)
         {
-            EditorUtility.CopySerialized(tex, existing); //GUIDを保つため上書きする
+            EditorUtility.CopySerialized(tex, existing); //GUID を保つため上書きする
             DestroyImmediate(tex);
             EditorUtility.SetDirty(existing);
             saved = existing;
@@ -244,20 +231,20 @@ public class AtmosphereLUTBaker : EditorWindow
 
     //---- 以下は StEAtmosphere.shader と同じ式 ----
 
-    //erfcx(y) = e^(y²) erfc(y) の有理近似(y ≥ 0。相対誤差 0.06% 以下)。StEAtmosphereCommon.cginc の StE_Erfcx と係数を揃える
+    //相対誤差 0.06% 以下。StEAtmosphereCommon.cginc の StE_Erfcx と係数を揃える
     private static float Erfcx(float y)
     {
         return (1f + y * (1.2206704f + y * 0.5619321f)) / (1f + y * (2.3612200f + y * (2.1489556f + y * 0.9959987f)));
     }
 
-    //半径 x(/H)の点から cosChi ≥ 0 の向きの空気の量(その点の密度 × H を1とした値)。Chapman 関数 √(πx/2)・erfcx(√(x/2)・cosχ)
+    //x は H 単位・cosChi ≥ 0。Chapman 関数 √(πx/2)・erfcx(√(x/2)・cosχ)
     private static float ChapmanUp(float x, float cosChi)
     {
         float s = Mathf.Sqrt(x);
         return 1.2533141f * s * Erfcx(0.70710678f * s * cosChi);
     }
 
-    //高さ h から天頂角 χ の向きに大気の外までの空気の柱の量(海抜0の密度 × H を1とした値。StEAtmosphereCommon.cginc と同じ式)
+    //海抜 0 の密度 × H を 1 とした値(StEAtmosphereCommon.cginc と同じ式)
     private static float ChapmanColumn(float X, float h, float cosChi)
     {
         if (cosChi >= 0) { return ChapmanUp(X + h, cosChi) * Mathf.Exp(-h); }
@@ -266,7 +253,7 @@ public class AtmosphereLUTBaker : EditorWindow
         return 2.5066283f * Mathf.Sqrt(x0) * Mathf.Exp(Mathf.Min(X - x0, MAX_EXPONENT)) - ChapmanUp(X + h, -cosChi) * Mathf.Exp(-h); //2√(π x0 / 2)
     }
 
-    //位相関数(等方散乱を1とした値)
+    //等方散乱を 1 とした値
     private static float PhaseRayleigh(float cosTheta)
     {
         return 0.75f * (1f + cosTheta * cosTheta);
@@ -278,7 +265,7 @@ public class AtmosphereLUTBaker : EditorWindow
         return (1f - g * g) / Mathf.Pow(Mathf.Max(1f + g * g - 2f * g * cosTheta, 1e-4f), 1.5f);
     }
 
-    //Rayleigh の太陽側の透過率(視線上で積分し、太陽光の減衰がなければ1)
+    //視線上で積分し、太陽光の減衰がなければ 1
     private static float RayleighTransmittance(float a, float b, float us)
     {
         float d = a - b;

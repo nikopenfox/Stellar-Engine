@@ -1,21 +1,13 @@
 ﻿using UnityEditor;
 using UnityEngine;
 
-/// <summary>
-/// ブルーノイズのテクスチャ(64×64、R に 0〜1 の順位)を void-and-cluster 法(Ulichney 1993)で作り、アセットとして保存する。
-/// 雲(StECloud)のレイマーチングの区切りを画素ごとにずらし、等比の区切りが作る縞を、目立たない細かいノイズにならすのに使う
-/// (StarSystemManager の cloudBlueNoise に設定する)。
-/// ・エネルギー：点の周りのガウス(σ = SIGMA 画素、上下左右につながる)の和。密集した所ほど大きい
-/// ・① 乱数で約 1 割の点を置き、最も密集した点を最も空いた所へ移すことを、動かなくなるまで繰り返す
-/// ・② 初めの点を、最も密集した点から順に取り除き、順位を大きい方から付ける
-/// ・③ 初めの点の数から、最も空いた所に順に点を足し、順位を小さい方から付ける(すべて埋まるまで)
-/// 値は (順位 + 0.5) / 画素数。リニア・ポイントフィルタ・ミップなし・繰り返し(RHalf)
-/// </summary>
+/// <summary>雲のレイマーチングの区切りをずらすブルーノイズを作る</summary>
+//詳細: docs/cloud.md ブルーノイズ
 public static class BlueNoiseGenerator
 {
     private const int SIZE = 64;
-    private const float SIGMA = 1.5f; //ガウスの幅(画素)
-    private const float INITIAL_RATIO = 0.1f; //初めに置く点の割合
+    private const float SIGMA = 1.5f; //画素
+    private const float INITIAL_RATIO = 0.1f;
     private const int SEED = 12345;
     private const string ASSET_PATH = "Assets/StellarEngine/sky/Cloud/BlueNoise64.asset";
 
@@ -28,7 +20,7 @@ public static class BlueNoiseGenerator
         float[] energy = new float[n];
         int[] rank = new int[n];
 
-        //① 初めの点(乱数)と、密集した点を空いた所へ移す
+        //詳細: docs/cloud.md ブルーノイズ
         System.Random rng = new System.Random(SEED);
         int initCount = Mathf.Max(1, Mathf.RoundToInt(n * INITIAL_RATIO));
         int placed = 0;
@@ -56,7 +48,7 @@ public static class BlueNoiseGenerator
             }
         }
 
-        //② 初めの点に、密集した点から順に大きい方の順位を付ける(作業用の写しで取り除く)
+        //作業用の写しで取り除く
         bool[] work = (bool[])isOn.Clone();
         float[] workEnergy = (float[])energy.Clone();
         for (int r = initCount - 1; r >= 0; r--)
@@ -82,7 +74,7 @@ public static class BlueNoiseGenerator
         }
         EditorUtility.ClearProgressBar();
 
-        //テクスチャにして保存する(既にあれば中身を書き換えて参照を保つ)
+        //既にあれば中身を書き換えて参照を保つ
         Texture2D tex = new Texture2D(SIZE, SIZE, TextureFormat.RHalf, false, true);
         tex.name = "BlueNoise64";
         tex.filterMode = FilterMode.Point;
@@ -114,7 +106,7 @@ public static class BlueNoiseGenerator
         Debug.Log("StE_BlueNoise: " + ASSET_PATH + " を作りました。StarSystemManager の cloudBlueNoise に設定してください");
     }
 
-    //上下左右につながるガウス(距離は折り返した最短の差)
+    //距離は折り返した最短の差
     private static float[] BuildKernel()
     {
         float[] k = new float[SIZE * SIZE];
@@ -131,7 +123,6 @@ public static class BlueNoiseGenerator
         return k;
     }
 
-    //点 i のガウスを sign 倍してエネルギーに足す
     private static void AddEnergy(float[] energy, float[] kernel, int i, float sign)
     {
         int cx = i % SIZE;
@@ -147,7 +138,6 @@ public static class BlueNoiseGenerator
         }
     }
 
-    //点のある(isOnValue)画素の中で、エネルギーが最大(isMax)または最小の画素
     private static int FindExtreme(float[] energy, bool[] isOn, bool isOnValue, bool isMax)
     {
         int best = -1;

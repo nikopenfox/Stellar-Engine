@@ -1,18 +1,12 @@
 ﻿using UnityEditor;
 using UnityEngine;
 
-/// <summary>
-/// 雲(StECloud)の縁の侵食に使う、タイル状の 3D ノイズ(64³、R8、ミップ付き)を作り、アセットとして保存する
-/// (StarSystemManager の cloudDetailNoise に設定する)。
-/// 値は反転した Worley ノイズ(1 - 最も近い特徴点までの距離)を 3 オクターブ重ねたもの(もこもこの形)で、全体を 0〜1 に引き伸ばす。
-/// ・各オクターブは 1 辺を CELLS 個の格子に分け、格子ごとに 1 つの特徴点を置く(上下左右前後につながる。タイルの継ぎ目が出ない)
-/// ・ミップは 2×2×2 の平均で自分で作る(遠くでノイズが平均に寄る)
-/// ・繰り返し・トライリニア
-/// </summary>
+/// <summary>雲の縁の侵食に使うタイル状の 3D ノイズを作る</summary>
+//詳細: docs/cloud.md 縁の侵食の 3D ノイズ
 public static class WorleyNoise3DGenerator
 {
     private const int SIZE = 64;
-    private static readonly int[] CELLS = { 4, 8, 16 }; //オクターブごとの格子の数(1 辺)
+    private static readonly int[] CELLS = { 4, 8, 16 }; //1 辺の格子の数
     private static readonly float[] WEIGHTS = { 0.625f, 0.25f, 0.125f };
     private const int SEED = 24680;
     private const string ASSET_PATH = "Assets/StellarEngine/sky/Cloud/WorleyNoise64.asset";
@@ -33,7 +27,6 @@ public static class WorleyNoise3DGenerator
                 {
                     for (int x = 0; x < SIZE; x++)
                     {
-                        //格子の単位での位置(ボクセルの中心)
                         Vector3 p = new Vector3((x + 0.5f) / cellSize, (y + 0.5f) / cellSize, (z + 0.5f) / cellSize);
                         int cx = Mathf.FloorToInt(p.x), cy = Mathf.FloorToInt(p.y), cz = Mathf.FloorToInt(p.z);
                         float best = float.MaxValue;
@@ -52,7 +45,7 @@ public static class WorleyNoise3DGenerator
                                 }
                             }
                         }
-                        //最も近い特徴点までの距離は格子の単位で概ね 0〜1。反転してもこもこの形にする
+                        //特徴点までの距離は格子の単位で概ね 0〜1
                         float w = 1f - Mathf.Clamp01(Mathf.Sqrt(best));
                         v[(z * SIZE + y) * SIZE + x] += WEIGHTS[o] * w;
                     }
@@ -60,7 +53,6 @@ public static class WorleyNoise3DGenerator
             }
         }
 
-        //0〜1 に引き伸ばす
         float lo = float.MaxValue, hi = float.MinValue;
         for (int i = 0; i < n; i++) { lo = Mathf.Min(lo, v[i]); hi = Mathf.Max(hi, v[i]); }
         float inv = hi > lo ? 1f / (hi - lo) : 1f;
@@ -71,7 +63,6 @@ public static class WorleyNoise3DGenerator
         tex.wrapMode = TextureWrapMode.Repeat;
         tex.filterMode = FilterMode.Trilinear;
 
-        //ミップ(2×2×2 の平均)
         float[] level = v;
         int size = SIZE;
         for (int mip = 0; mip < tex.mipmapCount; mip++)
@@ -120,7 +111,7 @@ public static class WorleyNoise3DGenerator
         Debug.Log("StE_WorleyNoise3D: " + ASSET_PATH + " を作りました(" + SIZE + "³)。StarSystemManager の cloudDetailNoise に設定してください");
     }
 
-    //格子ごとの特徴点(格子の中の 0〜1 の位置)
+    //格子の中の 0〜1 の位置
     private static Vector3[] BuildPoints(int cells, int seed)
     {
         System.Random rng = new System.Random(seed);

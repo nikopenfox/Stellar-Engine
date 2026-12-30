@@ -1,11 +1,7 @@
 ﻿using UnityEngine;
 using UnityEditor;
 
-/// <summary>
-/// 共通重心(StarSystemAsset.BaryCenterData)のインスペクタ。
-/// 相対軌道長半径・天体Aの軌道長半径・天体Bの軌道長半径のどれかを変えると、天体A・Bの質量から残りの2つを計算し直す。
-/// a = aA + aB、aA = a × mB / (mA + mB)、aB = a × mA / (mA + mB)
-/// </summary>
+/// <summary>a = aA + aB・aA = a × mB / (mA + mB)・aB = a × mA / (mA + mB)</summary>
 [CustomPropertyDrawer(typeof(StarSystemAsset.BaryCenterData))]
 public class BaryCenterDataDrawer : PropertyDrawer
 {
@@ -15,7 +11,7 @@ public class BaryCenterDataDrawer : PropertyDrawer
 
     public override float GetPropertyHeight(SerializedProperty property, GUIContent label)
     {
-        float height = EditorGUIUtility.singleLineHeight; //折りたたみの見出し
+        float height = EditorGUIUtility.singleLineHeight;
         if (!property.isExpanded) { return height; }
 
         var child = property.Copy();
@@ -41,7 +37,7 @@ public class BaryCenterDataDrawer : PropertyDrawer
         {
             EditorGUI.indentLevel++;
 
-            string changed = null; //変更された軌道長半径の名前
+            string changed = null;
             var child = property.Copy();
             var end = property.GetEndProperty();
             child.NextVisible(true);
@@ -68,7 +64,6 @@ public class BaryCenterDataDrawer : PropertyDrawer
         EditorGUI.EndProperty();
     }
 
-    //変更された軌道長半径から、残りの2つを質量比で求める
     private void LinkSemiMajorAxes(SerializedProperty property, string changed)
     {
         var asset = property.serializedObject.targetObject as StarSystemAsset;
@@ -83,11 +78,11 @@ public class BaryCenterDataDrawer : PropertyDrawer
         var smaA = property.FindPropertyRelative(SMA_A);
         var smaB = property.FindPropertyRelative(SMA_B);
 
-        double a; //相対軌道長半径
+        double a;
         switch (changed)
         {
             case SMA_A:
-                if (massB <= 0) { return; } //天体Bの質量が0だと天体Aは重心から動かないので、相対軌道長半径を決められない
+                if (massB <= 0) { return; } //天体 B の質量が 0 だと相対軌道長半径を決められない
                 a = smaA.doubleValue * total / massB;
                 break;
             case SMA_B:
