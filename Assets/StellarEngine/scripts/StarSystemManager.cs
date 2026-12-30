@@ -2684,14 +2684,13 @@ public class StarSystemManager : UdonSharpBehaviour
         return new Vector3((float)x, (float)y, 0);
     }
 
-    //視直径(度)がmeshCullDiameter(分角)以下ならメッシュの描画を止める。状態が変わったときだけ切り替える
     private void SetMeshVisible(MeshRenderer mesh, float appDiameterDeg, float heightDeg)
     {
         if (mesh == null) { return; }
 
         bool isVisible = !(appDiameterDeg * 60f <= meshCullDiameter); //NaN(天体の内側など)は描画する側に倒す
-        //地平線より下に沈み切った天体は描かない(上端 = 高度 + 角半径。大気のハローの分の余裕を見て角半径を 1.2 倍にする。
-        //かかっている途中はシェーダーの StE_HorizonMask が画素ごとに隠す)
+        //角半径を 1.2 倍にするのは大気のハローの分の余裕
+        //かかっている途中はシェーダーの StE_HorizonMask が画素ごとに隠す
         if (isUseHorizonMask && horizon_isValid && heightDeg + 0.6f * appDiameterDeg < GetHorizonDeg()) { isVisible = false; }
         if (mesh.enabled != isVisible)
         {
@@ -2713,17 +2712,14 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 惑星 i の1回分の更新(着陸時の処理・位置・段の昇格・測光)。前処理(UpdateAtmParams・Ensure*)は呼ぶ側で済ませておく。
-    /// </summary>
+    /// <summary>前処理(UpdateAtmParams・Ensure*)は呼ぶ側で済ませておく</summary>
     private void UpdatePlanetSingle(int i)
     {
-        //着陸時の処理
         if (isLanded[i])
         {
             body_planet[i].SetActive(false);
 
-            //壊れた Transform(以前の距離0の計算で NaN・Infinity になったもの)を戻す。NaN・無限大は x - x が 0 にならない
+            //距離 0 の計算で NaN・Infinity になった Transform を戻す(NaN・無限大は x - x が 0 にならない)
             Transform bt = body_planet[i].transform;
             Vector3 bp = bt.position;
             Vector3 bs = bt.localScale;
@@ -2766,10 +2762,9 @@ public class StarSystemManager : UdonSharpBehaviour
             return;
         }
 
-        //位置(天球上の位置・Transform・高度)は、すべての天体で毎回求める(自転で天球が回るため)
+        //自転で天球が回るので、位置はすべての天体で毎回求める
         UpdatePlanetGeom(i);
 
-        //光点の段の天体の視直径がメッシュを描く大きさになったら(ライトの惑星は寄与度が大きくなったら)、すぐにフル更新に上げる
         bool isPromoted = false;
         if (bodyTier[i] != BODY_TIER_FULL && (!isUsePointRoundRobin || !IsPointSize(i, 1f) || !IsLightSmall(i, POINT_LIGHT_PROMOTE_RATIO)))
         {
@@ -2780,40 +2775,36 @@ public class StarSystemManager : UdonSharpBehaviour
         if (bodyTier[i] == BODY_TIER_FULL)
         {
             UpdatePlanetPhoto(i);
-            //上げた天体は、メッシュを出すフレームで光源も合わせる(光点の段では UpdatePlanetLightning を飛ばしているため)
+            //光点の段では UpdatePlanetLightning を飛ばしているので、上げた天体は光源も合わせる
             if (isPromoted) { UpdatePlanetLightningSingle(i); }
         }
         else if (spikeIntensity_planet != null && i < spikeIntensity_planet.Length)
         {
-            //測光はラウンドロビンで行う。回折スパイクの遮蔽判定に使う向きだけ、今の天球の位置で求め直す
+            //回折スパイクの遮蔽判定に使う向きだけ、今の天球の位置で求め直す
             spikeDir_planet[i] = CalcPhotocenterDir(view_position_planetUnity[i], phaseDir_planet[i], (float)appDiameter_planet[i]);
         }
     }
 
-    /// <summary>
-    /// 惑星 i の位置: 観測者からの相対位置・距離・視直径・天球上の位置・Transform・高度。すべての天体で毎回行う。
-    /// </summary>
+    /// <summary>すべての天体で毎回行う</summary>
     private void UpdatePlanetGeom(int i)
     {
         if (!body_planet[i].activeSelf) { body_planet[i].SetActive(true); }
 
-        positionRelative_planet[i] = (position_planet[i] - obs_base) - obs_offset; //相対位置を求める(基準の天体を先に引いて桁落ちを防ぐ)
+        positionRelative_planet[i] = (position_planet[i] - obs_base) - obs_offset; //基準の天体を先に引いて桁落ちを防ぐ
 
         distance_planet[i] = positionRelative_planet[i].magnitude;
 
-        //視直径を求める
-        //Asinは半径より近いと引数が1を超えてNaNになるので、Atanで求める(距離0なら180度)
+        //Asin は半径より近いと引数が 1 を超えて NaN になるので Atan で求める(距離 0 なら 180 度)
         appDiameter_planet[i] = distance_planet[i] > 0 ? 2f * Mathf.Rad2Deg * Mathf.Atan((float)(rad_planet[i] / distance_planet[i])) : 180f;
 
-        //高度の計算(観測者→惑星)。メッシュを地平線で隠すかに使うので先に求める
+        //メッシュを地平線で隠すかに使うので先に求める
         Vector3 otp = positionRelative_planet[i].normalized;
         height_planet[i] = Vector3.Dot(surfaceVec, otp);
         height_planet_angle[i] = (180 / Mathf.PI) * Mathf.Asin(Mathf.Clamp(height_planet[i], -1f, 1f)); //内積は誤差で1を超えることがある
 
-        //視直径が小さい惑星・地平線の下に沈み切った惑星はメッシュを描画しない
         SetMeshVisible(mesh_planet[i], (float)appDiameter_planet[i], (float)height_planet_angle[i]);
 
-        var distCor = (float)distUnity / distance_planet[i]; //距離正規化のための補正値
+        var distCor = (float)distUnity / distance_planet[i];
 
         view_position_planetUnity[i] = view_surfaceQUnity * new Vector3(positionRelative_planet[i].x * (float)distCor,
                                                         positionRelative_planet[i].z * (float)distCor,
@@ -2830,21 +2821,16 @@ public class StarSystemManager : UdonSharpBehaviour
         SetBodyFrame(i);
     }
 
-    /// <summary>
-    /// 惑星 i の測光: 恒星からの放射束・食・位相・大気減光・Light Module・光点。UpdatePlanetGeom の結果(確定済みの位置)を読む。
-    /// フル更新の段は毎回、光点の段はラウンドロビン(UpdatePointBodiesRoundRobin)で行う。
-    /// </summary>
+    /// <summary>UpdatePlanetGeom の結果(確定済みの位置)を読む</summary>
     private void UpdatePlanetPhoto(int i)
     {
-        //恒星からの放射束を求める
 
-        int rootStar = GetRootStarIndex(i); //衛星の場合も、主星をたどった先の恒星を光源にする
+        int rootStar = GetRootStarIndex(i); //衛星も主星をたどった先の恒星を光源にする
 
         double distFromStar = (position_star[rootStar] - position_planet[i]).magnitude / scaledAU;
 
         flux_planet[i] = lum[rootStar] / (distFromStar * distFromStar) * (1 - albedoGeom[i]);
 
-        //食: 遮蔽天体に隠されて恒星の光が届かない分を減らす
         occlusion_planet[i] = CalcOcclusion(position_planet[i], position_star[rootStar], (float)rad_star[rootStar], i);
         flux_planet[i] *= occlusion_planet[i];
 
@@ -2853,7 +2839,7 @@ public class StarSystemManager : UdonSharpBehaviour
         //観測者→惑星
         var otp = positionRelative_planet[i].normalized;
 
-        //位相: 満ちている面積の割合ではなく、ランベルト球を有限の距離から見たときの近似(ObserverFactor / sinRho^2)
+        //ランベルト球を有限の距離から見たときの近似(ObserverFactor / sinRho^2)
         float sinRho = distance_planet[i] > 0 ? Mathf.Clamp01((float)(rad_planet[i] / distance_planet[i])) : 1f;
         float phase = ObserverGeomFactor(sinRho) * ObserverPhase(sinRho, Vector3.Dot(stp, otp));
 
@@ -2866,17 +2852,15 @@ public class StarSystemManager : UdonSharpBehaviour
         double profSub = ProfileNow();
         Vector3 trans = atm_isValid ? CalcStETransmittance((float)height_planet[i]) : Vector3.one; //空と同じ大気での透過率
         ProfileAdd(PROF_SUB_TRANS, profSub);
-        //大気密度による地平線下での散乱強さ
         float scatterDensity = atmOpacity * atmOpacity;
         float exposureness = jump_isSpace ? 1f : CalcExposureness(height_planet_angle[i], appDiameter_planet[i], GetHorizonDeg()); //大気の外では地平線に隠れない
-        //位相を掛ける前の地表の放射束(満ちているときの値。メッシュの表面輝度 L_flux_light に使う)
-        //位相で割り戻すと、輝面比 0(三日月の先)で 0 になり、夜面の惑星照までメッシュごと消えるので、先に求めてから位相を掛ける(大気の減光は放射束に比例)
+        //位相を掛ける前の放射束(メッシュの表面輝度 L_flux_light に使う)
+        //位相で割り戻すと輝面比 0 で 0 になり、夜面の惑星照までメッシュごと消える
         float surfaceFluxFull = CalcSurfaceFlux(flux, airmass, trans);
         float surfaceFull = Mathf.Lerp(surfaceFluxFull * scatterDensity, surfaceFluxFull, exposureness);
 
         flux_planet_obs_surface[i] = surfaceFull * phase;
 
-        //Light Module更新
         if (isUseLight[i])
         {
             int li = lightIndex_planet[i];
@@ -2895,12 +2879,12 @@ public class StarSystemManager : UdonSharpBehaviour
 
         appMagn_planet[i] = CalcVisMagnitude(flux_planet_obs[i]);
 
-        //光点・回折スパイク・光芒(大気減光後の明るさで描く)
+        //大気減光後の明るさで描く
         Color pointCol = lightBaseColor_planet[i] * GetAtmReddening((float)airmass, trans);
-        //位相角による中心のずらし: 光源の向き(Unity座標)と、光度中心のずれ(角半径に対する割合)
+        //光度中心のずれは角半径に対する割合
         Vector3 toLight = position_star[rootStar] - position_planet[i];
         Vector3 toLightUnity = (view_surfaceQUnity * new Vector3(toLight.x, toLight.z, toLight.y)).normalized;
-        float cosPhase = Vector3.Dot(stp, otp); //位相角(恒星-惑星-観測者)のcos。1で満ちている
+        float cosPhase = Vector3.Dot(stp, otp); //1 で満ちている
         Vector4 phaseDir = new Vector4(toLightUnity.x, toLightUnity.y, toLightUnity.z, PHOTOCENTER_COEF * (1f - cosPhase));
         phaseDir_planet[i] = phaseDir;
 
@@ -2918,18 +2902,13 @@ public class StarSystemManager : UdonSharpBehaviour
 
     //---------------- 負荷分散: 天体の段とラウンドロビン ----------------
 
-    /// <summary>
-    /// 惑星 i の視直径が、メッシュを描かない大きさ(meshCullDiameter × ratio 以下)か。NaN はメッシュを描く側に倒す。
-    /// </summary>
+    /// <summary>NaN はメッシュを描く側に倒す</summary>
     private bool IsPointSize(int i, float ratio)
     {
         return appDiameter_planet[i] * 60.0 <= meshCullDiameter * ratio;
     }
 
-    /// <summary>
-    /// 惑星 i のライトの寄与度が、光点の段にしてよいほど小さいか(ライトを持たない惑星は常に true)。
-    /// 寄与度 L_fluxRatio_surface はライトの更新(UpdateLight)で求めたもの。NaN は小さくない(フル更新)側に倒す。
-    /// </summary>
+    /// <summary>ライトを持たない惑星は常に true・NaN はフル更新側に倒す</summary>
     private bool IsLightSmall(int i, float ratio)
     {
         if (isUseLight == null || i >= isUseLight.Length || !isUseLight[i]) { return true; }
@@ -2939,9 +2918,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return L_fluxRatio_surface[li] < pointLightRatioMax * ratio;
     }
 
-    /// <summary>
-    /// 段の配列を惑星数に合わせて確保する(すべてフル更新から始める)。エディタ上(OnValidate)では段を下げないので、常にフル更新になる。
-    /// </summary>
+    /// <summary>エディタ上では段を下げないので常にフル更新</summary>
     private void EnsureTierArrays()
     {
         int n = name_planet.Length;
@@ -2954,11 +2931,8 @@ public class StarSystemManager : UdonSharpBehaviour
         RebuildForceFull();
     }
 
-    /// <summary>
-    /// 常にフル更新にする惑星の印を作り直す(観測者の天体が変わったときに呼ぶ)。印の付いた天体はすぐにフル更新に戻す。
-    /// ・他の惑星の光源になっている惑星(UpdatePlanetLightning が occlusion_planet を読むため)
-    /// ・観測者の天体とその親(親をたどった先すべて) ・観測者の天体の遮蔽天体(食)
-    /// </summary>
+    /// <summary>観測者の天体が変わったときに呼ぶ</summary>
+    //詳細: docs/performance.md 天体の段
     private void RebuildForceFull()
     {
         int n = name_planet.Length;
@@ -2969,7 +2943,7 @@ public class StarSystemManager : UdonSharpBehaviour
             isForceFull_planet[i] = false; //ライトを持つ惑星は、寄与度が小さければ光点の段にしてよい(IsLightSmall)
         }
 
-        //他の惑星の光源になっている惑星
+        //UpdatePlanetLightning が occlusion_planet を読むため
         if (lightSourceType_planet != null && lightSourceIndex_planet != null)
         {
             for (int p = 0; p < lightSourceType_planet.Length && p < lightSourceIndex_planet.Length; p++)
@@ -2999,12 +2973,11 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    //観測者の天体(ジャンプ中は出発・目的の天体)とその親・遮蔽天体に、常にフル更新にする印を付ける
     private void MarkForceFull(int obs, int n)
     {
         if (obs >= 0 && obs < n)
         {
-            //観測者の天体とその親(循環参照で無限ループしないよう、惑星数で打ち切る)
+            //循環参照で無限ループしないよう惑星数で打ち切る
             int idx = obs;
             for (int k = 0; k <= n && idx >= 0 && idx < n; k++)
             {
@@ -3013,7 +2986,6 @@ public class StarSystemManager : UdonSharpBehaviour
                 idx = parentIndex_planet[idx];
             }
 
-            //観測者の天体の遮蔽天体
             if (occluderIndex_planet != null && obs < occluderIndex_planet.Length && occluderIndex_planet[obs] != null)
             {
                 int[] occ = occluderIndex_planet[obs];
@@ -3025,10 +2997,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 超低頻度ティック: フル更新の天体のうち、視直径が meshCullDiameter × BODY_TIER_DEMOTE_RATIO 以下になったもの(ライトの惑星は寄与度が pointLightRatioMax 未満のときだけ)を光点の段に下げる。
-    /// 上げるのは UpdatePlanet ですぐに行う(ヒステリシスで、しきい値付近で行き来しない)。
-    /// </summary>
+    /// <summary>上げるのは UpdatePlanet ですぐに行う(ヒステリシス)</summary>
     private void SlowTickClassifyBodies()
     {
         EnsureTierArrays();
@@ -3043,10 +3012,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 光点の段の惑星の測光を、1回あたり最大 pointBodiesPerFrame 個ずつ順番に行う(天体の更新がない FixedUpdate で呼ぶ)。
-    /// 位置は直前の天体の更新で確定したものを読む。
-    /// </summary>
+    /// <summary>天体の更新がない FixedUpdate で呼ぶ</summary>
     private void UpdatePointBodiesRoundRobin()
     {
         if (bodyTier == null) { return; }
@@ -3072,9 +3038,7 @@ public class StarSystemManager : UdonSharpBehaviour
         if (processed == 0) { pointRemaining = 0; } //途中でフル更新に上がって、光点の段の惑星がなくなった
     }
 
-    /// <summary>
-    /// 光点の段の惑星の測光の周期を始める。周期の間に各惑星を1回ずつ測光する(カーソルは続きから回す)。
-    /// </summary>
+    /// <summary>カーソルは続きから回す</summary>
     private void StartPointCycle()
     {
         pointRemaining = 0;
@@ -3092,11 +3056,10 @@ public class StarSystemManager : UdonSharpBehaviour
         {
             mesh_planet_block[i] = new MaterialPropertyBlock();
 
-            //ブロック取得
             mesh_planet[i].GetPropertyBlock(mesh_planet_block[i]);
 
             mesh_planet_block[i].SetFloat("_hapke", hapke[i]);
-            mesh_planet_block[i].SetTexture("_MainTex", tex_planet[i]); //tex、なければ groundTex(Importer が決める)
+            mesh_planet_block[i].SetTexture("_MainTex", tex_planet[i]); //Importer が決める
 
             mesh_planet[i].SetPropertyBlock(mesh_planet_block[i]);
         }
@@ -3105,11 +3068,8 @@ public class StarSystemManager : UdonSharpBehaviour
         InitPlanetAtmosphere();
     }
 
-    /// <summary>
-    /// 宇宙から見た惑星の大気(CelestialRenderer_New の大気パスと地表の減衰。StEAtmosphere と共通の計算)の値を、惑星ごとに MaterialPropertyBlock で渡す。
-    /// 大気は atmIndexBody_planet(PlanetData.atmosphere を設定した天体だけ)。変わらない値なので初期化のときだけ設定する
-    /// (メッシュのブロックはいつも GetPropertyBlock で読んでから書き換えるので、ここで設定した値は残る)
-    /// </summary>
+    /// <summary>変わらない値なので初期化のときだけ設定する</summary>
+    //メッシュのブロックはいつも GetPropertyBlock で読んでから書くので、ここの値は残る
     private void InitPlanetAtmosphere()
     {
         for (int i = 0; i < name_planet.Length; i++)
@@ -3128,7 +3088,7 @@ public class StarSystemManager : UdonSharpBehaviour
                 int start = layerIndex_atm[a];
                 int n = Mathf.Min(layerCount_atm[a], MAX_ABSORB_LAYER);
 
-                //大気の上端(H単位)：スケールハイトの PLANET_ATM_TOP_H 倍か、吸収層の上端の高い方
+                //H 単位。スケールハイトの PLANET_ATM_TOP_H 倍か吸収層の上端の高い方
                 float topH = PLANET_ATM_TOP_H;
                 for (int k = 0; k < n; k++)
                 {
@@ -3148,7 +3108,7 @@ public class StarSystemManager : UdonSharpBehaviour
                 b.SetFloat("_LayerScatterOn", isUseLayerScatter_atm[a] ? 1f : 0f);
                 b.SetFloat("_ScatterBrightness", lutBrightness_atm[a] * layerScatterBrightness_atm[a]);
 
-                //吸収層(StEAtmosphere の ApplyAbsorbLayers と同じ形。使わない層は 0)
+                //ApplyAbsorbLayers と形を揃える・使わない層は 0
                 b.SetFloat("_AbsorbLayerCount", n);
                 for (int k = 0; k < MAX_ABSORB_LAYER; k++)
                 {
@@ -3173,13 +3133,10 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 惑星ごとの光源(方向・色・明るさ比)の配列を、lightSource****_planet の長さに合わせて確保する。
-    /// 光源リストが未設定の惑星は、主星をたどった先の恒星1つを光源にする。
-    /// </summary>
+    /// <summary>光源リストが未設定の惑星は主星をたどった先の恒星 1 つを光源にする</summary>
     private void InitLightSource()
     {
-        //シェーダーのプロパティ名(毎回の文字列連結を避けるため先に作る)
+        //毎回の文字列連結を避けるため先に作る
         shaderProp_lightVector = new string[MAX_LIGHT_SOURCE];
         shaderProp_lightColor = new string[MAX_LIGHT_SOURCE];
         shaderProp_lightIntensity = new string[MAX_LIGHT_SOURCE];
@@ -3209,7 +3166,6 @@ public class StarSystemManager : UdonSharpBehaviour
             int[] types = lightSourceType_planet[i];
             int[] indexes = lightSourceIndex_planet[i];
 
-            //未設定なら主星をたどった先の恒星を光源にする
             if (types == null || indexes == null || types.Length == 0 || types.Length != indexes.Length)
             {
                 lightSourceType_planet[i] = new int[] { (int)PlanetParentTypes.Star };
@@ -3229,10 +3185,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 恒星の色(最大成分を1に正規化)を返す。
-    /// </summary>
-    /// <param name="starIndex">恒星インデックス</param>
+    /// <summary>最大成分を 1 に正規化</summary>
     private Color GetStarColor(int starIndex)
     {
         return ColorScaling(ObsTempToColor((float)teff_star[starIndex]));
@@ -3252,26 +3205,24 @@ public class StarSystemManager : UdonSharpBehaviour
             UpdateStarSingle(i);
         }
 
-        //他の星系の恒星(背景恒星)。エディタのプレビュー・ジャンプ中は明るさもすべて求め直す
+        //エディタのプレビュー・ジャンプ中は明るさもすべて求め直す
         UpdateBackgroundStars(!IsRenderQueueReady() || isJumping);
 
-        //回折スパイクの天体どうしの遮蔽判定(惑星・恒星の位置がすべて決まった後に行う)
+        //惑星・恒星の位置がすべて決まった後に行う
         double profOcc = ProfileNow();
         UpdateSpikeOcclusion();
         ProfileAdd(PROF_SUB_SPIKEOCC, profOcc);
     }
 
-    /// <summary>
-    /// 恒星 i の1回分の更新(位置・Transform・放射束・食・大気減光・Light Module・光点)。前処理(UpdateAtmParams・Ensure*)は呼ぶ側で済ませておく。
-    /// </summary>
+    /// <summary>前処理(UpdateAtmParams・Ensure*)は呼ぶ側で済ませておく</summary>
     private void UpdateStarSingle(int i)
     {
         //恒星の位置は PlanetPositionUpdate が決める(共通重心に入っていなければ原点)
-        positionRelative_star[i] = (position_star[i] - obs_base) - obs_offset; //相対位置を求める
+        positionRelative_star[i] = (position_star[i] - obs_base) - obs_offset; //基準の天体を先に引いて桁落ちを防ぐ
 
 
 
-        var distCor = (float)distUnity / positionRelative_star[i].magnitude; //距離正規化のための補正値
+        var distCor = (float)distUnity / positionRelative_star[i].magnitude;
 
 
         view_position_starUnity[i] = view_surfaceQUnity * new Vector3(positionRelative_star[i].x * (float)distCor,
@@ -3282,8 +3233,8 @@ public class StarSystemManager : UdonSharpBehaviour
 
         body_star[i].transform.localScale = new Vector3((float)rad_star[i], (float)rad_star[i], (float)rad_star[i]) * distCor;
 
-        //視直径。半径と同じ単位(スケール済みkm)の相対位置から求める
-        //(distance_starはAUで、しかもこの後で更新されるので使わない。Asinは半径より近いとNaNになるのでAtanを使う)
+        //distance_star は AU で、この後で更新されるので使わない
+        //Asin は半径より近いと NaN になるので Atan を使う
         float starDist = positionRelative_star[i].magnitude;
         float starDiameterDeg = starDist > 0 ? 2f * Mathf.Rad2Deg * Mathf.Atan((float)rad_star[i] / starDist) : 180f;
         appDiameter_star[i] = starDiameterDeg;
@@ -3294,22 +3245,18 @@ public class StarSystemManager : UdonSharpBehaviour
         distance_star[i] = scaledAuPos.magnitude;
         obsFlux_star[i] =  lum[i] / (distance_star[i] * distance_star[i]);
 
-        //食: 観測者のいる天体の遮蔽天体に隠されている分を減らす
         occlusion_star[i] = CalcOcclusion(obs_position, position_star[i], (float)rad_star[i], obs_body_index);
         obsFlux_star[i] *= occlusion_star[i];
         obsFlux_star_vis[i] = obsFlux_star[i] * TempToFlux(profile_teff, profile_visibleLightRatio, profile_count[currentPresetIndex], profile_index[currentPresetIndex], (float)teff_star[i]);
         appMagn_star[i] = CalcVisMagnitude(obsFlux_star_vis[i]);
 
 
-        //高度の計算
         var ots = positionRelative_star[i].normalized;
-        //ots = new Vector3 (ots.x, ots.z, ots.y);
         sunVecObj.rotation = Quaternion.LookRotation(ots);
         height_star[i] = Vector3.Dot(surfaceVec, ots);
         height_star_angle[i] = (180 / Mathf.PI) * Mathf.Asin(Mathf.Clamp(height_star[i], -1f, 1f)); //内積は誤差で1を超えることがある
         //Debug.Log("ots: " + ots + " surface: " + surfaceVec);
 
-        //視直径が小さい恒星・地平線の下に沈み切った恒星はメッシュを描画しない
         SetMeshVisible(mesh_star[i], starDiameterDeg, (float)height_star_angle[i]);
 
         var airmass = CalcAirMass(height_star[i], appDiameter_star[i], false);
@@ -3317,21 +3264,16 @@ public class StarSystemManager : UdonSharpBehaviour
         Vector3 trans = atm_isValid ? CalcStETransmittance((float)height_star[i]) : Vector3.one; //空と同じ大気での透過率
         ProfileAdd(PROF_SUB_TRANS, profSub);
 
-        //大気密度による地平線下での散乱強さ
         float scatterDensity = atmOpacity * atmOpacity;
         float exposureness = jump_isSpace ? 1f : CalcExposureness(height_star_angle[i], appDiameter_star[i], GetHorizonDeg()); //大気の外では地平線に隠れない
         float surfaceFlux = CalcSurfaceFlux(obsFlux_star_vis[i], airmass, trans);
 
         obsFlux_star_surface[i] = Mathf.Lerp(surfaceFlux * scatterDensity, surfaceFlux, exposureness);
 
-        //lightObj_star[i].transform.LookAt(cSphere.transform.position);
-        //lightObj_star[i].intensity = LogScaling((float)obsFlux_star[i]);
 
 
 
-        //Light Module更新
 
-        //L_lightVector[i] = StarSystemManager.Vec3Mul( ots, view_surfaceVecUnity);
         L_teff[i] = (float)teff_star[i];
         L_lightPhase[i] = 1f; //恒星は常に1
         L_fluxBol[i] = (float)obsFlux_star[i];
@@ -3347,7 +3289,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
         L_exposureness[i] = exposureness;
 
-        //光点・回折スパイク・光芒(大気減光後の明るさで描く。恒星は自ら光るので中心はずらさない)
+        //恒星は自ら光るので中心はずらさない
         {
             Color pointCol = ObsTempToColor((float)teff_star[i])
                 * GetAtmReddening((float)airmass, trans);
@@ -3367,10 +3309,7 @@ public class StarSystemManager : UdonSharpBehaviour
         //Debug.Log("obsFlux: " + obsFlux_star[i]);
     }
 
-    /// <summary>
-    /// 描画順を変えるため、天体ごとのマテリアルを複製して保持する。
-    /// renderer.material はエディタ上で呼ぶとシーンにマテリアルが漏れるので、実行時(Start)だけで呼ぶ。
-    /// </summary>
+    /// <summary>renderer.material はエディタで呼ぶとシーンにマテリアルが漏れるので、実行時(Start)だけ呼ぶ</summary>
     private void InitRenderQueue()
     {
         mat_planet = new Material[name_planet.Length];
