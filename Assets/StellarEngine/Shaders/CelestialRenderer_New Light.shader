@@ -38,11 +38,9 @@ Shader "Custom/CelestialRenderer_New_Light"
             // Zバッファだけ書くパス
             ZTest LEqual
             ZWrite On
-            //ColorMask 0
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            // make fog work
             #pragma multi_compile_fog
 
             #include "UnityCG.cginc"
@@ -76,9 +74,7 @@ Shader "Custom/CelestialRenderer_New_Light"
 
             fixed4 frag (v2f i) : SV_Target
             {
-                // sample the texture
                 fixed4 col = tex2D(_MainTex, i.uv);
-                // apply fog
                 return (0,0,0,0);
             }
             ENDCG
@@ -90,15 +86,11 @@ Shader "Custom/CelestialRenderer_New_Light"
         Blend OneMinusDstColor One
         ZTest LEqual
         ZWrite On
-        //Cull Off
 
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            // make fog work
-            //#pragma multi_compile_fog
             #pragma multi_compile_fwdadd
-            //#pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap novertexlight
 
             
 
@@ -123,7 +115,6 @@ Shader "Custom/CelestialRenderer_New_Light"
             struct v2f
             {
                 float2 uv : TEXCOORD0;
-                //UNITY_FOG_COORDS(1)
                 float4 vertex : SV_POSITION;
                 float3 worldNormal : TEXCOORD1;
                 float3 worldPos : TEXCOORD2;
@@ -141,7 +132,6 @@ Shader "Custom/CelestialRenderer_New_Light"
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 o.worldPos = mul(unity_ObjectToWorld, v.vertex);
                 o.worldNormal = UnityObjectToWorldNormal(v.normal);
-                //UNITY_TRANSFER_FOG(o,o.vertex);
                 
                 return o;
             }
@@ -150,12 +140,9 @@ Shader "Custom/CelestialRenderer_New_Light"
             {
                 float3 normal = normalize(i.worldNormal);
                 float3 lightDir;
-                //float3 lightDir = normalize(_WorldSpaceLightPos0.xyz);
                 
-                    // Directional Light
                     lightDir = normalize(_lightVector.xyz);
                 
-                // sample the texture
 
                 
                 
@@ -168,7 +155,6 @@ Shader "Custom/CelestialRenderer_New_Light"
                 fixed4 col = tex2D(_MainTex, i.uv);
                 fixed3 rgb = diffuse * col.rgb * _Color.rgb * _surfaceB;
                 fixed4 tex = fixed4(rgb, 1.0) + _localAmbientLight;
-                // apply fog
                 outDepth = i.vertex.z / i.vertex.w * _customDepthMul;
                 return tex;
             }
@@ -185,15 +171,11 @@ Shader "Custom/CelestialRenderer_New_Light"
         ZTest LEqual
         Cull Off
         ZWrite Off
-        //Cull Off
 
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            // make fog work
-            //#pragma multi_compile_fog
             #pragma multi_compile_fwdadd
-            //#pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap novertexlight
 
             
 
@@ -232,7 +214,6 @@ Shader "Custom/CelestialRenderer_New_Light"
             struct v2f
             {
                 float2 uv : TEXCOORD0;
-                //UNITY_FOG_COORDS(1)
                 float4 vertex : SV_POSITION;
                 float3 worldNormal : TEXCOORD1;
                 float3 worldPos : TEXCOORD2;
@@ -244,7 +225,6 @@ Shader "Custom/CelestialRenderer_New_Light"
             float4 _MainTex_ST;
             fixed4 _Color;
 
-            //float3 worldViewDir;
 
             v2f vert (appdata v)
             {
@@ -258,7 +238,6 @@ Shader "Custom/CelestialRenderer_New_Light"
                 o.worldNormal = UnityObjectToWorldNormal(v.normal + 0.06);
 
                 o.worldViewDir = normalize(UnityWorldSpaceViewDir(worldPos));
-                //UNITY_TRANSFER_FOG(o,o.vertex);
                 
                 return o;
             }
@@ -267,23 +246,18 @@ Shader "Custom/CelestialRenderer_New_Light"
             {
                 float3 normal = normalize(i.worldNormal);
                 float3 lightDir;
-                //float3 lightDir = normalize(_WorldSpaceLightPos0.xyz);
                 
-                    // Directional Light
                     lightDir = normalize(_lightVector.xyz);
                 
-                // sample the texture
 
                 
                 
 
                 
-                //Diffuse計算
                 float ndotl = max(0, dot(normal, lightDir));
                 float ndotl2 = dot(normal, lightDir);
                 fixed3 diffuse = _lightColor.rgb * _brightness * ndotl;
 
-                //角度が浅いほど明るく
                 float ndotv = max(-1, dot(normal, i.worldViewDir) - 1);
                 float scatter = min(_atmScatter * 1, -ndotv * (_atmScatter * 3) + _atmScatter * _atmOpacity);
 
@@ -297,7 +271,6 @@ Shader "Custom/CelestialRenderer_New_Light"
 
                 fixed3 reyColor = normalize(fixed3(reyR + atmMin, reyG+ atmMin, reyB+ atmMin)) * _atmReyleighB;
 
-                //前方散乱
 
                 float forward = pdotl * pdotl * pdotl * pdotl;
 

@@ -21,11 +21,9 @@ Shader "Custom/CelestialRenderer_Planets_Old"
             // Zバッファだけ書くパス
             ZTest LEqual
             ZWrite On
-            //ColorMask 0
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            // make fog work
             #pragma multi_compile_fog
 
             #include "UnityCG.cginc"
@@ -59,9 +57,7 @@ Shader "Custom/CelestialRenderer_Planets_Old"
 
             fixed4 frag (v2f i) : SV_Target
             {
-                // sample the texture
                 fixed4 col = tex2D(_MainTex, i.uv);
-                // apply fog
                 return (0,0,0,0);
             }
             ENDCG
@@ -73,15 +69,11 @@ Shader "Custom/CelestialRenderer_Planets_Old"
         Blend OneMinusDstColor One
         ZTest LEqual
         ZWrite On
-        //Cull Off
 
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            // make fog work
-            //#pragma multi_compile_fog
             #pragma multi_compile_fwdadd
-            //#pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap novertexlight
 
             uniform fixed4 _LightColor0;
 
@@ -101,7 +93,6 @@ Shader "Custom/CelestialRenderer_Planets_Old"
             struct v2f
             {
                 float2 uv : TEXCOORD0;
-                //UNITY_FOG_COORDS(1)
                 float4 vertex : SV_POSITION;
                 float3 worldNormal : TEXCOORD1;
                 float3 worldPos : TEXCOORD2;
@@ -119,7 +110,6 @@ Shader "Custom/CelestialRenderer_Planets_Old"
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 o.worldPos = mul(unity_ObjectToWorld, v.vertex);
                 o.worldNormal = UnityObjectToWorldNormal(v.normal);
-                //UNITY_TRANSFER_FOG(o,o.vertex);
                 TRANSFER_SHADOW(o)
                 return o;
             }
@@ -128,15 +118,11 @@ Shader "Custom/CelestialRenderer_Planets_Old"
             {
                 float3 normal = normalize(i.worldNormal);
                 float3 lightDir;
-                //float3 lightDir = normalize(_WorldSpaceLightPos0.xyz);
                 if (_lightType == 0.0) {
-                    // Directional Light
                     lightDir = normalize(_WorldSpaceLightPos0.xyz);
                 }else {
-                    //Point Light or Spot Light
                     lightDir = normalize(_WorldSpaceLightPos0.xyz - i.worldPos);
                     }
-                // sample the texture
 
                 //シャドウ係数
                 float shadow = SHADOW_ATTENUATION(i);
@@ -149,7 +135,6 @@ Shader "Custom/CelestialRenderer_Planets_Old"
                 fixed4 col = tex2D(_MainTex, i.uv);
                 fixed3 rgb = diffuse * col.rgb * _Color.rgb;
                 fixed4 tex = fixed4(rgb, 1.0);
-                // apply fog
                 outDepth = _customDepth;
                 return tex;
             }

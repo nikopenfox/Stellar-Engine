@@ -43,11 +43,9 @@ Shader "Custom/CelestialRenderer_Ring"
             // Zバッファだけ書くパス
             ZTest LEqual
             ZWrite On
-            //ColorMask 0
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            // make fog work
             #pragma multi_compile_fog
 
             #include "UnityCG.cginc"
@@ -81,9 +79,7 @@ Shader "Custom/CelestialRenderer_Ring"
 
             fixed4 frag (v2f i) : SV_Target
             {
-                // sample the texture
                 fixed4 col = tex2D(_MainTex, i.uv);
-                // apply fog
                 return (0,0,0,0);
             }
             ENDCG
@@ -96,15 +92,11 @@ Shader "Custom/CelestialRenderer_Ring"
         ZTest LEqual
         Cull Off
         ZWrite On
-        //Cull Off
 
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            // make fog work
-            //#pragma multi_compile_fog
             #pragma multi_compile_fwdadd
-            //#pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap novertexlight
 
             
 
@@ -132,7 +124,6 @@ Shader "Custom/CelestialRenderer_Ring"
             struct v2f
             {
                 float2 uv : TEXCOORD0;
-                //UNITY_FOG_COORDS(1)
                 float4 vertex : SV_POSITION;
                 float3 worldNormal : TEXCOORD1;
                 float3 worldPos : TEXCOORD2;
@@ -156,7 +147,6 @@ Shader "Custom/CelestialRenderer_Ring"
 
                 o.worldViewDir = normalize(UnityWorldSpaceViewDir(worldPos));
 
-                //UNITY_TRANSFER_FOG(o,o.vertex);
                 
                 return o;
             }
@@ -165,18 +155,14 @@ Shader "Custom/CelestialRenderer_Ring"
             {
                 float3 normal = (1,1,1);
                 float3 lightDir;
-                float3 worldPosCenter = normalize(mul(unity_ObjectToWorld, float4(0,0,0,1))); //惑星中心
-                //float3 lightDir = normalize(_WorldSpaceLightPos0.xyz);
+                float3 worldPosCenter = normalize(mul(unity_ObjectToWorld, float4(0,0,0,1)));
                 
-                    // Directional Light
                     lightDir = normalize(_lightVector.xyz);
                 
-                // sample the texture
 
                 
                 
 
-                //Diffuse
 
                 float ndotl = max(0, dot(normal, lightDir));
 
@@ -192,7 +178,6 @@ Shader "Custom/CelestialRenderer_Ring"
                 fixed4 col = tex2D(_MainTex, i.uv);
                 fixed3 rgb = (diffuse + opposition) * col.rgb * _Color.rgb * _surfaceB * _brightness2;;
                 fixed4 tex = fixed4(rgb, 1.0) + _localAmbientLight;
-                // apply fog
                 outDepth = i.vertex.z / i.vertex.w * _customDepthMul;
                 return tex;
             }
