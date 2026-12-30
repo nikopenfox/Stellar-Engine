@@ -7,7 +7,7 @@ Shader "Custom/SunRenderer"
         _Color ("Main Color", Color) = (1,1,1,1)
         _MainTex("Texture", 2D) = "white" {}
         _customDepthMul("CustomDepth", float) = 0.001
-        _orderedDepth("OrderedDepth", float) = 0 //Render-order depth value (1: nearest, 0: farthest). 0 = legacy depth. Set by StarSystemManager
+        _orderedDepth("OrderedDepth", float) = 0 //1 最近傍・0 最遠・0 なら従来の深度
         _emissive("EmissiveCol", Color) = (1,1,1,1)
         _intensity("Intensity", float) = 0.0
         }
@@ -21,17 +21,15 @@ Shader "Custom/SunRenderer"
         Blend SrcAlpha One
         ZTest LEqual
         ZWrite On
-        Stencil { Ref 64 WriteMask 64 Comp Always Pass Replace } //塵円盤(StEDisk.shader)が円盤の背後の天体を透過率で暗くするための印(DISK_STENCIL_BIT)
-        //Cull Off
+        Stencil { Ref 64 WriteMask 64 Comp Always Pass Replace } //ビット 64 は塵円盤用の印(今は使わない)
 
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            // make fog work
 
             #include "UnityCG.cginc"
             #include "AutoLight.cginc"
-            #include "StEObserver.cginc" //観測者の見え方(感度・プルキンエ現象・白への飽和・明るさの上限)
+            #include "StEObserver.cginc"
 
             fixed _customDepthMul;
             float _orderedDepth;
@@ -74,10 +72,8 @@ Shader "Custom/SunRenderer"
                 float hMask = StE_HorizonMask(i.worldPos - _WorldSpaceCameraPos);
                 clip(hMask - 1e-3);
                 fixed4 col = tex2D(_MainTex, i.uv);
-                // apply fog
                 fixed3 rgb = col.rgb * _Color.rgb * (_emissive.rgb * _intensity);
                 float4 tex = float4(StE_ObserverOutput(rgb) * hMask, 1.0);
-                //If render order is set, use the render-order depth value for the whole body
                 outDepth = _orderedDepth > 0 ? _orderedDepth
                                                 : i.vertex.z / i.vertex.w * _customDepthMul;
                 return tex;

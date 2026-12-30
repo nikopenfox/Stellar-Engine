@@ -1,12 +1,5 @@
-﻿// 空光ライトマップ(StE ライトベイク)用の Standard 相当のシェーダー。
-// 間接光(diffuse) = 標準のライトマップ(室内照明だけをベイクしたもの) + 空光 × オクルージョン
-// 空光 = Σ 重み_k × (SkyLM_k / 開けた場所の空光_k) × 今の環境光
-//   開けた場所の空光_k：ベイクした空を、遮るもののない上向きの面が受けたときの値(SkyLM と同じ単位の線形の値)。
-//   これで割るので SkyLM は空の見え方(0〜1 程度)だけになり、遮るもののない上向きの面は動的オブジェクトの環境光と同じ明るさになる
-//   SkyLM_k：その時刻の StE の空(Environment Lighting = Skybox)だけでベイクしたライトマップ(線形の値。sRGB オフ)
-//   今の環境光：StarSystemManager が _UdonStE_SkyAmbient に渡す(RenderSettings.ambientSkyColor と同じ値)
-//   重み：Medium は昼だけ、High(_SKYLM_HIGH)は _UdonStE_SkyLMWeight(朝・昼・夕)
-// マテリアルは scripts/Editor/StESkyLightmapBaker.cs が Standard のマテリアルから lightmapIndex ごとに複製して作る
+﻿// 空光ライトマップ用の Standard 相当のシェーダー(StESkyLightmapBaker が複製して割り当てる)
+// 間接光 = 標準のライトマップ + Σ 重み × (SkyLM / 開けた場所の空光) × 今の環境光 × オクルージョン(詳細: docs/sky_lightmap.md)
 Shader "StellarEngine/SkyLightmapStandard"
 {
     Properties
@@ -67,16 +60,16 @@ Shader "StellarEngine/SkyLightmapStandard"
         float4 _SkyLMOpen0, _SkyLMOpen1, _SkyLMOpen2;
         float _SkyLMBrightness;
 
-        //StarSystemManager が設定するグローバル変数(Udon からは _Udon で始まる名前だけ設定できる)
-        float4 _UdonStE_SkyAmbient; //今の環境光(rgb。a = 1 で設定済み)
-        float4 _UdonStE_SkyLMWeight; //朝・昼・夕の重み(xyz)
+        //Udon からは _Udon で始まる名前だけ設定できる
+        float4 _UdonStE_SkyAmbient; //a = 1 で設定済み
+        float4 _UdonStE_SkyLMWeight; //xyz 朝・昼・夕
 
         struct Input
         {
             float2 uv_MainTex;
         };
 
-        //今の環境光 / 開けた場所の空光。環境光は sRGB の値なので線形にする(開けた場所の空光は線形)。未設定(エディタで Manager が動く前)なら 1
+        //環境光は sRGB の値なので線形にする。未設定(エディタで Manager が動く前)なら 1
         float3 SkyGain(float4 openSky)
         {
             if (_UdonStE_SkyAmbient.a < 0.5) { return 1.0; }
