@@ -8,27 +8,28 @@ using static StarSystemAsset;
 
 public class StarSystemImporter : MonoBehaviour
 {
-    [SerializeField, Tooltip("最初の星系(原点に置く)")] StarSystemAsset asset;
-    [SerializeField, Tooltip("追加の星系と、最初の星系から見た位置。天体の名前は、すべての星系で重複しないようにする(重複した星系は取り込まない)")] private List<SystemPlacement> additionalSystems = new List<SystemPlacement>();
+    [SerializeField, Tooltip("原点に置く")] StarSystemAsset asset;
+    [SerializeField, Tooltip("天体名は全星系で重複させない(重複した星系は取り込まない)")] private List<SystemPlacement> additionalSystems = new List<SystemPlacement>();
     [SerializeField] StarSystemManager manager;
 
     [Header("設定")]
-    [SerializeField, Tooltip("天球")] private GameObject cSphereBaseObj;
-    [SerializeField, Tooltip("空マテリアル")] private Material skyMaterial;
-    [Tooltip("恒星モデル")][SerializeField] private GameObject starBaseObj;
-    [SerializeField, Tooltip("ライトベース")] private Light lightBaseObj;
-    [Tooltip("天体モデル")][SerializeField] private GameObject celestialBodyBaseObj;
-    [Tooltip("光点・光芒のオブジェクト")][SerializeField] private GameObject pointObj;
-    [Tooltip("回折スパイクのオブジェクト")][SerializeField] private GameObject spikeObj;
-    [Tooltip("PSFを使わない天体の回折スパイクに割り当てるマテリアル(BodySpikeShader の UsePSF を OFF にしたもの)。未設定ならプレハブのまま")][SerializeField] private Material spikeMaterialNoPSF;
-    [Tooltip("塵円盤のマテリアル(StEDisk.shader)。未設定なら円盤を作らない")][SerializeField] private Material diskMaterial;
-    [Tooltip("塵円盤のメッシュの半分の厚さの下限(外側半径に対する比)。横から見たときに細すぎて画素に掛からず消えるのを防ぐ。マテリアルの Min Thickness (px) で厚く描ける上限にもなる(遠くて小さく見える円盤が指定の画素数まで太くならないときは上げる。大きいほど横から見たときに無駄な画素が増える)。変えたら isUpdate で作り直す"), Range(0.001f, 5.0f)][SerializeField] private float diskMeshMinHalfThick = 0.05f;
-    [Tooltip("惑星のデフォルトテクスチャ")][SerializeField] private Texture2D celestialDefaultTex;
-    [Tooltip("スケール")] [SerializeField]private double scale;
-    [Tooltip("星をUnity上でどれくらいの距離に置くか")][SerializeField] private double distUnity;
+    [SerializeField] private GameObject cSphereBaseObj;
+    [SerializeField, Tooltip("未設定なら RenderSettings.skybox")] private Material skyMaterial;
+    [SerializeField] private GameObject starBaseObj;
+    [SerializeField] private Light lightBaseObj;
+    [SerializeField] private GameObject celestialBodyBaseObj;
+    [SerializeField] private GameObject pointObj;
+    [SerializeField] private GameObject spikeObj;
+    [Tooltip("UsePSF を OFF にしたもの・未設定ならプレハブのまま")][SerializeField] private Material spikeMaterialNoPSF;
+    [Tooltip("StEDisk.shader・未設定なら円盤を作らない")][SerializeField] private Material diskMaterial;
+    // TOOLTIP-LONG: 小さいと円盤が横から消え、大きいと無駄な画素が増えて重くなる
+    [Tooltip("外側半径に対する比・変えたら isUpdate で作り直す\n小さいと横から見た円盤が消え、大きいと描く画素が増える"), Range(0.001f, 5.0f)][SerializeField] private float diskMeshMinHalfThick = 0.05f;
+    [SerializeField] private Texture2D celestialDefaultTex;
+    [SerializeField] private double scale;
+    [Tooltip("Unity の単位・天体を置く天球の半径")][SerializeField] private double distUnity;
 
     [Header("大気(StEAtmosphere)")]
-    [Tooltip("大気(PlanetData.atmosphere)が未設定の天体と、フリーモードで使う大気。天体の大気も、これも未設定なら Manager の今の値のまま")][SerializeField] private AtmosphereAsset atmosphereOverride;
+    [Tooltip("大気が未設定の天体とフリーモード用・なければ Manager の今の値")][SerializeField] private AtmosphereAsset atmosphereOverride;
 
     [Header("実行用中間ファイル")]
     public Star[] stars;
@@ -38,19 +39,18 @@ public class StarSystemImporter : MonoBehaviour
 
     [Header("更新")]
     [SerializeField] private bool isUpdate;
-    [SerializeField, Tooltip("大気(天体ごとの大気と atmosphereOverride)だけを Manager に書き込む(天体は作り直さない)。isUpdate でも書き込む")] private bool isUpdateAtmosphere;
+    [SerializeField, Tooltip("天体は作り直さない・isUpdate でも書き込む")] private bool isUpdateAtmosphere;
 
-    //追加の星系の配置
     [System.Serializable]
     public class SystemPlacement
     {
-        [Tooltip("星系")] public StarSystemAsset asset;
-        [Tooltip("位置の単位")] public SystemDistanceUnit unit = SystemDistanceUnit.lightYear;
-        [Tooltip("最初の星系の原点から見た位置(軌道面が xy、z がその垂直方向)")] public double x;
+        public StarSystemAsset asset;
+        public SystemDistanceUnit unit = SystemDistanceUnit.lightYear;
+        [Tooltip("最初の星系の原点から・軌道面が xy")] public double x;
         public double y, z;
     }
 
-    //追加は末尾に行う
+    //数値でシリアライズされるので、追加は末尾に行う
     public enum SystemDistanceUnit
     {
         [InspectorName("光年")] lightYear,
@@ -59,31 +59,27 @@ public class StarSystemImporter : MonoBehaviour
 
     private bool isQuitting;
 
-    //定数
     private double AU = 1.4959787E+8d;
     private double LIGHT_YEAR = 9.4607305E+12d; //km
-    private double MIN_SYSTEM_DISTANCE_LY = 0.01d; //星系どうしがこれより近いと警告する(切り替えたときに惑星の出現が見えることがある)
-    //private double METER = 0.001d;
+    private double MIN_SYSTEM_DISTANCE_LY = 0.01d; //これより近いと切り替えで惑星の出現が見えるので警告する
 
-    //質量の定数(kg)
+    //kg
     private double MASS_SOLAR = 1.9884E+30d;
     private double MASS_JUPITER = 1.8981E+27d;
     private double MASS_EARTH = 5.9722E+24d;
     private double MASS_MOON = 7.346E+22d;
 
-    //半径の定数(km)
+    //km
     private double RADIUS_SOLAR = 695700d;
     private double RADIUS_JUPITER = 69886d;
     private double RADIUS_EARTH = 6371d;
     private double RADIUS_MOON = 1737.4d;
 
-    //公転周期の定数
-    private double GRAVITY = 6.6743E-20d; //万有引力定数(km^3/kg/s^2)
+    private double GRAVITY = 6.6743E-20d; //km^3/kg/s^2
     private double HOUR2SEC = 3600d;
     private double DAY2SEC = 86400d;
     private double YEAR2DAY = 365.25d;
 
-    // Start is called before the first frame update
 
     void OnApplicationQuit()
 
@@ -96,7 +92,7 @@ public class StarSystemImporter : MonoBehaviour
 
 #if UNITY_EDITOR
 
-    //すべての星系の天体を、星系ごとに連続するようにつなげたもの(天体の番号はこのリストの番号)。範囲は [start, end)
+    //天体の番号はこのリストの番号・範囲は [start, end)
     private class MergedSystems
     {
         public List<StarData> starDatas = new List<StarData>();
@@ -112,11 +108,9 @@ public class StarSystemImporter : MonoBehaviour
     }
 
     [System.NonSerialized] private MergedSystems src;
-    [System.NonSerialized] private int searchSys = -1; //天体名を探す星系(-1 はすべて)。別の星系の天体を親や光源にしないために絞る
+    [System.NonSerialized] private int searchSys = -1; //-1 はすべて。別の星系の天体を親や光源にしないため
 
-    /// <summary>
-    /// 最初の星系(asset)と追加の星系をつなげて src を作る。天体名が他の星系と重複する星系は取り込まない(天体は名前で探すため)
-    /// </summary>
+    /// <summary>天体名が他の星系と重複する星系は取り込まない(天体は名前で探すため)</summary>
     private void BuildSource()
     {
         src = new MergedSystems();
@@ -135,7 +129,6 @@ public class StarSystemImporter : MonoBehaviour
             AddSystem(sys.asset, sys.x * unit, sys.y * unit, sys.z * unit, usedNames);
         }
 
-        //近すぎる星系
         for (int a = 0; a < src.names.Count; a++)
         {
             for (int b = a + 1; b < src.names.Count; b++)
@@ -185,7 +178,6 @@ public class StarSystemImporter : MonoBehaviour
         src.baryEnd.Add(src.baryCenterDatas.Count);
     }
 
-    //番号 index が入っている星系
     private int FindSystem(List<int> ends, int index)
     {
         for (int s = 0; s < ends.Count; s++)
@@ -195,7 +187,7 @@ public class StarSystemImporter : MonoBehaviour
         return -1;
     }
 
-    //星系の範囲・位置を Manager に書き込む(公転の計算順 orbitStart_sys / orbitEnd_sys は BuildOrbitOrder が書き込む)
+    //orbitStart_sys / orbitEnd_sys は BuildOrbitOrder が書き込む
     private void ApplySystems()
     {
         int n = src.names.Count;
@@ -227,16 +219,12 @@ public class StarSystemImporter : MonoBehaviour
 
     void _OnValidate()
     {
-        //if (!isQuitting) { return; }
-        //if (!this.gameObject.scene.isLoaded) return;
 
 
 
 
-        //スケーリング
         manager.scaledAU = AU * scale;
 
-        //大気だけを書き込む
         if (isUpdateAtmosphere)
         {
             isUpdateAtmosphere = false;
@@ -249,15 +237,12 @@ public class StarSystemImporter : MonoBehaviour
             return;
         }
 
-        //天球初期化/作成
         manager.cSphere = cSphereBaseObj;
 
         manager.testFloat = asset.testFloat;
 
-        //すべての星系をつなげる
         BuildSource();
 
-        //初期化
 
         foreach (var star in stars)
         {
@@ -277,11 +262,9 @@ public class StarSystemImporter : MonoBehaviour
         var starsTmp = new List<Star>();
         var planetsTmp = new List<Planet>();
 
-        //初期化ここまで
 
         var cnt = 0;
 
-        //恒星データを読む
         foreach (StarSystemAsset.StarData starData in src.starDatas)
         {
 
@@ -299,7 +282,6 @@ public class StarSystemImporter : MonoBehaviour
 
             double mass = 0, rad = 0;
 
-            //スケーリング
             if (starData.isUseSolarUnit)
             {
                 mass = starData.mass * MASS_SOLAR;
@@ -319,16 +301,14 @@ public class StarSystemImporter : MonoBehaviour
             st.isUseSpike = starData.isUseSpike;
             st.isUsePSF = starData.isUsePSF;
 
-            cnt++; //配列番号を加算
+            cnt++;
 
-            //一時保存
             starsTmp.Add(st);
 
         }
 
         cnt = 0;
 
-        //惑星データを読む
         foreach (StarSystemAsset.PlanetData planetData in src.planetDatas)
         {
             searchSys = FindSystem(src.planetEnd, cnt); //親は同じ星系の中から探す
@@ -342,7 +322,6 @@ public class StarSystemImporter : MonoBehaviour
 
             if (celestialDefaultTex != null)
             {
-                //メッシュは tex、なければ地表の groundTex(どちらもあればそのまま。空の地表は下で逆に tex で補う)
                 if (planetData.tex != null)
                 {
                     pl.texture = planetData.tex;
@@ -367,7 +346,6 @@ public class StarSystemImporter : MonoBehaviour
             pl.body = Instantiate(celestialBodyBaseObj);
             pl.body.name = planetData.name;
 
-            //ライトを使用する場合
             if (pl.isUseLight)
             {
                 pl.lightObj = Instantiate(lightBaseObj);
@@ -375,13 +353,12 @@ public class StarSystemImporter : MonoBehaviour
                 pl.lightObj.transform.SetParent(pl.body.transform);
 
             }
-            pl.referenceSurface = (int)planetData.referenceSurface; //基準面(Manager の REF_SURFACE_*)
-            //空(StEAtmosphere)に描く地表。groundTex、なければメッシュの tex(どちらもなければ描かない。固体表面以外の天体は Manager が描かない)
+            pl.referenceSurface = (int)planetData.referenceSurface; //Manager の REF_SURFACE_*
             pl.groundTexture = planetData.groundTex != null ? planetData.groundTex : planetData.tex;
             pl.texMeanColor = planetData.texMeanColor; //光点の色にも使うので、ライトを使わない惑星でも設定する
 
 
-            //共通重心に入っている天体は parentBody を無視し、共通重心を親にする(軌道要素はすべての天体を読んだ後に設定する)
+            //軌道要素はすべての天体を読んだ後に設定する
             int memberBary = FindBaryOfMember(planetData.name);
             if (memberBary != -1)
             {
@@ -393,7 +370,7 @@ public class StarSystemImporter : MonoBehaviour
                 pl.parentType = SearchParent(planetData.parentBody, out pl.parentIndex);
             }
 
-            //ライトソースの定義。未設定なら、すべての天体を読んだ後に親をたどって決める(ResolveDefaultLightSources)
+            //未設定ならすべての天体を読んだ後に決める(ResolveDefaultLightSources)
             if (planetData.lightReferenceBodys == null || planetData.lightReferenceBodys.Length == 0)
             {
                 pl.lightSourceBodyName = new string[0];
@@ -416,7 +393,6 @@ public class StarSystemImporter : MonoBehaviour
                     break;
             }
 
-            //名前から主星を見つけるvlau
 
             pl.parentType = starsTmp.Find(st => st.name == planetData.parentBody);
             if (pl.parentType == null) 
@@ -430,21 +406,20 @@ public class StarSystemImporter : MonoBehaviour
             pl.eccentricity = planetData.eccentricity;
             pl.inclination = planetData.inclination;
 
-            //公転周期(秒) 0以下ならすべての天体を読んだ後に軌道長半径と質量から求める
+            //秒・0 以下ならすべての天体を読んだ後に求める
             pl.orbitalPeriod = PeriodToSeconds(planetData.orbitalPeriod, planetData.periodInputType);
 
-            //自転周期(秒) 0なら自転しない、負なら逆行
+            //秒・0 なら自転しない、負なら逆行
             pl.rotationPeriod = PeriodToSeconds(planetData.rotationPeriod, planetData.rotationPeriodInputType);
             pl.isTidalLock = planetData.isTidalLock;
             pl.isUseSpike = planetData.isUseSpike;
             pl.isUsePSF = planetData.isUsePSF;
 
-            //遮蔽判定(食)。天体名の解決と既定値の設定は、すべての天体を読んだ後に行う(衛星の半径が要るため)
+            //解決はすべての天体を読んだ後に行う(衛星の半径が要るため)
             pl.isUseOcclusion = planetData.isUseOcclusion;
             pl.occluderBodyName = planetData.occluderBodys;
 
 
-            //スケーリング
 
             double semiMajorAxis = 0;
 
@@ -502,7 +477,7 @@ public class StarSystemImporter : MonoBehaviour
 
             pl.mass = mass * (scale * scale * scale);
             pl.rad = rad * scale;
-            pl.surfaceGravity = CalcSurfaceGravity(mass, rad); //スケーリング前の値で求める(スケール後だと scale 倍になる)
+            pl.surfaceGravity = CalcSurfaceGravity(mass, rad); //スケール後の値だと scale 倍になる
 
             pl.albedoBond = planetData.albedoBond;
             pl.albedoGeom = planetData.albedoGeom;
@@ -514,14 +489,13 @@ public class StarSystemImporter : MonoBehaviour
 
         cnt = 0;
 
-        //中間ファイルに保存
         stars = starsTmp.ToArray();
         planets = planetsTmp.ToArray();
 
-        //共通重心(連星)を読み、中の天体に重心の周りの軌道を設定する(公転周期を求める前に行う)
+        //公転周期を求める前に行う
         ReadBaryCenters();
 
-        //公転周期が設定されていない天体は、主星の質量から求める(共通重心に入っている天体は ReadBaryCenters で設定済み)
+        //共通重心に入っている天体は ReadBaryCenters で設定済み
         foreach (var planet in planets)
         {
             if (planet.orbitalPeriod <= 0 && FindBaryOfMember(planet.name) == -1)
@@ -529,21 +503,19 @@ public class StarSystemImporter : MonoBehaviour
                 planet.orbitalPeriod = CalcOrbitalPeriod(planet);
             }
 
-            //潮汐固定なら自転周期 = 公転周期
             if (planet.isTidalLock)
             {
                 planet.rotationPeriod = planet.orbitalPeriod;
             }
         }
 
-        //遮蔽する天体を求める
         foreach (var planet in planets)
         {
             searchSys = FindSystem(src.planetEnd, planet.index);
             ResolveOccluders(planet);
         }
 
-        //光源。未設定なら親をたどって決め、名前からタイプ(0:恒星 1:惑星)とインデックスを求める
+        //タイプは 0:恒星 1:惑星
         foreach (var planet in planets)
         {
             searchSys = FindSystem(src.planetEnd, planet.index);
@@ -556,11 +528,8 @@ public class StarSystemImporter : MonoBehaviour
         searchSys = -1;
 
 
-        //Managerに移す
 
-        //恒星
 
-        //初期化
         manager.name_star = new string[stars.Length];
         manager.body_star = new GameObject[stars.Length];
         manager.mesh_star = new MeshRenderer[stars.Length];
@@ -604,7 +573,7 @@ public class StarSystemImporter : MonoBehaviour
             manager.body_star[i].transform.SetParent(manager.cSphere.transform);
             manager.mesh_star[i] = manager.body_star[i].GetComponent<MeshRenderer>();
             manager.point_star[i] = CreateBillboard(pointObj, manager.body_star[i], "_point");
-            manager.spike_star[i] = star.isUseSpike ? CreateBillboard(spikeObj, manager.body_star[i], "_spike") : null; //使わない天体はオブジェクトを作らない
+            manager.spike_star[i] = star.isUseSpike ? CreateBillboard(spikeObj, manager.body_star[i], "_spike") : null;
             manager.isUsePSF_star[i] = star.isUsePSF;
             ApplySpikeMaterial(manager.spike_star[i], star.isUsePSF);
 
@@ -616,7 +585,7 @@ public class StarSystemImporter : MonoBehaviour
 
             manager.lightObj_star[i] = star.lightObj;
 
-            //軌道(共通重心に入っていなければ親は -1 で、星系の原点に固定)
+            //共通重心に入っていなければ親は -1 で星系の原点に固定
             manager.parentType_star[i] = star.parentType;
             manager.parentIndex_star[i] = star.parentIndex;
             manager.semiMajorAxis_star[i] = star.semiMajorAxis;
@@ -628,9 +597,7 @@ public class StarSystemImporter : MonoBehaviour
 
 
 
-        //惑星
 
-        //初期化
         manager.name_planet = new string[planets.Length];
         manager.body_planet = new GameObject[planets.Length];
         manager.tex_planet = new Texture2D[planets.Length];
@@ -717,7 +684,7 @@ public class StarSystemImporter : MonoBehaviour
             manager.mesh_planet[i] = manager.body_planet[i].GetComponent<MeshRenderer>();
             manager.mesh_planet_block[i] = new MaterialPropertyBlock();
             manager.point_planet[i] = CreateBillboard(pointObj, manager.body_planet[i], "_point");
-            manager.spike_planet[i] = planet.isUseSpike ? CreateBillboard(spikeObj, manager.body_planet[i], "_spike") : null; //使わない天体はオブジェクトを作らない
+            manager.spike_planet[i] = planet.isUseSpike ? CreateBillboard(spikeObj, manager.body_planet[i], "_spike") : null;
             manager.isUsePSF_planet[i] = planet.isUsePSF;
             ApplySpikeMaterial(manager.spike_planet[i], planet.isUsePSF);
 
@@ -726,14 +693,12 @@ public class StarSystemImporter : MonoBehaviour
             manager.parentType_planet[i] = planet.parentType;
             manager.parentIndex_planet[i] = planet.parentIndex;
 
-            //光源リスト
             manager.lightSourceType_planet[i] = (int[])planet.lightSourceType.Clone();
             manager.lightSourceIndex_planet[i] = (int[])planet.lightSourceIndex.Clone();
 
-            //遮蔽する天体
             manager.occluderIndex_planet[i] = (int[])planet.occluderIndex.Clone();
 
-            //光源ごとの方向・色・明るさ比(値はManagerがランタイムで計算する)
+            //値は Manager がランタイムで計算する
             //シェーダーに渡せる数を超える光源は使わない
             int lightSourceCount = Mathf.Min(planet.lightSourceType.Length, StarSystemManager.MAX_LIGHT_SOURCE);
             if (planet.lightSourceType.Length > StarSystemManager.MAX_LIGHT_SOURCE)
@@ -761,7 +726,6 @@ public class StarSystemImporter : MonoBehaviour
 
         }
 
-        //共通重心(連星)
         manager.name_bary = new string[barys.Length];
         manager.parentType_bary = new PlanetParentTypes[barys.Length];
         manager.parentIndex_bary = new int[barys.Length];
@@ -787,13 +751,11 @@ public class StarSystemImporter : MonoBehaviour
             manager.rootStar_bary[i] = bary.rootStar;
         }
 
-        //星系の範囲・位置
         ApplySystems();
 
-        //公転の計算順(親が先)
         BuildOrbitOrder();
 
-        //塵円盤(天体の body の子として作るので、天体を作った後に行う)
+        //塵円盤は天体の body の子なので、天体を作った後に行う
         ApplyDisks();
 
         isUpdate = false;
@@ -804,7 +766,6 @@ public class StarSystemImporter : MonoBehaviour
         //-------------------------------
         //Light Module
 
-        //プロファイル初期化
 
         manager.profile_profileName = new string[profiles.Length];
         manager.profile_count = new int[profiles.Length];
@@ -822,18 +783,16 @@ public class StarSystemImporter : MonoBehaviour
         manager.profile_visibleLightRatio = new float[dataCount];
         manager.profile_color = new Color[dataCount];
 
-        //代入
 
-        int curIdx = 0; //プロファイルの開始インデックス
+        int curIdx = 0; //開始インデックス
 
         for (int i = 0; i < profiles.Length; i++)
         {
 
-            dataCount = 0; //インデックスを記録するため初期化
+            dataCount = 0;
 
             manager.profile_profileName[i] = profiles[i].name;
 
-            //温度プリセットを読む
             for (int j = 0; j < profiles[i].tempPresets.Length; j++)
             {
 
@@ -846,27 +805,20 @@ public class StarSystemImporter : MonoBehaviour
 
             manager.profile_index[i] = curIdx;
             curIdx += dataCount;
-            //データ数とインデックスを記録
             manager.profile_count[i] = dataCount;
 
 
         }
 
-        //プロファイルごとの見え方(1プロファイル1要素の並列配列)
+        //プロファイルごとに 1 要素の並列配列
         ApplyObserverProfiles();
 
         manager.skyMaterial = skyMaterial;
 
-        //大気
         ApplyAtmosphere();
     }
 
-    /// <summary>
-    /// 塵円盤(すべての星系の diskDatas)のオブジェクトを中心天体の body の子として作り、Manager の *_disk 配列に書き込む。
-    /// 半径・厚さは中心天体の半径に対する倍率(R を 1)にする(スケーリングで変わらない)。メッシュは Unity の単位立方体(±0.5)で、
-    /// ローカルの大きさを (2 外側半径, 2 メッシュの半分の厚さ, 2 外側半径) にする(body の大きさが R なので、円盤の座標は R を 1 とした値になる)。
-    /// メッシュの半分の厚さは、円盤の半分の厚さと外側半径 × diskMeshMinHalfThick の大きい方
-    /// </summary>
+    /// <summary>半径・厚さは中心天体の半径 R を 1 とした倍率(スケーリングで変わらない)</summary>
     private void ApplyDisks()
     {
         var datas = new List<DiskData>();
@@ -942,7 +894,7 @@ public class StarSystemImporter : MonoBehaviour
             GameObject hostBody = isStar ? manager.body_star[h] : manager.body_planet[h];
             double hostRad = isStar ? manager.rad_star[h] : manager.rad_planet[h]; //スケール済み km
 
-            //R(中心天体の半径)に対する倍率。厚さに下限は付けない(真横から見たときに消えるように)
+            //厚さに下限を付けないのは、真横から見たときに消えるようにするため
             float inner = (float)(disk.innerRadius * scale / hostRad);
             float outer = (float)(disk.outerRadius * scale / hostRad);
             float halfThick = Mathf.Max((float)(disk.thickness * 0.5 * scale / hostRad), 0f);
@@ -951,7 +903,7 @@ public class StarSystemImporter : MonoBehaviour
             obj.transform.SetParent(hostBody.transform, false);
             obj.transform.localPosition = Vector3.zero;
             obj.transform.localRotation = Quaternion.identity;
-            //メッシュは円盤より厚くする(横から見たときに細すぎて画素に掛からず消えるのを防ぐ。シェーダーは箱の縦横比を行列から読み、円盤の厚さは shape_disk で渡す)
+            //メッシュを円盤より厚くするのは、横から見て細すぎて画素に掛からず消えるのを防ぐため
             float meshHalf = Mathf.Max(halfThick, outer * diskMeshMinHalfThick);
             obj.transform.localScale = new Vector3(2f * outer, 2f * meshHalf, 2f * outer);
             var mf = obj.AddComponent<MeshFilter>();
@@ -982,7 +934,7 @@ public class StarSystemImporter : MonoBehaviour
         }
     }
 
-    //塵円盤の材質を StEDisk.shader の _MatA0～2 / _MatB0～2 の形にする(未設定なら白・等方散乱・発光なし・昇華しない)
+    //StEDisk.shader の _MatA0～2 / _MatB0～2 と揃える
     private void DiskMaterialVectors(DiskMaterialAsset m, out Vector4 v0, out Vector4 v1, out Vector4 v2)
     {
         if (m == null)
@@ -997,21 +949,13 @@ public class StarSystemImporter : MonoBehaviour
         v2 = new Vector4(m.emissionColor.r, m.emissionColor.g, m.emissionColor.b, m.sublimationFade);
     }
 
-    /// <summary>
-    /// 大気(AtmosphereAsset)の値を StarSystemManager に書き込む。
-    /// 天体ごとの大気：惑星の PlanetData.atmosphere、未設定なら atmosphereOverride。同じ Asset を使う天体は 1 つの大気の番号を共有し、
-    /// Manager の *_atm 配列(吸収層は *_atmLayer に平坦化し、layerIndex_atm・layerCount_atm で区切る)と atmIndex_planet に展開する。
-    /// 実行中は、観測者の天体が変わると Manager の ApplyObsAtmosphere が今の大気を切り替える。
-    /// 今の大気(atm*・absorb*_layer)には、観測者の天体の大気(なければ atmosphereOverride)を書き込む。どれもなければ Manager の今の値のまま。
-    /// 吸収層は空の要素を除いて最大 MAX_ABSORB_LAYER(4)層
-    /// </summary>
+    /// <summary>どの大気もなければ Manager の今の値のまま</summary>
     private void ApplyAtmosphere()
     {
         if (manager == null) { return; }
 
         Undo.RecordObject(manager, "Apply Atmosphere");
 
-        //惑星ごとの大気を決め、使う Asset を重複なしで並べる
         int planetCount = manager.name_planet != null ? manager.name_planet.Length : 0;
         List<AtmosphereAsset> atms = new List<AtmosphereAsset>();
         manager.atmIndex_planet = new int[planetCount];
@@ -1024,7 +968,7 @@ public class StarSystemImporter : MonoBehaviour
             manager.atmIndex_planet[i] = a;
         }
 
-        //宇宙から見た惑星に描く大気(PlanetData.atmosphere を設定した天体だけ。atmosphereOverride は使わない)
+        //宇宙から見た惑星には atmosphereOverride を使わない
         manager.atmIndexBody_planet = new int[planetCount];
         for (int i = 0; i < planetCount; i++)
         {
@@ -1090,7 +1034,7 @@ public class StarSystemImporter : MonoBehaviour
             manager.absorbG_atmLayer[k] = allLayers[k].phaseG;
         }
 
-        //今の大気(観測者の天体の大気。フリーモードなどでは atmosphereOverride)
+        //フリーモードなどでは atmosphereOverride
         AtmosphereAsset current = GetPlanetAtmosphere(manager.GetObsBodyName());
         if (current != null)
         {
@@ -1106,11 +1050,7 @@ public class StarSystemImporter : MonoBehaviour
         ApplyClouds();
     }
 
-    /// <summary>
-    /// 雲(CloudAsset)の値を StarSystemManager に書き込む。惑星の PlanetData.cloud(未設定なら雲なし)。
-    /// 同じ Asset を使う天体は 1 つの雲の番号を共有し、Manager の *_cloud 配列と cloudIndex_planet(-1 は雲なし)に展開する。
-    /// 実行中は、観測者の天体が変わると Manager の ApplyObsCloud が今の雲を切り替える
-    /// </summary>
+    /// <summary>同じ Asset を使う天体は 1 つの雲の番号を共有する</summary>
     private void ApplyClouds()
     {
         if (manager == null) { return; }
@@ -1146,21 +1086,21 @@ public class StarSystemImporter : MonoBehaviour
             {
                 Debug.LogWarning("StE_Importer: 雲 " + cloud.name + " の雲マップがありません(雲マップのない雲は描きません)");
             }
-            //焼き込んだ雲マップ(値・値の 2 乗)があればそれを使い、form_cloud.w = 1 でシェーダーに知らせる(ミップで読んだ範囲のばらつきで閾値の幅を広げる)
+            //form_cloud.w = 1 で焼き込んだ雲マップを使うことをシェーダーに知らせる
             bool isBaked = cloud.map != null && cloud.IsMapBakeUpToDate();
             if (cloud.map != null && !isBaked)
             {
                 Debug.LogWarning("StE_Importer: 雲 " + cloud.name + " の雲マップが焼き込まれていないか古いです。CloudAsset のメニュー「雲マップを焼き込む」で焼いてください(焼くまでは遠く・水平に近い視線で雲が薄くなります)");
             }
 
-            //高さ(下端 < 上端。縁の幅は層の厚さの半分まで)
+            //縁の幅は層の厚さの半分まで
             float bottom = cloud.bottom;
             float top = Mathf.Max(cloud.top, bottom + 0.001f);
             float halfThick = (top - bottom) * 0.5f;
             float softBottom = Mathf.Clamp(cloud.softBottom, 0f, halfThick);
             float softTop = Mathf.Clamp(cloud.softTop, 0f, halfThick);
 
-            //風：北から東回りの向き → ワールドの xz(北はワールドの -z、東は -x。空の地表 GroundUV と同じ向き)、km/h → km/s
+            //北はワールドの -z・東は -x(GroundUV と揃える)、km/h → km/s
             float dir = cloud.windDirection * Mathf.Deg2Rad;
             float speed = cloud.windSpeed / 3600f;
 
@@ -1172,7 +1112,7 @@ public class StarSystemImporter : MonoBehaviour
             manager.light_cloud[c] = new Vector4(Mathf.Clamp01(cloud.isotropicRatio), Mathf.Max(cloud.ambientScale, 0f), Mathf.Max(cloud.maxDistance, 0.001f), Mathf.Max(cloud.shapeSize, 0f));
             manager.wind_cloud[c] = new Vector2(-Mathf.Sin(dir) * speed, -Mathf.Cos(dir) * speed);
             manager.form_cloud[c] = new Vector4(Mathf.Clamp01(cloud.roundness), Mathf.Clamp01(cloud.topNoise), Mathf.Max(cloud.topNoiseSize, 0.001f), isBaked ? 1f : 0f);
-            //縁の侵食(3D ノイズ)：x ノイズの大きさ km(0 で使わない)・y 未使用・z 削る強さ・w 縁に寄せる度合い
+            //x ノイズの大きさ km(0 で使わない)・y 未使用・z 削る強さ・w 縁に寄せる度合い
             manager.detail_cloud[c] = new Vector4(Mathf.Max(cloud.detailNoiseSize, 0f), 0f, Mathf.Clamp01(cloud.detailStrength), Mathf.Max(cloud.erosionEdge, 0f));
         }
         manager.ResetCloudCurrent();
@@ -1181,7 +1121,7 @@ public class StarSystemImporter : MonoBehaviour
         Debug.Log("StE_Importer: 天体ごとの雲を書き込みました(雲 " + cloudCount + " 種類)");
     }
 
-    //惑星の雲(PlanetData.cloud)。未設定・惑星が見つからなければ null
+    //未設定・見つからなければ null
     private CloudAsset GetPlanetCloud(string planetName)
     {
         if (!string.IsNullOrEmpty(planetName) && src != null)
@@ -1194,14 +1134,14 @@ public class StarSystemImporter : MonoBehaviour
         return null;
     }
 
-    //惑星の大気。PlanetData.atmosphere、未設定(または惑星が見つからない)なら atmosphereOverride
+    //未設定・見つからなければ atmosphereOverride
     private AtmosphereAsset GetPlanetAtmosphere(string planetName)
     {
         AtmosphereAsset own = GetPlanetOwnAtmosphere(planetName);
         return own != null ? own : atmosphereOverride;
     }
 
-    //惑星自身の大気(PlanetData.atmosphere)。未設定・惑星が見つからなければ null
+    //未設定・見つからなければ null
     private AtmosphereAsset GetPlanetOwnAtmosphere(string planetName)
     {
         if (!string.IsNullOrEmpty(planetName) && src != null)
@@ -1214,7 +1154,6 @@ public class StarSystemImporter : MonoBehaviour
         return null;
     }
 
-    //LUT がない・古いときに警告する
     private void WarnAtmosphereLUT(AtmosphereAsset atm)
     {
         if (atm.lut == null)
@@ -1227,7 +1166,7 @@ public class StarSystemImporter : MonoBehaviour
         }
     }
 
-    //吸収層(空の要素は除き、最大 MAX_ABSORB_LAYER 層)
+    //空の要素は除く
     private List<AbsorbLayerAsset> GetAbsorbLayers(AtmosphereAsset atm)
     {
         const int MAX_ABSORB_LAYER = 4; //StarSystemManager.MAX_ABSORB_LAYER・シェーダーの #define と揃える
@@ -1248,7 +1187,6 @@ public class StarSystemImporter : MonoBehaviour
         return layers;
     }
 
-    //今の大気(Manager の atm*・absorb*_layer)と、空のマテリアルの _LAYER_SCATTER を書き込む
     private void WriteCurrentAtmosphere(AtmosphereAsset atm)
     {
         manager.isAtmImported = true;
@@ -1263,7 +1201,7 @@ public class StarSystemImporter : MonoBehaviour
         manager.atmLayerScatterBrightness = atm.layerScatterBrightness;
         manager.isUseLayerScatter = atm.isUseLayerScatter;
 
-        //消散層の散乱のキーワードを空のマテリアルに設定する(Manager の isUseLayerScatter と揃える)
+        //Manager の isUseLayerScatter と揃える
         Material sky = skyMaterial != null ? skyMaterial : RenderSettings.skybox;
         if (sky != null)
         {
@@ -1299,13 +1237,6 @@ public class StarSystemImporter : MonoBehaviour
         }
     }
 
-    /// <summary>
-    /// 親天体の名前からタイプとインデックスを検索する。
-    /// </summary>
-    /// <param name="parentName"></param>
-    /// <param name="parentIndex"></param>
-    /// <returns></returns>
-    //入力タイプに応じて周期を秒に換算する
     private double PeriodToSeconds(double value, PeriodType type)
     {
         switch (type)
@@ -1319,23 +1250,21 @@ public class StarSystemImporter : MonoBehaviour
         }
     }
 
-    //表面重力(m/s^2)。質量 kg・半径 km はスケーリング前の値を渡す
+    //m/s^2・質量 kg と半径 km はスケーリング前の値を渡す
     private double CalcSurfaceGravity(double mass, double rad)
     {
         if (rad <= 0) { return 0; }
         return GRAVITY * mass / (rad * rad) * 1000d; //km/s^2 → m/s^2
     }
 
-    //ケプラーの第3法則 T = 2π√(a^3 / G(M+m)) で公転周期(秒)を求める
-    //軌道長半径はscale倍、質量はscale^3倍されているので、スケーリング後の値のまま計算しても周期は変わらない
+    //a は scale 倍・質量は scale^3 倍なので、スケーリング後の値でも周期は変わらない
     private double CalcOrbitalPeriod(Planet planet)
     {
-        //主星が共通重心なら、中の天体の質量の合計
         double parentMass = GetScaledMass(planet.parentType, planet.parentIndex, 0);
         return CalcKeplerPeriod(planet.semiMajorAxis, parentMass + planet.mass, planet.name);
     }
 
-    //ケプラーの第3法則 T = 2π√(a^3 / GM) (aはkm、Mはkg。どちらもスケーリング後の値でよい)。求められなければ0
+    //T = 2π√(a^3 / GM)・a は km、M は kg。求められなければ 0
     private double CalcKeplerPeriod(double semiMajorAxis, double totalMass, string bodyName)
     {
         double a = System.Math.Abs(semiMajorAxis);
@@ -1367,7 +1296,6 @@ public class StarSystemImporter : MonoBehaviour
             return PlanetParentTypes.Planet;
         }
 
-        //共通重心(連星の周りを回る惑星)
         parentIndex = FindBaryIndex(parentName);
 
         if (parentIndex != -1)
@@ -1376,10 +1304,9 @@ public class StarSystemImporter : MonoBehaviour
             return PlanetParentTypes.BaryCenter;
         }
 
-        //見つからなければ、同じ星系の最初の天体にする
+        //見つからなければ同じ星系の最初の天体
         int sys = Mathf.Max(searchSys, 0);
 
-        //恒星があるか判定、なければ惑星を主星に
         if (src.starEnd[sys] > src.starStart[sys])
         {
             parentIndex = src.starStart[sys];
@@ -1426,10 +1353,7 @@ public class StarSystemImporter : MonoBehaviour
 
     }
 
-    /// <summary>
-    /// lightSourceBodyName から lightSourceType(0:恒星 1:惑星) と lightSourceIndex を求める。見つからない天体は光源から除外する。
-    /// </summary>
-    /// <param name="pl">対象の惑星</param>
+    /// <summary>見つからない天体は光源から除外する</summary>
     private void ResolveLightSources(Planet pl)
     {
         var names = new List<string>();
@@ -1456,7 +1380,6 @@ public class StarSystemImporter : MonoBehaviour
                 continue;
             }
 
-            //共通重心なら、中の恒星すべて(重い順)
             idx = FindBaryIndex(bodyName);
             if (idx != -1)
             {
@@ -1478,13 +1401,7 @@ public class StarSystemImporter : MonoBehaviour
         pl.lightSourceIndex = indexes.ToArray();
     }
 
-    /// <summary>
-    /// 光点・光芒のビルボード(prefab)を天体本体の子として作り、MeshRenderer を返す。prefab が未設定なら null。
-    /// 本体と一緒に破棄・非表示になる。位置と大きさはシェーダー側で決めるので、ローカル座標は原点にする。
-    /// </summary>
-    /// <param name="prefab">pointObj または spikeObj</param>
-    /// <param name="body">天体本体</param>
-    /// <param name="suffix">オブジェクト名の末尾("_point" など)</param>
+    /// <summary>prefab が未設定なら null。位置と大きさはシェーダーで決めるのでローカルは原点</summary>
     private MeshRenderer CreateBillboard(GameObject prefab, GameObject body, string suffix)
     {
         if (prefab == null) { return null; }
@@ -1499,21 +1416,14 @@ public class StarSystemImporter : MonoBehaviour
         return mesh;
     }
 
-    /// <summary>
-    /// PSFを使わない天体の回折スパイクに、テクスチャを使わないバリアントのマテリアル(spikeMaterialNoPSF)を割り当てる。
-    /// PSFを使う天体はプレハブのマテリアル(UsePSF を ON にしたもの)のままにする。
-    /// </summary>
+    /// <summary>PSF を使う天体はプレハブのマテリアルのまま</summary>
     private void ApplySpikeMaterial(MeshRenderer spike, bool isUsePSF)
     {
         if (spike == null || isUsePSF || spikeMaterialNoPSF == null) { return; }
         spike.sharedMaterial = spikeMaterialNoPSF;
     }
 
-    /// <summary>
-    /// occluderBodyName から遮蔽する天体(惑星番号)を求める。
-    /// 未設定なら、衛星は主星、惑星は半径が最大の衛星を使う。isUseOcclusion が false なら空にする。
-    /// </summary>
-    /// <param name="pl">対象の惑星</param>
+    /// <summary>未設定なら衛星は主星・惑星は半径が最大の衛星</summary>
     private void ResolveOccluders(Planet pl)
     {
         var indexes = new List<int>();
@@ -1564,17 +1474,12 @@ public class StarSystemImporter : MonoBehaviour
 
     //---------------- 共通重心(連星) ----------------
 
-    /// <summary>
-    /// 共通重心(連星)を読み、中の天体A・Bに重心の周りの軌道を設定する。
-    /// 天体A・Bは元の parentBody と軌道要素を無視して重心を親にする。重心からの軌道長半径は質量比で分け(天体Aは負にして、重心をはさんで天体Bの反対側に置く)、
-    /// 離心率・近点引数は重心の設定を使い、公転周期は天体A・Bの質量の合計と相対軌道長半径からケプラーの第3法則で求める。
-    /// </summary>
+    /// <summary>天体 A は軌道長半径を負にして、重心をはさんで天体 B の反対側に置く</summary>
     private void ReadBaryCenters()
     {
         int count = src.baryCenterDatas.Count;
         barys = new BaryCenter[count];
 
-        //名前・天体A・B・親を解決し、軌道要素を換算する
         for (int i = 0; i < count; i++)
         {
             searchSys = FindSystem(src.baryEnd, i); //天体A・B・親は同じ星系の中から探す
@@ -1599,7 +1504,6 @@ public class StarSystemImporter : MonoBehaviour
                 }
             }
 
-            //親: 別の共通重心に入っていればその重心、そうでなければ parentBody(空なら星系の原点)
             int memberBary = FindBaryOfMember(data.name);
             if (memberBary != -1 && memberBary != i)
             {
@@ -1621,13 +1525,12 @@ public class StarSystemImporter : MonoBehaviour
                 }
             }
 
-            //親の周りの軌道(別の共通重心に入っているときは、後で上書きする)
+            //別の共通重心に入っているときは後で上書きする
             bary.semiMajorAxis = ToKm(data.parentSemiMajorAxis, data.parentSmaInputType) * scale;
             bary.eccentricity = data.parentEccentricity;
             bary.argOfPeri = data.parentArgOfPeri;
             bary.orbitalPeriod = PeriodToSeconds(data.parentOrbitalPeriod, data.parentPeriodInputType);
 
-            //連星の軌道(天体Aと天体Bの相対軌道)
             bary.binarySemiMajorAxis = ToKm(data.relativeSemiMajorAxis, data.smaInputType) * scale;
             bary.binaryEccentricity = data.eccentricity;
             bary.binaryArgOfPeri = data.argOfPeri;
@@ -1636,13 +1539,11 @@ public class StarSystemImporter : MonoBehaviour
         }
         searchSys = -1;
 
-        //質量(天体A・Bの合計。共通重心の入れ子は再帰で合計する)
         foreach (var bary in barys)
         {
             bary.mass = GetScaledMass(PlanetParentTypes.BaryCenter, bary.index, 0);
         }
 
-        //天体A・Bに重心の周りの軌道を設定する
         foreach (var bary in barys)
         {
             double massA = GetScaledMass(bary.memberType[0], bary.memberIndex[0], 0);
@@ -1652,14 +1553,13 @@ public class StarSystemImporter : MonoBehaviour
 
             bary.binaryPeriod = CalcKeplerPeriod(a, total, bary.name);
 
-            //重心からの軌道長半径。天体Aは負にして、重心をはさんで天体Bの反対側に置く
             double smaA = total > 0 ? -a * massB / total : 0;
             double smaB = total > 0 ? a * massA / total : 0;
             SetMemberOrbit(bary, 0, smaA);
             SetMemberOrbit(bary, 1, smaB);
         }
 
-        //親の周りの公転周期が0なら、親と重心の質量から求める(別の共通重心に入っている重心は設定済み)
+        //別の共通重心に入っている重心は設定済み
         foreach (var bary in barys)
         {
             if (bary.parentIndex < 0 || bary.orbitalPeriod > 0 || FindBaryOfMember(bary.name) != -1) { continue; }
@@ -1667,14 +1567,14 @@ public class StarSystemImporter : MonoBehaviour
             bary.orbitalPeriod = CalcKeplerPeriod(bary.semiMajorAxis, parentMass + bary.mass, bary.name);
         }
 
-        //光源とみなす恒星(中の最も重い恒星。恒星がなければ親をたどった先の恒星)
+        //恒星がなければ親をたどった先の恒星
         foreach (var bary in barys)
         {
             bary.rootStar = FindRootStar(PlanetParentTypes.BaryCenter, bary.index, 0);
         }
     }
 
-    //共通重心の天体A(k=0)・天体B(k=1)に、重心の周りの軌道を設定する
+    //k は 0 が天体 A・1 が天体 B
     private void SetMemberOrbit(BaryCenter bary, int k, double semiMajorAxis)
     {
         int idx = bary.memberIndex[k];
@@ -1714,13 +1614,13 @@ public class StarSystemImporter : MonoBehaviour
         }
     }
 
-    //軌道長半径を入力タイプに応じてkmに換算する(スケーリング前)
+    //km・スケーリング前
     private double ToKm(double value, SMAType type)
     {
         return type == SMAType.au ? value * AU : value;
     }
 
-    //天体のスケーリング後の質量(kg)。共通重心は中の天体の合計。見つからなければ0
+    //kg・スケーリング後。見つからなければ 0
     private double GetScaledMass(PlanetParentTypes type, int index, int depth)
     {
         if (index < 0) { return 0; }
@@ -1740,7 +1640,7 @@ public class StarSystemImporter : MonoBehaviour
         return 0;
     }
 
-    //天体名が天体A・Bとして入っている共通重心の番号。入っていなければ -1
+    //入っていなければ -1
     private int FindBaryOfMember(string bodyName)
     {
         if (string.IsNullOrEmpty(bodyName)) { return -1; }
@@ -1752,7 +1652,7 @@ public class StarSystemImporter : MonoBehaviour
         return -1;
     }
 
-    //共通重心の名前から番号を返す。見つからなければ -1
+    //見つからなければ -1
     private int FindBaryIndex(string name)
     {
         if (string.IsNullOrEmpty(name)) { return -1; }
@@ -1764,7 +1664,7 @@ public class StarSystemImporter : MonoBehaviour
         return -1;
     }
 
-    //天体名から、タイプ(恒星・惑星・共通重心)と番号を求める。見つからなければ false
+    //見つからなければ false
     private bool FindBody(string name, out PlanetParentTypes type, out int index)
     {
         type = PlanetParentTypes.Star;
@@ -1786,7 +1686,7 @@ public class StarSystemImporter : MonoBehaviour
         return false;
     }
 
-    //共通重心の中の恒星(入れ子の重心も含む)を、重い順に返す
+    //入れ子の重心も含めて重い順
     private List<int> GetStarsInBary(int baryIndex)
     {
         var result = new List<int>();
@@ -1808,7 +1708,7 @@ public class StarSystemImporter : MonoBehaviour
         }
     }
 
-    //光源とみなす恒星を親をたどって求める。共通重心は中の最も重い恒星(なければさらに親をたどる)。見つからなければ -1
+    //共通重心は中の最も重い恒星。見つからなければ -1
     private int FindRootStar(PlanetParentTypes type, int index, int depth)
     {
         if (index < 0 || depth > stars.Length + planets.Length + barys.Length) { return -1; }
@@ -1826,10 +1726,7 @@ public class StarSystemImporter : MonoBehaviour
         return -1;
     }
 
-    /// <summary>
-    /// lightReferenceBodys が未設定の惑星の光源を、親をたどって決める。
-    /// 恒星に着いたらその恒星、共通重心に着いたら中の恒星すべて(重い順)を光源にする。途中の惑星(衛星から見た主星など)も、上の階層から順に光源に加える。
-    /// </summary>
+    /// <summary>途中の惑星(衛星から見た主星など)も上の階層から順に光源に加える</summary>
     private string[] ResolveDefaultLightSources(Planet pl)
     {
         var starNames = new List<string>();
@@ -1878,10 +1775,7 @@ public class StarSystemImporter : MonoBehaviour
         return starNames.ToArray();
     }
 
-    /// <summary>
-    /// 公転の計算順(親が先)を作り、Manager の orbitOrderType / orbitOrderIndex に入れる。
-    /// 恒星・惑星・共通重心を、星系ごとに、親をたどって深さ優先で並べる(範囲は orbitStart_sys / orbitEnd_sys)。親子関係が循環していれば警告する。
-    /// </summary>
+    /// <summary>親子関係が循環していれば警告する</summary>
     private void BuildOrbitOrder()
     {
         var stateStar = new int[stars.Length]; //0:未訪問 1:訪問中 2:済み
@@ -1944,11 +1838,7 @@ public class StarSystemImporter : MonoBehaviour
         indexes.Add(index);
     }
 
-    /// <summary>
-    /// 観測者プロファイルの見え方(白の基準・感度・暗所視境界・明順応限界・ダイナミックレンジ・瞳孔・順応・測光・プルキンエ現象・残像)を、
-    /// Manager の profile_* の並列配列(プロファイルごとに1要素。番号は currentPresetIndex)に書き込む。
-    /// 瞳孔の形は ObserverProfile.GetSpikeShape で回折スパイクの本数と回転角に変換する(本数0は光条なし)
-    /// </summary>
+    /// <summary>profile_* はプロファイルごとに 1 要素(番号は currentPresetIndex)</summary>
     private void ApplyObserverProfiles()
     {
         int n = profiles.Length;
@@ -2007,7 +1897,7 @@ public class StarSystemImporter : MonoBehaviour
             manager.profile_meteringAngle[i] = p.meteringAngle;
             manager.profile_meteringSourceGain[i] = p.meteringSourceGain;
 
-            //暗所視の色は最大成分を1に正規化する(輝度を掛けて使うので、明るさは変えない)
+            //暗所視の色は輝度を掛けて使うので、正規化しても明るさは変わらない
             Color tint = p.purkinjeTint;
             float tintMax = Mathf.Max(tint.r, Mathf.Max(tint.g, tint.b));
             manager.profile_purkinjeTint[i] = tintMax > 0f ? new Color(tint.r / tintMax, tint.g / tintMax, tint.b / tintMax, 1f) : Color.white;
@@ -2032,7 +1922,6 @@ public class StarSystemImporter : MonoBehaviour
     
 
 
-    // Update is called once per frame
     void Update()
     {
         
