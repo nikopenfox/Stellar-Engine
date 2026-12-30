@@ -6268,7 +6268,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return 1f / (d * d * x * LN10);
     }
 
-    //放射束から照度(lx)への換算の比(環境光は lx で足しているので、合計の比で換算する)
+    //環境光は lx で足しているので、合計の比で換算する
     private float GetLxPerFlux(float flux, float lx)
     {
         return flux > MIN_F ? lx / flux : LX;
@@ -6353,7 +6353,7 @@ public class StarSystemManager : UdonSharpBehaviour
         groundAdaptLx = groundAdaptFlux * lxPerFlux;
         obs_adaptLx = groundAdaptLx;
 
-        //残像(飽和は目に入っている光で判定する。プレビューでは貯めない)
+        //残像の飽和は目に入っている光で判定する(プレビューでは貯めない)
         if (!isInstant)
         {
             float targetLx = (groundTarget + meter) * lxPerFlux;
@@ -6371,7 +6371,6 @@ public class StarSystemManager : UdonSharpBehaviour
             obs_whiteOut = Mathf.Clamp01(Mathf.Log10(groundAdaptLx / obs_photopicLx) / Mathf.Max(whiteOutRange, 0.1f));
         }
 
-        //プルキンエ現象
         obs_scotopic = 0f;
         if (obs_purkinjeStrength > 0f && thresholdLx > 0f && groundAdaptLx < thresholdLx)
         {
@@ -6379,16 +6378,15 @@ public class StarSystemManager : UdonSharpBehaviour
             obs_scotopic = obs_purkinjeStrength * Mathf.Clamp01(decades / obs_purkinjeRange);
         }
 
-        //露出の補正
         obs_exposureCor = 1f;
         if (groundTarget > MIN_F && groundAdaptFlux > MIN_F)
         {
             float cor = (ObsToneScaling(groundAdaptFlux) / groundAdaptFlux) / (LogScaling(groundTarget) / groundTarget);
-            if (cor - cor == 0f) { obs_exposureCor = Mathf.Clamp(cor, 1e-4f, 1e4f); } //NaN・無限大は1のまま
+            if (cor - cor == 0f) { obs_exposureCor = Mathf.Clamp(cor, 1e-4f, 1e4f); } //NaN・無限大は 1 のまま
         }
     }
 
-    //暗所視境界の下で、輝度を保ったまま色を抜いて暗所視の色に寄せる(シェーダーの StE_Purkinje と同じ式)
+    //シェーダーの StE_Purkinje と式を揃える
     private Color ObsPurkinje(Color c)
     {
         if (!(obs_scotopic > 0f)) { return c; }
@@ -6397,10 +6395,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return Color.Lerp(c, s, obs_scotopic);
     }
 
-    /// <summary>
-    /// 観測者の見え方をシェーダーのグローバル変数に渡す(Shaders/StEObserver.cginc。Udon からは _Udon で始まる名前だけ設定できる)。
-    /// 感度 × 残像(_UdonStE_ObsGain)・プルキンエ現象・白に潰し始める明るさ・最終的な明るさの上限・にじみの上限
-    /// </summary>
+    /// <summary>Udon からは _Udon で始まる名前だけ設定できる</summary>
     private void UpdateObserverShaderGlobals()
     {
         if (!obs_isPropInit)
@@ -6427,21 +6422,19 @@ public class StarSystemManager : UdonSharpBehaviour
     }
 
     //---------------- 空光ライトマップ(StE ライトベイク) ----------------
-    //Static オブジェクトの空からの間接光 = (ベイクした SkyLM / 開けた場所の空光) × 今の環境光。
-    //ベイクは scripts/Editor/StESkyLightmapBaker.cs、描画は Shaders/StESkyLightmapStandard.shader
+    //Static の空からの間接光 = (SkyLM / 開けた場所の空光) × 今の環境光
+    //詳細: docs/sky_lightmap_design.md
     public const int SKYLM_OFF = 0;
     public const int SKYLM_MEDIUM = 1; //昼の空だけ
     public const int SKYLM_HIGH = 2; //朝・昼・夕の空を主星の向きで混ぜる
     [HideInInspector] public int skyLM_mode; //SKYLM_*。StESkyLightmapBaker が書き込む
-    [HideInInspector] public Vector3[] skyLM_sunDir; //ベイクしたときの主星の向き(ワールド。0: 朝 1: 昼 2: 夕)。StESkyLightmapBaker が書き込む
-    private Color skyLM_ambient; //今の空の環境光(RenderSettings.ambientSkyColor と同じ値。UpdateAtmosphere で求める)
+    [HideInInspector] public Vector3[] skyLM_sunDir; //ワールド・0 朝 1 昼 2 夕
+    private Color skyLM_ambient; //RenderSettings.ambientSkyColor と同じ値
     private bool skyLM_isPropInit;
     private int skyLMProp_ambient, skyLMProp_weight;
     private bool editor_isQuiet; //エディタのライトベイクから OnValidate を何度も呼ぶ間、確認用のログを出さない
 
-    /// <summary>
-    /// 主星(恒星のライトのうち大気上端の放射束 L_flux が最大のもの)のライト番号。恒星 i のライト番号は i。なければ -1
-    /// </summary>
+    /// <summary>恒星 i のライト番号は i・なければ -1</summary>
     private int GetMainStarLightIndex()
     {
         if (L_flux == null || L_lightVector == null) { return -1; }
@@ -6455,10 +6448,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return best;
     }
 
-    /// <summary>
-    /// 空光ライトマップの値をシェーダーのグローバル変数に渡す(UpdateAtmosphere の環境光の後)。
-    /// _UdonStE_SkyAmbient：今の環境光(rgb。a = 1 で設定済み)、_UdonStE_SkyLMWeight：朝・昼・夕の SkyLM の重み(xyz)
-    /// </summary>
+    /// <summary>_UdonStE_SkyAmbient は a = 1 で設定済み</summary>
     private void UpdateSkyLightmapGlobals()
     {
         if (skyLM_mode <= SKYLM_OFF) { return; }
@@ -6472,10 +6462,8 @@ public class StarSystemManager : UdonSharpBehaviour
         VRCShader.SetGlobalVector(skyLMProp_weight, CalcSkyLMWeight());
     }
 
-    /// <summary>
-    /// 朝・昼・夕の SkyLM の重み。主星の向きの水平成分を、ベイクした朝と夕の向きを結ぶ東西の軸に射影した量 s で、
-    /// 夕 - 昼 - 朝 の間を直線で補間する(ベイクした時刻ではその SkyLM だけになる)。Medium・データがないときは昼だけ
-    /// </summary>
+    /// <summary>Medium・データがないときは昼だけ</summary>
+    //詳細: docs/atmosphere.md 空光ライトマップの重み
     private Vector4 CalcSkyLMWeight()
     {
         Vector4 noon = new Vector4(0f, 1f, 0f, 0f);
@@ -6515,7 +6503,6 @@ public class StarSystemManager : UdonSharpBehaviour
     //---------------- エディタ専用(StESkyLightmapBaker から呼ぶ。Udon にはコンパイルされない) ----------------
     public long Editor_GetSDate() { return sDate; }
 
-    //シミュレーション時刻を変えて、エディタのプレビュー(OnValidate と同じ更新)をやり直す
     public void Editor_SetSDateAndRefresh(long value)
     {
         sDate = value;
@@ -6529,13 +6516,13 @@ public class StarSystemManager : UdonSharpBehaviour
         editor_isQuiet = false;
     }
 
-    //J2000 からの経過秒数(エディタでは sDate をミリ秒として扱う)
+    //エディタでは sDate をミリ秒として扱う
     public double Editor_GetSimSeconds() { return GetSimSeconds(); }
     public long Editor_SecondsToSDate(double sec) { return (long)Math.Round(sec * (sd_res > 0 ? sd_res : 1000L)); }
 
     public string Editor_GetObsBodyName() { return obs_body_name; }
 
-    //主星の向き(ワールド)。なければ zero
+    //なければ zero
     public Vector3 Editor_GetMainStarDir()
     {
         int i = GetMainStarLightIndex();
@@ -6546,11 +6533,8 @@ public class StarSystemManager : UdonSharpBehaviour
     public Light[] Editor_GetLightObjs() { return L_lightObj; }
 #endif
 
-    /// <summary>
-    /// 光源1つ(大気上端の放射束を1とする)が照らす空の明るさの見積もり(輝度の重みの平均)。
-    /// シェーダーの計算を代表点 = 観測者として簡略化したもの(LUT の形・密度の補正・吸収層は省く)。
-    /// 天頂と、光源の方位の地平線の2方向で求め、明るい方を使う(薄明は光源側の地平線が最も明るいため)
-    /// </summary>
+    /// <summary>光源 1 つ(大気上端の放射束を 1)が照らす空の明るさの見積もり</summary>
+    //詳細: docs/atmosphere.md 空・雲の明るさの見積もり
     private float EstimateSkyLuminance(Vector3 lightVec, float mieRatio, float mieG)
     {
         if (lightVec == Vector3.zero) { return 0f; }
@@ -6558,7 +6542,7 @@ public class StarSystemManager : UdonSharpBehaviour
         float cosSun = l.y;
         float density = Mathf.Max(atmOpacity, 0f);
 
-        //影の境目の高さと、それより上にある空気の割合(シェーダーの ShadowHeight と同じ)
+        //シェーダーの ShadowHeight と式を揃える
         float hs = atm_h0;
         if (cosSun < 0f)
         {
@@ -6568,20 +6552,17 @@ public class StarSystemManager : UdonSharpBehaviour
         float litRatio = Mathf.Exp(-Mathf.Min(hs - atm_h0, ATM_MAX_EXPONENT));
         Vector3 sunOptical = atm_tauZ * (density * ChapmanColumn(atm_X, hs, cosSun));
 
-        //天頂(光源との角の cos は cosSun)と、光源の方位の地平線(cos は sin(天頂角))
         float zenith = SkyDirLuminance(atm_colZenith, cosSun, density, sunOptical, litRatio, mieRatio, mieG);
         float cosH = Mathf.Sqrt(Mathf.Clamp01(1f - cosSun * cosSun));
         float horizon = SkyDirLuminance(atm_colHorizon, cosH, density, sunOptical, litRatio, mieRatio, mieG);
 
-        //消散層自身の散乱光(天頂方向)を足す(厚い層が光ったときに空が白く飛ばないように)
+        //厚い層が光ったときに空が白く飛ばないように
         zenith += EstimateLayerScatter(cosSun, density);
 
         return Mathf.Max(zenith, horizon);
     }
 
-    /// <summary>
-    /// 順応量に入れる、空のうち雲に覆われた割合(今の雲の被覆率 × 被覆率の倍率 × ジャンプで弱める分)。雲を描かないときは 0
-    /// </summary>
+    /// <summary>雲を描かないときは 0</summary>
     private float GetCloudAdaptFraction()
     {
         int c = cloud_current;
@@ -6590,11 +6571,8 @@ public class StarSystemManager : UdonSharpBehaviour
         return Mathf.Clamp01(cover_cloud[c].x * coverage) * Mathf.Clamp01(jump_atmFade);
     }
 
-    /// <summary>
-    /// 光源1つ(大気上端の放射束を1とする)が照らす今の雲の明るさの見積もり(EstimateSkyLuminance と同じ単位。輝度の重みの平均)。
-    /// = 雲の明るさの倍率 × アルベド × 観測者の高さでの光源側の透過率(影の境目より上の割合を含む) × (日の当たる側と雲の底の平均)。
-    /// 日の当たる側は位相関数を全方向で平均した 1、雲の底はシェーダーの散乱して届く光 2 cos × T_d(T_d = 1 / (1 + 0.75 (1 - ωg) τ)。CLOUD_DIFFUSE_K・GAIN と揃える)
-    /// </summary>
+    /// <summary>EstimateSkyLuminance と同じ単位</summary>
+    //詳細: docs/atmosphere.md 空・雲の明るさの見積もり
     private float EstimateCloudLuminance(Vector3 lightVec)
     {
         int c = cloud_current;
@@ -6603,7 +6581,6 @@ public class StarSystemManager : UdonSharpBehaviour
         float cosSun = l.y;
         float density = Mathf.Max(atmOpacity, 0f);
 
-        //影の境目の高さと透過率(EstimateSkyLuminance と同じ)
         float hs = atm_h0;
         if (cosSun < 0f)
         {
@@ -6627,11 +6604,8 @@ public class StarSystemManager : UdonSharpBehaviour
         return cloudBrightness * albedoLum * TransmittanceLuminance(sunTrans) * litRatio * shade;
     }
 
-    /// <summary>
-    /// 光源1つ(大気上端の放射束を1とする)が照らす空から、雲が受ける環境光の色(RGB、EstimateSkyLuminance と同じ単位)。
-    /// 上の半球の空の平均(天頂と、光源から方位が 90° 離れた地平線の平均)× 半球から受ける分の 0.5
-    /// (等方に散乱する雲が上の半球の一様な空から受ける光は、空の輝度の半分。太陽側の地平線は空の中で最も明るいので使わない)
-    /// </summary>
+    /// <summary>RGB・EstimateSkyLuminance と同じ単位</summary>
+    //詳細: docs/atmosphere.md 空・雲の明るさの見積もり
     private Vector3 EstimateSkyAmbientColor(Vector3 lightVec, float mieRatio, float mieG)
     {
         if (lightVec == Vector3.zero) { return Vector3.zero; }
@@ -6639,7 +6613,6 @@ public class StarSystemManager : UdonSharpBehaviour
         float cosSun = l.y;
         float density = Mathf.Max(atmOpacity, 0f);
 
-        //影の境目の高さと、それより上にある空気の割合(EstimateSkyLuminance と同じ)
         float hs = atm_h0;
         if (cosSun < 0f)
         {
@@ -6654,21 +6627,16 @@ public class StarSystemManager : UdonSharpBehaviour
         return (zenith + side) * 0.25f;
     }
 
-    /// <summary>
-    /// 1方向(上向き・地平線の視線。代表点は観測者)の空の明るさ。輝度の重みの平均
-    /// = (1 - e^(-視線の光学的厚さ)) × ((1 - Mie比) × Rayleigh の位相 × Rayleigh の透過率 + Mie比 × Mie の位相 × Mie の透過率)
-    /// Rayleigh の透過率はシェーダーの RayleighTransmittance の上向きの場合(後半だけ)と同じく視線上で積分したもの
-    /// (上空ほど空気が薄く赤化が弱いので、観測者の位置の透過率より明るい)。Mie は観測者(影の境目)の高さでの透過率 × litRatio
-    /// </summary>
+    /// <summary>代表点は観測者・輝度の重みの平均</summary>
+    //詳細: docs/atmosphere.md 空・雲の明るさの見積もり
     private float SkyDirLuminance(float viewColumn, float cosTheta, float density, Vector3 sunOptical, float litRatio, float mieRatio, float mieG)
     {
         return TransmittanceLuminance(SkyDirColor(viewColumn, cosTheta, density, sunOptical, litRatio, mieRatio, mieG));
     }
 
-    //SkyDirLuminance の色(RGB)
     private Vector3 SkyDirColor(float viewColumn, float cosTheta, float density, Vector3 sunOptical, float litRatio, float mieRatio, float mieG)
     {
-        //位相関数(シェーダーの PhaseRayleigh / PhaseMie と同じ。等方散乱を1とした値)
+        //シェーダーの PhaseRayleigh / PhaseMie と揃える(等方散乱を 1)
         float phaseR = (1f - mieRatio) * 0.75f * (1f + cosTheta * cosTheta);
         float phaseM = mieRatio * (1f - mieG * mieG) / Mathf.Pow(Mathf.Max(1f + mieG * mieG - 2f * mieG * cosTheta, 1e-4f), 1.5f);
 
@@ -6680,23 +6648,22 @@ public class StarSystemManager : UdonSharpBehaviour
         return scat;
     }
 
-    //SkyDirLuminance の1色分。a：視線の光学的厚さ、b：光源方向の光学的厚さ(影の境目の高さ)、us：影の境目より上にある空気の割合
+    //a 視線の光学的厚さ・b 光源方向の光学的厚さ・us 影の境目より上の割合
     private float SkyChannel(float a, float b, float us, float phaseR, float phaseM)
     {
-        float amount = 1f - Mathf.Exp(-Mathf.Min(a, ATM_MAX_EXPONENT)); //散乱の量
+        float amount = 1f - Mathf.Exp(-Mathf.Min(a, ATM_MAX_EXPONENT));
 
-        //Rayleigh：シェーダーの RayleighTransmittance(c = 0, xp = 0)。後半 x ∈ [a(1 - us), a] で太陽側が b → 0 と変わる
+        //シェーダーの RayleighTransmittance(c = 0, xp = 0)
         float usSafe = Mathf.Max(us, 1e-6f);
         float x0 = Mathf.Clamp(a - us * a, 0f, a);
         float transR = SegmentScatterF(x0, a, b * ((a - x0) / Mathf.Max(a, 1e-6f)) / usSafe, 0f) / Mathf.Max(amount, 1e-6f);
 
-        //Mie：観測者(影の境目)の高さでの透過率
         float transM = Mathf.Exp(-Mathf.Min(b, ATM_MAX_EXPONENT)) * us;
 
         return amount * (phaseR * transR + phaseM * transM);
     }
 
-    //シェーダーの SegmentScatter の1色分。∫ e^(-x - s(x)) dx(x ∈ [x0, x1]、s は s0 → s1 と線形)
+    //シェーダーの SegmentScatter の 1 色分
     private float SegmentScatterF(float x0, float x1, float s0, float s1)
     {
         float L = Mathf.Max(x1 - x0, 0f);
@@ -6711,7 +6678,6 @@ public class StarSystemManager : UdonSharpBehaviour
 
     public void UpdateStarMap()
     {
-        //starMapMat.SetFloat("_brightness");
         starMap.transform.rotation = view_surfaceQUnity;
 
         float atmCor;
@@ -6725,13 +6691,12 @@ public class StarSystemManager : UdonSharpBehaviour
             atmCor = 0;
         }
 
-        //星空は地表の照度(天空光を含む。薄明の空で星が明るく出ないように)で決める(intensityAll は順応量を使うので、ここでは使わない)
+        //薄明の空で星が明るく出ないよう天空光込みの照度で決める(intensityAll は使わない)
         starMapMat.SetFloat("_brightness", 1 * LogScaling(GetIlluminanceFlux()) * atmCor);
         starMapMat.SetVector("_LightVector", currentLightVec);
 
-        //大気の透過率(シェーダーが視線ごとに空と同じ Chapman で求め、地面・見えない底に当たる視線は0にする)
-        //x 地面(固体表面のない天体は見えない底)の半径 / H、y 観測者の高さ / H(その面から)、z 密度、w 大気があれば1
-        //tauZ はその面から天頂方向の光学的厚さ(UpdateAtmParams で基準面・底を反映済み)。吸収層は含めない
+        //地面・見えない底に当たる視線は 0。吸収層は含めない
+        //x 地面の半径 / H・y 観測者の高さ / H・z 密度・w 大気があれば 1
         if (atm_isValid)
         {
             starMapMat.SetVector("_StarAtm", jump_isSpace ? Vector4.zero : new Vector4(atm_X, atm_h0, Mathf.Max(atmOpacity, 0f), 1f));
@@ -6745,13 +6710,10 @@ public class StarSystemManager : UdonSharpBehaviour
         starMap.SetPropertyBlock(starMapMat);
     }
 
-    //雲に空のマテリアルから写すプロパティ(大気・吸収層・光源・観測者の高さ・明るさ。UpdateStEAtmosphere が空に設定した後の値)
+    //UpdateStEAtmosphere が空に設定した後の値を写す
     private string[] cloudProp_skyFloat, cloudProp_skyVector;
 
-    /// <summary>
-    /// 観測者のいる天体の雲(Importer が書き込んだ天体ごとの雲)を今の雲にする。
-    /// 雲のない天体・フリーモード(bodyIndex = -1)・再インポート前(配列がない)は雲なし
-    /// </summary>
+    /// <summary>雲のない天体・フリーモード・配列がなければ雲なし</summary>
     private void ApplyObsCloud(int bodyIndex)
     {
         cloud_current = -1;
@@ -6767,23 +6729,19 @@ public class StarSystemManager : UdonSharpBehaviour
         cloud_modePrev = -1;
         ApplyObsCloud(obs_body_index);
 #if !COMPILER_UDONSHARP && UNITY_EDITOR
-        //エディタ：Importer の処理(isUpdate・isUpdateAtmosphere)が終わってから、方向テクスチャを今の条件で一度に描く
+        //エディタ：Importer の処理が終わってから方向テクスチャを一度に描く
         UnityEditor.EditorApplication.delayCall -= Editor_RenderCloudDirFull;
         UnityEditor.EditorApplication.delayCall += Editor_RenderCloudDirFull;
 #endif
     }
 
 #if !COMPILER_UDONSHARP && UNITY_EDITOR
-    /// <summary>
-    /// エディタ：雲の方向テクスチャを、4 × 4 の格子の間引きを待たずに全テクセル一度に描く(Importer の雲の書き込みの後に呼ぶ)。
-    /// プレビューを更新(Editor_Refresh)して雲の値をグローバル変数に設定してから、計算側のマテリアルの 2 番目のパス(Full)で蓄積側の 2 つのバッファに描く。
-    /// エディタでは Update が動かず番が進まないので、これがないと 16 分の 1 のテクセルしか新しくならない
-    /// </summary>
+    /// <summary>エディタでは Update が動かず番が進まないので、全テクセルを一度に描く</summary>
     public void Editor_RenderCloudDirFull()
     {
         if (this == null) { return; }
         Editor_Refresh();
-        //OnValidate は isLightUpdate が OFF だと雲を更新しないので、ここで更新する(空のマテリアルの今の値を写し、雲の値をグローバル変数に設定する)
+        //OnValidate は isLightUpdate が OFF だと雲を更新しないので、ここで更新する
         UpdateCloud();
         if (!isUseCloudDirTex || cloudDirComputeTex == null || cloudDirAccumTex == null)
         {
