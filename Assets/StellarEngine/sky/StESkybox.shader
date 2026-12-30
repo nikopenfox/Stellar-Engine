@@ -2,9 +2,9 @@ Shader "StellarEngine/StESkybox"
 {
     Properties
     {
-        _LightVector("Light Vector", Vector) = (0,0,0,0) //最も明るい光源(このシェーダーでは未使用)
+        _LightVector("Light Vector", Vector) = (0,0,0,0) //このシェーダーでは未使用
 
-        //複数光源(StarSystemManager.MAX_LIGHT_SOURCE と数を揃える) Weightは各光源の構成比
+        //複数光源(StarSystemManager.MAX_LIGHT_SOURCE と数を揃える)。Weight は構成比
         _LightCount("Light Count", float) = 1
         _LightVector0("Light Vector 0", Vector) = (0,0,0,0)
         _LightVector1("Light Vector 1", Vector) = (0,0,0,0)
@@ -48,7 +48,6 @@ Shader "StellarEngine/StESkybox"
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
-            // make fog work
             #pragma multi_compile_fog
 
             #include "UnityCG.cginc"
@@ -100,7 +99,7 @@ Shader "StellarEngine/StESkybox"
             fixed4 _LightColor0, _LightColor1, _LightColor2, _LightColor3;
             float _LightWeight0, _LightWeight1, _LightWeight2, _LightWeight3;
 
-            //k番目の光源の方向・色・構成比を取得する。使わない光源ならfalse
+            //使わない光源なら false
             bool GetLightSource(int k, out float3 lightDir, out fixed4 lightCol, out float weight)
             {
                 float4 v = _LightVector0;
@@ -124,7 +123,6 @@ Shader "StellarEngine/StESkybox"
 
                 o.vertex = UnityObjectToClipPos(v.vertex);
                 o.uv = TRANSFORM_TEX(v.uv, _Day);
-                //UNITY_TRANSFER_FOG(o,o.vertex);
                 o.worldNormal = UnityObjectToWorldNormal(v.normal);
                 float3 worldPos =  mul(unity_ObjectToWorld, v.vertex).xyz;
                 o.worldPos = worldPos;
@@ -136,14 +134,13 @@ Shader "StellarEngine/StESkybox"
 
             fixed4 frag (v2f i) : SV_Target
             {
-                //太陽の方向を明るくする(散乱)
 
                 float3 zeroVec = float3(0,0,0);
                 float3 worldUpDir = float3(0,1,0);
 
-                float3 normal = normalize(i.worldNormal); //空の座標
-                float3 skyPos = normalize(i.worldPos); //空の座標
-                float3 cameraPos = normalize(_WorldSpaceCameraPos); //カメラ位置
+                float3 normal = normalize(i.worldNormal);
+                float3 skyPos = normalize(i.worldPos);
+                float3 cameraPos = normalize(_WorldSpaceCameraPos);
                 float3 skyDir;
                 float dotHorizon;
 
@@ -153,26 +150,26 @@ Shader "StellarEngine/StESkybox"
                 dotHorizon = clamp( abs( dot(worldUpDir, skyDir) - 1), 0, 1 );
                 dotHorizon = dotHorizon * dotHorizon;
 
-                //光源ごとの散乱を、構成比(weight)で重み付けして足し合わせる
+                //光源ごとの散乱を構成比で重み付けして足し合わせる
                 float forwardScatterStrength = 0; //前方散乱
-                fixed4 forwardScatterLight = 0; //前方散乱 × 光源色
-                fixed4 forwardScatterWeakLight = 0; //弱い前方散乱 × 光源色
+                fixed4 forwardScatterLight = 0;
+                fixed4 forwardScatterWeakLight = 0;
                 float horizonReyleigh = 0, horizonReyleighBack = 0;
 
                 [unroll]
                 for (int k = 0; k < MAX_LIGHT_SOURCE; k++)
                 {
-                    float3 sunDir; //太陽の方向
+                    float3 sunDir;
                     fixed4 lightCol;
                     float weight;
                     if (!GetLightSource(k, sunDir, lightCol, weight)) { continue; }
 
-                    fixed horizonStrength = min(1, abs(sunDir.y - 1) * abs(sunDir.y - 1));   //地平線強度
+                    fixed horizonStrength = min(1, abs(sunDir.y - 1) * abs(sunDir.y - 1));
 
                     float fwd = max(0, dot(skyDir, sunDir));
                     float back = max(0, dot(skyDir, -sunDir));
 
-                    fwd = fwd * fwd * fwd * _fwdScatterMultiplier * lerp(1, 0.2, sunDir.y); //2乗して太陽の方向のみ明るく
+                    fwd = fwd * fwd * fwd * _fwdScatterMultiplier * lerp(1, 0.2, sunDir.y);
                     float fwdWeak = max(0, dot(skyDir, sunDir));
                     back = max(back * back * back - 0.75, 0);
 
@@ -185,18 +182,15 @@ Shader "StellarEngine/StESkybox"
                     horizonReyleighBack += dotHorizon * back * horizonStrength * weight;
                 }
 
-                //ライト色を密度で計算
                 float lightColor = lerp(float4(1,1,1,1), float4(0,0,0,0), _opacity);
 
                 horizonDirectivity = lerp(clamp(dotHorizon * _exposure, 0, 1), 1, _exposure * _exposure);
                 
 
-                // sample the texture
                 fixed4 dayCol = lerp(float4(1,1,1,1), tex2D(_Day, i.uv) * horizonDirectivity, _dayBlend) + (forwardScatterStrength *  (clamp(_haze, 0, 1.6) / _fwdScatterMultiplier) * _fwdScatterColorDay);
                 fixed4 twilightCol = tex2D(_Twilight, i.uv) + (forwardScatterStrength  * _fwdScatterColor);
                 fixed4 nightCol = tex2D(_Night, i.uv);
 
-                //fixed3 exposureBlend = (1,1,1) * _exposure;
 
                 fixed4 backScatter = _fwdScatterColor * horizonReyleighBack * _Brightness;
                 fixed4 multiScatter = _LightColor * _Brightness * (_opacity * 0.2);
