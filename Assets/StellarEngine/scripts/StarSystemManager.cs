@@ -5088,8 +5088,8 @@ public class StarSystemManager : UdonSharpBehaviour
     public const int CLOUD_MODE_OFF = 0;
     public const int CLOUD_MODE_2D = 1;
     public const int CLOUD_MODE_VOLUME = 2;
-    private const float CLOUD_DIFFUSE_K = 0.75f; //雲の中を散乱しながら抜ける光の割合の係数(StECloud.shader の CLOUD_DIFFUSE_K と揃える)
-    private const int CLOUD_STEPS_MIN = 2; //シェーダーのレイマーチのサンプル数の範囲(シェーダーの CLOUD_MAX_STEPS と揃える)
+    private const float CLOUD_DIFFUSE_K = 0.75f; //StECloud.shader の CLOUD_DIFFUSE_K と揃える
+    private const int CLOUD_STEPS_MIN = 2; //シェーダーの CLOUD_MAX_STEPS と揃える
     private const int CLOUD_STEPS_MAX = 10;
     [Header("雲")]
     [Tooltip("天球の子の内向きの球・マテリアルは StECloud")] public MeshRenderer cloudMesh;
@@ -5122,12 +5122,12 @@ public class StarSystemManager : UdonSharpBehaviour
     private int cloud_modePrev = -1; //マテリアルのキーワードに最後に設定した描き方(描き方 × 2 + 方向テクスチャを使うなら 1)
 
     [Header("雲の方向テクスチャ(ボリューメトリックの負荷対策)")]
-    [SerializeField, Tooltip("ボリューメトリックの雲を画面の画素ごとではなく、方向テクスチャ(CustomRenderTexture)に 4 × 4 の格子の 1 点ずつ間引いて描き(16 フレームで全体を更新)、空の雲はそれを向きから読むだけにする。画面の解像度・VR・向きによらず軽いが、4K の画面よりは柔らかく、時間を速く進めると雲の動きが格子状にずれることがある。計算側・蓄積側の CustomRenderTexture がなければ使わない")] private bool isUseCloudDirTex = false;
-    [SerializeField, Tooltip("計算側の CustomRenderTexture(シェーダー StellarEngine/StECloudDirCompute。蓄積側の 1/4 の大きさ)")] private CustomRenderTexture cloudDirComputeTex;
-    [SerializeField, Tooltip("蓄積側の CustomRenderTexture(シェーダー StellarEngine/StECloudDirAccum、Double Buffered。例 4096 × 1024)")] private CustomRenderTexture cloudDirAccumTex;
-    [SerializeField, Tooltip("蓄積側に 1 つ前の番を渡す(Unity が蓄積側を計算側より先に更新するとき用。雲が 4 × 4 の格子状に崩れるなら ON にする)")] private bool isCloudDirPhaseLag = false;
+    [SerializeField, Tooltip("16 フレームで全体を更新・時間を速く進めると格子状にずれる")] private bool isUseCloudDirTex = false;
+    [SerializeField, Tooltip("StECloudDirCompute・蓄積側の 1/4 の大きさ")] private CustomRenderTexture cloudDirComputeTex;
+    [SerializeField, Tooltip("StECloudDirAccum・Double Buffered")] private CustomRenderTexture cloudDirAccumTex;
+    [SerializeField, Tooltip("雲が 4 × 4 の格子状に崩れるなら ON")] private bool isCloudDirPhaseLag = false;
     private bool cloudDir_isActive; //方向テクスチャで描いているか(Update が番を進める)
-    private bool cloudDir_isRealtime; //CustomRenderTexture を Realtime にしているか
+    private bool cloudDir_isRealtime;
     private bool cloud_isDirGlobal; //雲の値をグローバル変数にも設定するか(UpdateCloud の中だけ)
     private int cloudDir_phase;
     private int cloudDirProp_phase = -1;
@@ -5143,15 +5143,15 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField] private float starLimitDim = 0.005f;
     [SerializeField] private float starAttenuationDim = 0.0001f;
 
-    private float starBrt = 0.001f; //星のベース輝度(計算用)
+    private float starBrt = 0.001f;
 
     [Header("デバッグ")]
     [SerializeField] public bool debug_toggleStar2;
     [SerializeField] Scrollbar debug_tempSc, debug_lumSc;
     [SerializeField] TextMeshProUGUI debug_tempTx, debug_lumBolTx, debug_lxTx, debug_VL_Tx;
     public float debug_temp = 1f, debug_lum = 1f;
-    private double debug_baseTemp, debug_baseLum; //温度・光度コントロールを始める前の恒星0番の温度(K)・光度(元の値に戻すため)
-    private bool debug_isTempLumApplied; //温度・光度コントロールで恒星0番の値を書き換えているか
+    private double debug_baseTemp, debug_baseLum; //元の値に戻すため
+    private bool debug_isTempLumApplied;
 
     private float debug_tempMin = 0f, debug_tempMax = 99999f;
     private float debug_lumMin = 0f, debug_lumMax = 1f;
@@ -5162,11 +5162,7 @@ public class StarSystemManager : UdonSharpBehaviour
         debug_toggleStar2 = !debug_toggleStar2;
     }
 
-    /// <summary>
-    /// 温度・光度コントロール(isTempLumControl): デバッグ UI のスライダーで恒星0番の温度 teff_star[0] と光度 lum[0] を書き換える。
-    /// 天体の更新の前に呼ぶので、恒星の色・明るさ・光点、惑星の照らされ方・光源の色、ライト・空のすべてに反映される。
-    /// 光度は始める前の光度に対する倍率。OFF にすると元の値に戻す。
-    /// </summary>
+    /// <summary>天体の更新の前に呼ぶ。光度は始める前の光度に対する倍率</summary>
     private void ApplyTempLumControl()
     {
         if (name_star == null || name_star.Length == 0 || teff_star == null || lum == null || teff_star.Length == 0 || lum.Length == 0) { return; }
@@ -5204,7 +5200,6 @@ public class StarSystemManager : UdonSharpBehaviour
         }
         else
         {
-            //fluxBol[1] = 0.00003f;
         }
 
     }
@@ -5213,10 +5208,9 @@ public class StarSystemManager : UdonSharpBehaviour
     private void LightInit()
     {
 
-        //Light Moduleの初期化
 
-        int lightNum = 0; //ライトの数
-        int currentLightIdx = 0; //現在追加しているライトの番号
+        int lightNum = 0;
+        int currentLightIdx = 0;
 
         starLight = starLightLx / LX;
         lightPollution = lightPollutionLx / LX;
@@ -5270,8 +5264,6 @@ public class StarSystemManager : UdonSharpBehaviour
         L_lx_surface = new float[lightNum];
         L_teff = new float[lightNum];
 
-        //ライトを取得して代入
-        //恒星
         for (int i = 0; i < name_star.Length; i++)
         {
             //Debug.Log(i);
@@ -5283,7 +5275,6 @@ public class StarSystemManager : UdonSharpBehaviour
 
             currentLightIdx++;
         }
-        //惑星
         for (int i = 0; i < name_planet.Length; i++)
         {
             if (isUseLight[i])
@@ -5304,7 +5295,6 @@ public class StarSystemManager : UdonSharpBehaviour
         BuildActiveLights();
     }
 
-    //ライト-惑星関係表に追加するメソッド
     private void LightRelationAdd(int addValue)
     {
         if (planetLightRelationIdx == null)
@@ -5317,7 +5307,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
         
 
-        planetLightRelationIdx = new int[tmp.Length + 1]; //追加
+        planetLightRelationIdx = new int[tmp.Length + 1];
 
         for (int i = 0; i < tmpLength; i++)
         {
@@ -5331,7 +5321,6 @@ public class StarSystemManager : UdonSharpBehaviour
 
     private void AtmosphereInit()
     {
-        //skyMaterialBlock = new MaterialPropertyBlock();
     }
 
     private void CloudInit()
@@ -5343,10 +5332,9 @@ public class StarSystemManager : UdonSharpBehaviour
     {
         starMapMat = new MaterialPropertyBlock();
         float starBrtR = starLimitBright / LX;
-        starBrt = LogScaling(starBrtR);//星マップのベース
+        starBrt = LogScaling(starBrtR);
         //Debug.Log("starbrt:" + starBrt);
 
-        //各明るさパラメータがstarBrtの何倍か求める
         float sl_b, sl_m, sl_d, sa_b, sa_m, sa_d;
         sl_b = LogScaling(starBrtR);
         sl_m = LogScaling(starLimitMid * starBrtR);
@@ -5368,7 +5356,6 @@ public class StarSystemManager : UdonSharpBehaviour
         starMap.SetPropertyBlock(starMapMat);
     }
 
-    //レイリー散乱の減衰結果を取得する
     private Color GetReyleighColor(float airmass, float strength)
     {
         var r = Mathf.Exp(TAU_R * airmass * strength);
@@ -5379,7 +5366,6 @@ public class StarSystemManager : UdonSharpBehaviour
         return NormalizeRGB(rey);
     }
 
-    //閾値以下を線形に暗くするメソッド
     private float GetBelow(float lx)
     {
         return lx / thresholdLx;
@@ -5392,12 +5378,8 @@ public class StarSystemManager : UdonSharpBehaviour
 
     
 
-    /// <summary>
-    /// エディタ(OnValidate)での空のプレビュー用。UpdateLight のうち、空(UpdateAtmosphere / UpdateStEAtmosphere)に必要な値だけを求める:
-    /// 光源の向き L_lightVector、恒星の可視光の放射束 L_flux、赤化前の色 L_lightColor_top、地表の全光量 fluxAllSurface(_lx)、順応量(CalcSkyLightEff)。
-    /// UpdateStar / UpdatePlanet の後に呼ぶ(L_teff・L_fluxBol・L_flux_surface・惑星の L_flux はそちらで求める)。
-    /// Light の Transform(LookAt)・色・強さ、天体メッシュのマテリアルは変えない(シーンを書き換えないため)。計算は UpdateLight と揃える
-    /// </summary>
+    /// <summary>エディタの空のプレビュー用。シーンを書き換えないため Light とメッシュは変えない</summary>
+    //UpdateStar / UpdatePlanet の後に呼ぶ。計算は UpdateLight と揃える
     private void UpdateSkyPreview()
     {
         if (L_lightObj == null || L_flux == null || L_lightVector == null || cSphere == null) { return; }
@@ -5440,18 +5422,16 @@ public class StarSystemManager : UdonSharpBehaviour
 
     private void UpdateLight()
     {
-        float fx = 0f, fxLight = 0f, fxSurf = 0f; //総フラックス
+        float fx = 0f, fxLight = 0f, fxSurf = 0f;
 
 
 
         for (int ai = 0; ai < L_activeCount; ai++)
         {
             int i = L_active[ai]; //現在の星系のライトだけ
-            //光源の向きは位置から求める(Light の向き(LookAt)と色は、点いているライトだけ後のループで設定する)
+            //Light の向きと色は、点いているライトだけ後のループで設定する
             L_lightVector[i] = Vector3.Normalize(L_lightObj[i].transform.position - cSphere.transform.position);
 
-            //恒星のとき
-            //マテリアルの色更新
             if (i < planetLightStartIdx)
             {
                 L_lightMesh_star[i].GetPropertyBlock(L_matBlock_star[i]);
@@ -5462,16 +5442,14 @@ public class StarSystemManager : UdonSharpBehaviour
                 L_lightColor_top[i] = col;
                 L_matBlock_star[i].SetColor("_emissive", col * rey);
 
-                //可視光フラックス計算
                 L_flux[i] = L_fluxBol[i] * TempToFlux(profile_teff, profile_visibleLightRatio, profile_count[currentPresetIndex], profile_index[currentPresetIndex], L_teff[i]);
-                //L_absLum_v[i] = L_absLum[i] * TempToFlux(profile_teff, profile_visibleLightRatio, profile_count[currentPresetIndex], profile_index[currentPresetIndex], L_teff[i]); ;
                 appMagn_star[i] = CalcVisMagnitude(L_flux[i]);
 
 
             }
             else
             {              
-                var pi = planetLightRelationIdx[i]; //惑星ライトのインデックス
+                var pi = planetLightRelationIdx[i];
                 
                 var rey = GetAtmReddening(L_airmass[i], L_transmittance[i]);
                 Color baseCol = ColorScaling(L_lightColorBase[i] * rey);
@@ -5484,9 +5462,7 @@ public class StarSystemManager : UdonSharpBehaviour
                     Color col = ColorScaling(Color.white * rey);
                     L_matBlock_planet[pi].SetColor("_Color", col * rey);
                 }
-                //L_lightMesh_planet[pi].GetPropertyBlock(L_matBlock_planet[pi]);
 
-                //L_matBlock_planet
             }
             //安全弁: 異常値の光源は0にして、合計(fluxAll*)と全光源の比が壊れないようにする
             L_flux[i] = SanitizeFlux(L_flux[i], i, "L_flux");
@@ -5513,11 +5489,9 @@ public class StarSystemManager : UdonSharpBehaviour
         fluxAllSurface_lx = fxSurf * LX + ambient;
 
         //順応量。空(StEAtmosphere)と共通で、地表の全光量に空の明るさ(天空光)を足したもの
-        //isUseSkyAdaptGround が OFF・StEAtmosphere を使わないときは従来どおり地表の全光量(skyDiffuseFlux = 0)
+        //isUseSkyAdaptGround が OFF・StEAtmosphere を使わないときは skyDiffuseFlux = 0
         CalcSkyLightEff();
-        //観測者の順応(測光・順応の速さ・残像)。groundAdaptFlux / groundAdaptLx と空の順応量を決める
         UpdateObserverAdapt();
-        //感度 × 残像による低下を掛け、明順応限界を超えたら対数圧縮をやめて線形に明るくする
         intensityAll = intensityBase * obs_gain * ObsToneScaling(groundAdaptFlux);
 
         for (int ai = 0; ai < L_activeCount; ai++)
@@ -5555,11 +5529,10 @@ public class StarSystemManager : UdonSharpBehaviour
                 L_fluxRatio[i] = 0;
             }
 
-            //寄与度の低い光源はワールドライトを切る(リアルタイムライトの描画負荷を減らす)
-            //天体メッシュ・惑星シェーダー・空の光源計算はこのライトのenabledに依存しない
-            //しきい値付近で点滅しないよう、点いているライトは lightCullRatio × LIGHT_CULL_HYSTERESIS を下回るまで消さない
+            //天体メッシュ・惑星シェーダー・空の光源計算はライトの enabled に依存しない
+            //点滅しないよう、点いているライトは lightCullRatio × LIGHT_CULL_HYSTERESIS を下回るまで消さない
             float cullRatio = L_lightObj[i].enabled ? lightCullRatio * LIGHT_CULL_HYSTERESIS : lightCullRatio;
-            //惑星ライトも寄与度で間引く(NaN は従来どおり、恒星は消す側・惑星は点ける側に倒す)
+            //NaN は恒星は消す側・惑星は点ける側に倒す
             bool isLightActive = i >= planetLightStartIdx ? !(L_fluxRatio_surface[i] < cullRatio) : L_fluxRatio_surface[i] >= cullRatio;
             //地表の照度が LIGHT_CULL_LX 未満のライトも切る(暗所視境界の下で減衰しているので、切っても明るさが跳ねにくい。同じヒステリシス)
             float cullLx = L_lightObj[i].enabled ? LIGHT_CULL_LX * LIGHT_CULL_HYSTERESIS : LIGHT_CULL_LX;
@@ -5576,18 +5549,15 @@ public class StarSystemManager : UdonSharpBehaviour
                 //順応量に対する割合(地上の全光量に対する寄与度 L_fluxRatio_surface は、ライトの間引きや天体メッシュのためにそのまま残す)
                 float adaptRatio = groundAdaptFlux > 0f ? L_flux_surface[i] / groundAdaptFlux : 0f;
                 float lightIntensity = intensityAll * adaptRatio * belowCor * L_exposureness[i];
-                if (lightIntensityMax > 0f && lightIntensity > lightIntensityMax) { lightIntensity = lightIntensityMax; } //最終的な明るさの上限
+                if (lightIntensityMax > 0f && lightIntensity > lightIntensityMax) { lightIntensity = lightIntensityMax; }
                 L_lightObj[i].intensity = lightIntensity;
             }
 
 
-            //ブロック取得
-            //恒星のとき
             if (i < planetLightStartIdx)
             {
                 
 
-                //観測者の露出の補正(順応の遅れ・測光・明順応限界)も掛ける
                 SetDiskExposure(diskExposure_star, i, LogScaling(CalcDynamicRangeRatio(L_fluxRatio_surface[i])) * belowCor * obs_exposureCor);
 
                 L_matBlock_star[i].SetFloat("_intensity", sunBrightness * LogScaling(L_surfaceBrightness[i]) *
@@ -5603,7 +5573,7 @@ public class StarSystemManager : UdonSharpBehaviour
             }
             else
             {
-                var pi = planetLightRelationIdx[i]; //惑星ライトのインデックス
+                var pi = planetLightRelationIdx[i];
 
                 //光点の段の惑星はメッシュを描かないので、メッシュのブロックは設定しない(段が上がると次のライトの更新で設定される)
                 //塵円盤の露出(惑星の _brightness2 と同じダイナミックレンジ・下限の補正。メッシュを飛ばす段でも求める)
@@ -5623,24 +5593,20 @@ public class StarSystemManager : UdonSharpBehaviour
 
         }
 
-        //平均ライト色を取得
         L_meanLightColor = Color.white;
         for (int ai = 0; ai < L_activeCount; ai++)
         {
             int i = L_active[ai];
             float lightThreshold = 1e-30f;
-            //明るさゼロならスキップ
             if (L_fluxRatio_surface[i] < lightThreshold) { continue; }
             L_meanLightColor = Color.Lerp(L_meanLightColor, L_lightColor[i], L_fluxRatio_surface[i]);
 
 
         }
 
-        //観測者の見え方をシェーダーに渡す(感度・プルキンエ現象・白への飽和・明るさの上限・にじみの上限)
         UpdateObserverShaderGlobals();
     }
 
-    //惑星 pi が光点の段で、メッシュのブロックの設定を飛ばすか
     private bool IsPlanetMeshSkipped(int pi)
     {
         return bodyTier != null && pi >= 0 && pi < bodyTier.Length && bodyTier[pi] != BODY_TIER_FULL;
@@ -5648,12 +5614,10 @@ public class StarSystemManager : UdonSharpBehaviour
 
     private void UpdateAtmosphere()
     {
-        //Tintを初期化
         atmColorTint = Color.white;
         var belowCor = 1f;
         float brightestFlux = 0;
         int brightestLight = 0;
-        //各ライトの色を取り出し、合成する
         for (int ai = 0; ai < L_activeCount; ai++)
         {
             int i = L_active[ai];
@@ -5666,7 +5630,6 @@ public class StarSystemManager : UdonSharpBehaviour
 
             atmColorTint += L_lightColor[i] * L_fluxRatio_surface[i] * belowCor;
 
-            //最も明るいライトを検索
             if (brightestFlux < L_flux_surface[i])
             {
                 brightestLight = i;
@@ -5686,9 +5649,9 @@ public class StarSystemManager : UdonSharpBehaviour
         //環境光は、今の光量 × 順応したゲイン(明順応限界より上は線形) × 感度。順応が追いついていれば ObsToneScaling(adaptFlux) と同じ
         float ambFlux = isUseSkyAdaptGround ? skyAdaptFlux : fluxAllSurface; //今の光量(測光の重みを含まない)
         float ambScaled = (groundAdaptFlux > 0f && ambFlux > 0f) ? ObsToneScaling(adaptFlux) * (ambFlux / adaptFlux) : scaledFlux;
-        var brightnessCor = ambScaled * obs_gain * LogScaling(ambLightBrightness) * LogScaling(Mathf.Clamp01(atmOpacity * atmOpacity)) * jump_atmFade; //明るさ補正(ジャンプで大気の外に出ると 0)
+        var brightnessCor = ambScaled * obs_gain * LogScaling(ambLightBrightness) * LogScaling(Mathf.Clamp01(atmOpacity * atmOpacity)) * jump_atmFade; //ジャンプで大気の外に出ると 0
 
-        //環境光の色を変える(暗所視境界の下では色が抜けて青みがかる)
+        //暗所視境界の下では色が抜けて青みがかる
 
         skyLM_ambient = ObsPurkinje(L_ambColorBase_sky * atmColorTint * brightnessCor);
         RenderSettings.ambientSkyColor = skyLM_ambient;
@@ -5711,7 +5674,6 @@ public class StarSystemManager : UdonSharpBehaviour
             return; 
         }
 
-        //大気
         belowCor = GetBelowT(fluxAllSurface_lx, thresholdLx * 15);
         float skyBrightness = skyLightBase * scaledFlux * Mathf.Clamp01(belowCor);
         RenderSettings.skybox.SetVector("_LightVector", currentLightVec);
@@ -5730,10 +5692,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
     }
 
-    /// <summary>
-    /// 空(StESkybox)に複数光源を渡す。地表での放射束が大きい順に最大 MAX_LIGHT_SOURCE 個のライトを選び、
-    /// 選んだライトの中での構成比を影響度(_LightWeight)にする。
-    /// </summary>
+    /// <summary>StESkybox 用。地表での放射束の大きい順に最大 MAX_LIGHT_SOURCE 個を選ぶ</summary>
     private void SetSkyLightSources()
     {
         //プロパティ名(毎回の文字列連結を避けるため初回だけ作る)
@@ -5751,7 +5710,6 @@ public class StarSystemManager : UdonSharpBehaviour
         }
         if (skyLightIdx == null) { skyLightIdx = new int[MAX_LIGHT_SOURCE]; }
 
-        //放射束の大きい順にライトを選ぶ
         int count = 0;
         float totalFlux = 0f;
         for (int k = 0; k < MAX_LIGHT_SOURCE; k++)
@@ -5814,12 +5772,8 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 空(StEAtmosphere)に光源と大気密度を渡す。空への寄与の見積もり(L_flux × EstimateSkyLuminance)の大きい順に最大 MAX_LIGHT_SOURCE 個のライトを選び、
-    /// 最も大きいものの skyLightCullRatio 倍未満は使わない(地平線の下の光源も上空の空気を照らすので候補にする)。強さ(_LightIntensity)は選んだライトの大気上端の放射束の構成比、
-    /// 色は大気による赤化の前の色 L_lightColor_top(赤化と減衰はシェーダーが計算する)。
-    /// 全体の明るさ(_Brightness)は skyLightBase × CalcSkyExposure(地上と同じ相対ライティング。光源どうしの比は変えない)
-    /// </summary>
+    /// <summary>地平線の下の光源も上空の空気を照らすので候補にする</summary>
+    //色は赤化前の L_lightColor_top(赤化と減衰はシェーダーが計算する)
     private void UpdateStEAtmosphere()
     {
         Material sky = RenderSettings.skybox;
@@ -5843,7 +5797,7 @@ public class StarSystemManager : UdonSharpBehaviour
             }
         }
         if (skyLightIdx == null) { skyLightIdx = new int[MAX_LIGHT_SOURCE]; }
-        //空への寄与の見積もりは UpdateLight で求めている(エディタの OnValidate では UpdateLight より先に呼ばれるので、未計算ならここで求める)
+        //エディタの OnValidate では UpdateLight より先に呼ばれるので、未計算ならここで求める
         if (skyLightEff == null || skyLightEff.Length != L_lightObj.Length) { CalcSkyLightEff(); }
 
         //空への寄与の大きい順に選ぶ。最も大きいライトの skyLightCullRatio 倍未満は使わない
@@ -5916,10 +5870,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 観測者のいる天体の地表のテクスチャ(Importer が書き込んだ groundTex_planet)を空のマテリアルに設定する。
-    /// テクスチャのない天体・フリーモードでは地表を描かない(_GroundEnable = 0)。再インポート前(配列がない)はマテリアルの値のまま
-    /// </summary>
+    /// <summary>テクスチャのない天体・フリーモードでは描かない。配列がなければマテリアルの値のまま</summary>
     private void ApplyObsGround(int bodyIndex)
     {
         ApplyObsCloud(bodyIndex); //雲も地表と同じ時に切り替える
@@ -5942,12 +5893,7 @@ public class StarSystemManager : UdonSharpBehaviour
         sky.SetFloat("_GroundEnable", tex != null ? 1f : 0f);
     }
 
-    /// <summary>
-    /// 観測者のいる天体の大気(Importer が書き込んだ天体ごとの大気)を、今の大気の値(atm*・absorb*_layer)に写す。
-    /// 大気の番号が変わったときだけ写す。フリーモード・大気のない天体・再インポート前(配列がない)は今の大気のまま。
-    /// isResetDensity なら大気密度 atmOpacity を大気の初期値にする(最初に写すときは、インスペクタ・同期の値を保つため変えない)。
-    /// 空のマテリアルのキーワード _LAYER_SCATTER も isUseLayerScatter に合わせる
-    /// </summary>
+    /// <summary>大気の番号が変わったときだけ写す。最初はインスペクタ・同期の値を保つため密度を変えない</summary>
     private void ApplyObsAtmosphere(int bodyIndex, bool isResetDensity)
     {
         if (atmIndex_planet == null || bodyIndex < 0 || bodyIndex >= atmIndex_planet.Length) { return; }
