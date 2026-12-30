@@ -10,16 +10,14 @@ using static ObserverProfile;
 
 public class SESystemTest : UdonSharpBehaviour
 {
-    //private float scaledAU = 10f;
     private float LX = 218340.61f; //可視光フラックス1が何ルクスに相当するか
-    [SerializeField, Tooltip("見える照度の下限")] float thresholdLx;
+    [SerializeField, Tooltip("lx・見える照度の下限")] float thresholdLx;
 
     [SerializeField] float intensityBase, intensityAll;
     [SerializeField] float sunBrightness;
     [SerializeField, Range(-3.0f, 1.0f)] float dynamicRange;
     [SerializeField] float fluxAll;
     [Header("光源テスト")]
-    //[SerializeField] CelestialBodyLight[] lights = new CelestialBodyLight[0];
     [SerializeField] Light[] lightObj = new Light[0];
     [SerializeField] Material[] lightMat = new Material[0];
     [SerializeField] Vector3[] lightPos;
@@ -48,7 +46,7 @@ public class SESystemTest : UdonSharpBehaviour
 
     [Header("大気")]
     [Header("環境光")]
-    [SerializeField,Tooltip("大気機能を使う？")]private bool isUseAtmosphere;
+    [SerializeField] private bool isUseAtmosphere;
     [SerializeField] private float ambLightBrightness;
     public Color ambColorBase_sky;
     public Color ambColorBase_equator, ambColorBase_ground;
@@ -143,7 +141,7 @@ public class SESystemTest : UdonSharpBehaviour
 
     private void UpdateLight()
     {
-        var fx = 0f; //総フラックス
+        var fx = 0f;
 
         
 
@@ -156,7 +154,6 @@ public class SESystemTest : UdonSharpBehaviour
             lightMat[i].SetColor("_emissive", TempToColor(profile_teff, profile_color, profile_count[currentPresetIndex], profile_index[currentPresetIndex], teff[i], 1.0f));
             
 
-            //可視光フラックス計算
             flux[i] = fluxBol[i] * TempToFlux(profile_teff, profile_visibleLightRatio, profile_count[currentPresetIndex], profile_index[currentPresetIndex], teff[i]);
             lx[i] = flux[i] * LX;
             fx += flux[i];
@@ -196,9 +193,7 @@ public class SESystemTest : UdonSharpBehaviour
 
     private void UpdateAtmosphere()
     {
-        //Tintを初期化
         atmColorTint = Color.white;
-        //各ライトの色を取り出し、合成する
         for (int i = 0; i < lightObj.Length; i++)
         {
             var belowCor = 1f;
@@ -215,9 +210,8 @@ public class SESystemTest : UdonSharpBehaviour
         }
 
 
-        var brightnessCor = LogScaling(fluxAll) * ambLightBrightness; //明るさ補正
+        var brightnessCor = LogScaling(fluxAll) * ambLightBrightness;
 
-        //環境光の色を変える
         RenderSettings.ambientSkyColor = ambColorBase_sky * atmColorTint * brightnessCor;
         RenderSettings.ambientEquatorColor = ambColorBase_equator * atmColorTint * brightnessCor;
         RenderSettings.ambientGroundColor = ambColorBase_ground * atmColorTint * brightnessCor;
@@ -237,48 +231,48 @@ public class SESystemTest : UdonSharpBehaviour
         }
     }
 
-    public Color TempToColor(float[] profTeff, Color[] profColor, int profCount, int profIndex, float teff, float intensity) //温度を色に変換
+    public Color TempToColor(float[] profTeff, Color[] profColor, int profCount, int profIndex, float teff, float intensity)
     {
         Color returnColor = new Color(0, 0, 0, 1);
-        float lerpFactor; //補間係数
+        float lerpFactor;
         //Debug.Log(presets[0].teff);
         for (int i = 1 + profIndex; i < profCount + profIndex; i++)
         {
 
             //Debug.Log(presets[i].teff);
 
-            if (teff < profTeff[i]) //どの区間にあるか一つずつ走査する
+            if (teff < profTeff[i])
             {
-                lerpFactor = Mathf.InverseLerp(profTeff[i - 1], profTeff[i], teff); //現在の区間の温度とその先の温度から補間係数を計算
-                returnColor = Color.Lerp(profColor[i - 1], profColor[i], lerpFactor); //色を線形補間
+                lerpFactor = Mathf.InverseLerp(profTeff[i - 1], profTeff[i], teff);
+                returnColor = Color.Lerp(profColor[i - 1], profColor[i], lerpFactor);
                 //Debug.Log("temp : " + teff + " color : " + returnColor);
                 //Debug.Log("indextemp" + presets[i].teff + "lerpF : " + lerpFactor);
                 
                 return returnColor * intensity;
             }
         }
-        returnColor = profColor[profColor.Length - 1]; //どこにも入らなかったら最後の温度より上 = 最後の色を代入
+        returnColor = profColor[profColor.Length - 1]; //最後の温度より上
         return returnColor * intensity;
     }
 
-    public float TempToFlux(float[] profTeff, float[] profVL, int profCount, int profIndex, float teff) //温度を色に変換
+    public float TempToFlux(float[] profTeff, float[] profVL, int profCount, int profIndex, float teff)
     {
-        float returnCor; //倍率
-        float lerpFactor; //補間係数
+        float returnCor;
+        float lerpFactor;
         //Debug.Log(presets[0].teff);
         for (int i = 1 + profIndex; i < profCount + profIndex; i++)
         {
 
             //Debug.Log(presets[i].teff);
 
-            if (teff < profTeff[i]) //どの区間にあるか一つずつ走査する
+            if (teff < profTeff[i])
             {
-                lerpFactor = Mathf.InverseLerp(profTeff[i - 1], profTeff[i], teff); //現在の区間の温度とその先の温度から補間係数を計算
+                lerpFactor = Mathf.InverseLerp(profTeff[i - 1], profTeff[i], teff);
                 returnCor = Mathf.Lerp(profVL[i - 1], profVL[i], lerpFactor);
                 return returnCor;
             }
         }
-        returnCor = profVL[profVL.Length - 1]; //どこにも入らなかったら最後の温度より上 = 最後の色を代入
+        returnCor = profVL[profVL.Length - 1]; //最後の温度より上
         return returnCor;
     }
 }

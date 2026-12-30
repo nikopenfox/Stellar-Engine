@@ -7,10 +7,8 @@ public class SESystemTestImporter : MonoBehaviour
     [SerializeField] private ObserverProfile[] profiles;
     [SerializeField] private SESystemTest seTest;
 
-    // Start is called before the first frame update
     void OnValidate()
     {
-        //プロファイル初期化
 
         seTest.profile_profileName = new string[profiles.Length];
         seTest.profile_count = new int[profiles.Length];
@@ -28,18 +26,16 @@ public class SESystemTestImporter : MonoBehaviour
         seTest.profile_visibleLightRatio = new float[dataCount];
         seTest.profile_color = new Color[dataCount];
 
-        //代入
 
         int curIdx = 0; //プロファイルの開始インデックス
 
         for (int i = 0; i < profiles.Length; i++)
         {
             
-            dataCount = 0; //インデックスを記録するため初期化
+            dataCount = 0;
 
             seTest.profile_profileName[i] = profiles[i].name;
 
-            //温度プリセットを読む
             for (int j = 0; j < profiles[i].tempPresets.Length; j++)
             {
                 
@@ -52,14 +48,12 @@ public class SESystemTestImporter : MonoBehaviour
 
             seTest.profile_index[i] = curIdx;
             curIdx += dataCount;
-            //データ数とインデックスを記録
             seTest.profile_count[i] = dataCount;
             
 
         }
     }
 
-    // Update is called once per frame
     void Update()
     {
         
