@@ -7004,9 +7004,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
     public long GetJ2000Seconds(double unixSeconds)
     {
-        // UnixエポックとJ2000の差（秒）
-        // Unix: 1970/01/01 00:00 UTC
-        // J2000: 2000/01/01 12:00 UTC
+        //Unix: 1970/01/01 00:00 UTC・J2000: 2000/01/01 12:00 UTC の差(秒)
         long j2000Seconds = (long)unixSeconds - 946728000L;
         return j2000Seconds;
     }
