@@ -3,39 +3,34 @@
 using UnityEditor;
 #endif
 
-/// <summary>
-/// 塵円盤(惑星の環・星周円盤・降着円盤など)の定義。エディタ専用のデータ定義で、ランタイムでは参照しない。
-/// StarSystemAsset の diskDatas で中心天体に紐付け、Importer が円盤のオブジェクトを作って StarSystemManager の *_disk 配列に書き込む。
-/// 描画は StEDisk.shader。LUT1 はそのまま実行時にも使い(鉛直方向の分布)、LUT1・LUT2 から焼き込んだ LUT(bakedLUT)を 2D 描画などに使う。
-/// 焼き込みはインスペクタの右上のメニュー「LUT を焼き込む」。焼き込んだ LUT はこの Asset のサブアセットとして保存する
-/// </summary>
+/// <summary>塵円盤 1 つ分(エディタ専用。ランタイムでは参照しない)</summary>
 [CreateAssetMenu(fileName = "Disk", menuName = "StellarEngine/Disk")]
 public class DiskAsset : ScriptableObject
 {
     [Header("LUT")]
-    [Tooltip("LUT1(円盤の光学的・物理的パラメータ)。U: 左が外側・右が内側。V: 下が中心面、上端が V 軸 1 の高さ(円盤は中心面に対して面対称)。A: 光学的厚さの密度(A > 0 の画素が円盤のある所)。RGB: アルベド(色)。Wrap Mode は Clamp を推奨")]
+    [Tooltip("形式は docs/disk.md・Wrap Mode は Clamp")]
     public Texture2D lut1;
-    [Tooltip("LUT2(円盤の拡張パラメータ。1 行でよい。複数行なら中央の行を使う)。U は LUT1 と同じ。R: 温度(最低温度〜最高温度)。G: 材質 A の係数。B: 材質 B の係数(G・B は割合として正規化する)。sRGB を OFF にして取り込む")]
+    [Tooltip("形式は docs/disk.md・sRGB は OFF")]
     public Texture2D lut2;
 
     [Header("形")]
-    [Tooltip("内側半径(km)")] public double innerRadius = 74500; //km
-    [Tooltip("外側半径(km)")] public double outerRadius = 140220; //km
-    [Tooltip("V 軸 1 に当たる厚さ(km)。上下を合わせた全体の厚さで、中心面からの高さはその半分")] public double thickness = 100; //km
-    [Tooltip("光学的厚さの倍率。A = 1 で V 軸の全体を埋めた柱の、鉛直方向の光学的厚さ(上下の合計)")] public float opticalDepthScale = 1f;
+    [Tooltip("km")] public double innerRadius = 74500; //km
+    [Tooltip("km")] public double outerRadius = 140220; //km
+    [Tooltip("km・V 軸 1 に当たる上下を合わせた厚さ")] public double thickness = 100; //km
+    [Tooltip("A = 1 で V の全体を埋めた柱の鉛直の τ")] public float opticalDepthScale = 1f;
 
     [Header("色・温度")]
-    [ColorUsage(false, true), Tooltip("円盤の明るさ(散乱光・熱放射・輝線の合計)に掛ける色")] public Color tint = Color.white;
-    [Tooltip("円盤の最低温度(K)。LUT2 の R = 0")] public float temperatureMin = 50f; //K
-    [Tooltip("円盤の最高温度(K)。LUT2 の R = 1")] public float temperatureMax = 150f; //K
+    [ColorUsage(false, true), Tooltip("散乱光・熱放射・輝線に掛ける色")] public Color tint = Color.white;
+    [Tooltip("K・LUT2 の R = 0")] public float temperatureMin = 50f; //K
+    [Tooltip("K・LUT2 の R = 1")] public float temperatureMax = 150f; //K
 
     [Header("材質(LUT2 の G・B の割合で混ぜる)")]
-    [Tooltip("材質 A(LUT2 の G)。未設定なら白・等方散乱・発光なし・昇華しない材質として扱う")] public DiskMaterialAsset materialA;
-    [Tooltip("材質 B(LUT2 の B)。未設定なら白・等方散乱・発光なし・昇華しない材質として扱う")] public DiskMaterialAsset materialB;
+    [Tooltip("LUT2 の G・未設定なら白い等方散乱の材質")] public DiskMaterialAsset materialA;
+    [Tooltip("LUT2 の B・未設定なら白い等方散乱の材質")] public DiskMaterialAsset materialB;
 
     [Header("焼き込み")]
-    [Range(16, 1024), Tooltip("焼き込む LUT の幅(U の分割数)")] public int bakedWidth = 256;
-    [Tooltip("焼き込んだ LUT(このアセットのサブアセット、幅 × (2 + 64) 行)。1 行目: RGB 柱のアルベド(密度で重み付けした平均)・A 柱の光学的厚さ(倍率を掛ける前)。2 行目: R 温度(0〜1)・G 材質 A の割合・B 材質 B の割合・A 円盤の上端の高さ(V)。3 行目以降: R 鉛直方向の累積(A を中心面から V まで積分した値。V = 0〜1 を 64 行で等間隔。V = 1 で 1 行目の A と同じ)")]
+    [Range(16, 1024), Tooltip("U の分割数")] public int bakedWidth = 256;
+    [Tooltip("右上のメニュー「LUT を焼き込む」で作る")]
     public Texture2D bakedLUT;
 
     //焼き込んだときの値(LUT が今の値と揃っているかの確認用)
@@ -44,10 +39,9 @@ public class DiskAsset : ScriptableObject
     [SerializeField, HideInInspector] private int baked_width;
     [SerializeField, HideInInspector] private int baked_version;
 
-    //焼き込みの形式の版(形式を変えたら上げる。古い版の LUT は焼き直しを促す)
-    //2: 鉛直方向の累積の行を追加
+    //焼き込みの形式を変えたら上げる(古い版の LUT は焼き直しを促される)
     private const int BAKE_VERSION = 2;
-    //鉛直方向の累積(A を中心面から V まで積分した値)の行数(V = 0〜1 を等間隔)
+    //詳細: docs/disk.md 焼き込んだ LUT の形式
     private const int CUM_ROWS = 64;
 
 #if UNITY_EDITOR
@@ -81,7 +75,6 @@ public class DiskAsset : ScriptableObject
             return;
         }
 
-        //LUT1: 列(U)ごとに鉛直方向の分布をまとめる
         int w1 = lut1.width, h1 = lut1.height;
         Color[] p1 = ReadLinear(lut1, w1, h1);
         float[] colTau = new float[w1];
@@ -99,7 +92,7 @@ public class DiskAsset : ScriptableObject
             {
                 Color c = p1[y * w1 + x];
                 float aPos = Mathf.Max(c.a, 0f);
-                cum[y + 1] = cum[y] + aPos / h1; //行の下端から上端まで A を積分した値(V の単位)
+                cum[y + 1] = cum[y] + aPos / h1; //V の単位
                 if (c.a > 0f)
                 {
                     sumA += c.a;
@@ -107,20 +100,20 @@ public class DiskAsset : ScriptableObject
                     top = (y + 1f) / h1;
                 }
             }
-            //累積を V = k / (CUM_ROWS - 1) で読む(行の中では A が一様なので直線で補間する)
+            //行の中では A が一様なので直線で補間する
             for (int k = 0; k < CUM_ROWS; k++)
             {
                 float f = (float)k / (CUM_ROWS - 1) * h1;
                 int j = Mathf.Min(Mathf.FloorToInt(f), h1 - 1);
                 colCum[k][x] = Mathf.Lerp(cum[j], cum[j + 1], f - j);
             }
-            //柱の光学的厚さ(倍率を掛ける前) = V 方向の A の平均(A = 1 で全体を埋めると 1)
+            //倍率を掛ける前(A = 1 で全体を埋めると 1)
             colTau[x] = sumA / h1;
             colAlb[x] = sumA > 0f ? new Color(r / sumA, g / sumA, b / sumA, 1f) : Color.white;
             colTop[x] = top;
         }
 
-        //LUT2: 中央の行を使う(データなので sRGB なら元の値に戻す)
+        //LUT2 はデータなので sRGB なら元の値に戻す
         int w2 = 1;
         Color[] row2 = null;
         if (lut2 != null)
@@ -173,7 +166,7 @@ public class DiskAsset : ScriptableObject
 
         if (bakedLUT != null && AssetDatabase.GetAssetPath(bakedLUT) == path)
         {
-            EditorUtility.CopySerialized(tex, bakedLUT); //参照を保つため上書きする
+            EditorUtility.CopySerialized(tex, bakedLUT); //参照を保つため
             DestroyImmediate(tex);
             EditorUtility.SetDirty(bakedLUT);
         }
@@ -196,7 +189,7 @@ public class DiskAsset : ScriptableObject
         Debug.Log("StE_DiskAsset: LUT を焼き込みました (" + name + ", 幅 " + width + ")");
     }
 
-    //テクスチャを線形の値で読む(読み込み不可のテクスチャも読めるよう、RenderTexture に描いてから読む。sRGB の色は線形に変換される)
+    //読み込み不可のテクスチャも読めるよう RenderTexture を通す(sRGB の色は線形になる)
     private static Color[] ReadLinear(Texture2D src, int w, int h)
     {
         RenderTexture rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
@@ -219,7 +212,7 @@ public class DiskAsset : ScriptableObject
         return imp != null && imp.sRGBTexture;
     }
 
-    //1 行の値を u(0〜1、画素の中心で値が一致)で線形補間する
+    //u は 0〜1・画素の中心で値が一致
     private static float SampleRow(float[] row, float u)
     {
         float fx = Mathf.Clamp(u * row.Length - 0.5f, 0f, row.Length - 1);
