@@ -15,17 +15,17 @@ using System;
 [UdonBehaviourSyncMode(BehaviourSyncMode.Manual)]
 public class StarSystemManager : UdonSharpBehaviour
 {
-    private const float MIN_F = 1e-30f;　//floatの最小値を入れたいときの値
-    private const int BASEQUEUE = 2510; //最近傍天体のRenderQueue。遠い天体ほど1ずつ増やす(近い天体が先に深度を書き込み、奥の天体を隠す)
-    private const float BASEDEPTH = 0.00001f; //最遠天体の深度値(深度は1が最近傍、0が最遠)
+    private const float MIN_F = 1e-30f;
+    private const int BASEQUEUE = 2510; //遠い天体ほど 1 ずつ増やす(近い天体が先に深度を書き込んで奥を隠すため)
+    private const float BASEDEPTH = 0.00001f; //最遠の天体の深度(1 が最近傍、0 が最遠)
     private const float BASEDEPTH_INC = 0.0000015f; //描画順が1つ近くなるごとに足す深度値
     private const float MIN_DIAMETER_DEG = 1e-9f; //CalcExposurenessで0除算を避けるための視直径(度)の下限
     private const float PHOTOCENTER_COEF = 0.4244132f; //4/(3π)。位相角αのとき、照らされた部分の重心は中心から 角半径 × この値 × (1 - cosα) だけ光源側にある
     private const float SUN_DIAMETER_ARCMIN = 31.97f; //1AUから見た太陽の視直径(分角)。表面輝度の等級の基準
-    private const float ATM_DEPTH_RATIO = 0.5f; //大気パスの表側を本体より手前、裏側を奥にずらす量(BASEDEPTH_INC に対する割合。1未満にして隣の天体との間に収める)
-    public const int MAX_LIGHT_SOURCE = 4; //惑星シェーダーに渡せる光源の最大数(シェーダー側のスロット数と揃える)
+    private const float ATM_DEPTH_RATIO = 0.5f; //BASEDEPTH_INC に対する割合。1 未満にして隣の天体との間に収める
+    public const int MAX_LIGHT_SOURCE = 4; //シェーダーの MAX_LIGHT_SOURCE と揃える
     private const int KEPLER_ITERATION = 20; //ケプラー方程式の反復回数の上限
-    private const double TIDAL_LOCK_OFFSET = 90.0; //潮汐固定時、経度0で主星が天頂に来るためのヨーイングのずれ(度)
+    private const double TIDAL_LOCK_OFFSET = 90.0; //度・経度 0 で主星が天頂に来るためのずれ
 
     public double scale, scaledAU;
     public double distUnity;
@@ -35,95 +35,94 @@ public class StarSystemManager : UdonSharpBehaviour
     [HideInInspector] public GameObject cSphere;
     [Header("設定")]
     [SerializeField] private bool isRealTimeMode;
-    [SerializeField, Range(0f, 10f), Tooltip("視直径(分角)がこれ以下の天体はメッシュを描画しない (0で常に描画)")] private float meshCullDiameter = 1f;
-    [SerializeField, Tooltip("地平線より下の天体を隠す(シェーダーで画素ごとに隠し、完全に沈んだ天体はメッシュを描かない)。地平線は空(StEAtmosphere)の地面で、観測者が高いほど下がる")] private bool isUseHorizonMask = true;
-    [SerializeField] private float updateInterval, lightUpdateInterval; //何秒ごとに更新するか
+    [SerializeField, Range(0f, 10f), Tooltip("分角・0 で常に描画")] private float meshCullDiameter = 1f;
+    [SerializeField] private bool isUseHorizonMask = true;
+    [SerializeField] private float updateInterval, lightUpdateInterval; //秒
     private float time, L_time;
 
     [Header("負荷分散")]
-    [SerializeField, Tooltip("ON: ライト・大気・雲・星空の更新を、天体の更新の次の FixedUpdate に回す(同じフレームに重ねずピークを下げる。ライトは天体より1ステップ遅れる)")] private bool isStaggerLightTick = true;
-    private bool isLightTickPending; //次の FixedUpdate でライトの更新を行う
-    [SerializeField, Tooltip("ON: メッシュを描かない大きさ(視直径が meshCullDiameter 以下)の惑星の測光(明るさ・食・大気減光・光点)を、天体の更新がない FixedUpdate に数個ずつ順番に行う。位置は毎回求める")] private bool isUsePointRoundRobin = true;
-    [SerializeField, Range(1, 16), Tooltip("ラウンドロビンで1回の FixedUpdate に測光する光点の惑星の数")] private int pointBodiesPerFrame = 2;
-    [SerializeField, Tooltip("超低頻度処理(フル更新から光点の段に下げる判定)の間隔(秒)")] private float slowTickInterval = 2f;
+    [SerializeField, Tooltip("ON でライトは天体より 1 ステップ遅れる(ピークを下げる)")] private bool isStaggerLightTick = true;
+    private bool isLightTickPending;
+    [SerializeField, Tooltip("メッシュを描かない惑星の測光を数個ずつ分けて行う")] private bool isUsePointRoundRobin = true;
+    [SerializeField, Range(1, 16)] private int pointBodiesPerFrame = 2;
+    [SerializeField, Tooltip("秒・光点の段に下げる判定の間隔")] private float slowTickInterval = 2f;
     private float slowTickTime;
-    [SerializeField, Min(0f), Tooltip("光点の段の惑星を測光する周期(秒)。周期ごとに各惑星を1回ずつ、天体の更新がない FixedUpdate に分けて測光する(0 なら天体の更新ごと)")] private float pointUpdateInterval = 0.2f;
+    [SerializeField, Min(0f), Tooltip("秒・0 なら天体の更新ごと")] private float pointUpdateInterval = 0.2f;
     private float pointCycleTime;
-    private int pointRemaining; //今の周期で、まだ測光していない光点の段の惑星の数
-    private int pointCursor; //ラウンドロビンの次の惑星番号
-    private int[] bodyTier; //惑星の更新の段(BODY_TIER_FULL: 毎回 / BODY_TIER_POINT: 測光はラウンドロビン)
-    private bool[] isForceFull_planet; //常にフル更新にする惑星(RebuildForceFull)
-    private Vector4[] phaseDir_planet; //光点の中心のずらし(UpdatePlanetPhoto の値。光点の段で回折スパイクの向きを求め直すのに使う)
+    private int pointRemaining;
+    private int pointCursor;
+    private int[] bodyTier;
+    private bool[] isForceFull_planet;
+    private Vector4[] phaseDir_planet; //光点の段で回折スパイクの向きを求め直すのに使う
     private const int BODY_TIER_FULL = 0;
     private const int BODY_TIER_POINT = 1;
-    [SerializeField, Range(0f, 0.1f), Tooltip("ライトを持つ惑星は、地上の全光量に対する寄与度がこれ未満のときだけ光点の段にする(L_* の更新が少し遅れてよい弱いライト)。これの2倍以上でフル更新に戻す")] private float pointLightRatioMax = 0.001f;
-    private const float POINT_LIGHT_PROMOTE_RATIO = 2f; //光点の段のライトの惑星は、寄与度が pointLightRatioMax のこの倍以上でフル更新に戻す
-    private const float BODY_TIER_DEMOTE_RATIO = 0.8f; //視直径が meshCullDiameter のこの倍以下で光点の段に下げる(上げるのは meshCullDiameter を超えたとき)
-    [SerializeField, Tooltip("ON: 天体ごとの位置・測光・描画(Transform・描画順・スパイクの遮蔽・塵円盤)の更新を、updateInterval の周期の中の FixedUpdate に分けて順番に行う(負荷を平均化する。同じフレームで天体どうしの時刻が最大1周期ずれるので、低い時間倍率向け)。ライトの更新をするフレームでは天体を処理しない。ジャンプ中・観測者の天体や星系が変わった周期は従来どおり一度に更新する")] private bool isSpreadBodyUpdate = false;
-    private int spread_cursor; //今の周期で次に処理する天体(惑星 → 恒星の通し番号。0 が curPlanetStart)
-    private int spread_remaining; //今の周期で、まだ処理していない天体の数(0 なら周期の外)
-    private int spread_total; //周期を始めたときの天体の数(惑星 + 恒星)
-    private int spread_system = -1; //周期を始めたときの星系
-    private int spread_lightPhase; //段に分けたライトの更新の、次に行う段(0: 更新中でない / 1: 惑星の光源 / 2: ライト / 3: 大気・雲・星空)
-    private const int SPREAD_LIGHT_PHASES = 3; //ライトの更新の段の数(1回のライトの更新に使うフレームの数)
-    private bool spread_isDiskDist; //このフレームで塵円盤の深度用の天体の距離を求めたか
-    private int spread_diskBodyCount; //その天体の数
-    private string obs_body_name_prev; //観測者の天体の名前の前回値(変わったときだけ番号を探す)
-    private float debug_prevRotAxis = -1e30f, debug_prevLat = -1e30f, debug_prevLon = -1e30f, debug_prevYaw = -1e30f; //デバッグUIの表示の前回値
+    [SerializeField, Range(0f, 0.1f), Tooltip("地上の全光量に対する寄与度・2 倍以上でフル更新に戻す")] private float pointLightRatioMax = 0.001f;
+    private const float POINT_LIGHT_PROMOTE_RATIO = 2f;
+    private const float BODY_TIER_DEMOTE_RATIO = 0.8f; //上げるのは meshCullDiameter を超えたとき
+    [SerializeField, Tooltip("負荷を平均化する(天体の時刻が最大 1 周期ずれる)")] private bool isSpreadBodyUpdate = false;
+    private int spread_cursor; //惑星 → 恒星の通し番号・0 が curPlanetStart
+    private int spread_remaining; //0 なら周期の外
+    private int spread_total;
+    private int spread_system = -1;
+    private int spread_lightPhase; //0 更新中でない・1 惑星の光源・2 ライト・3 大気など
+    private const int SPREAD_LIGHT_PHASES = 3;
+    private bool spread_isDiskDist;
+    private int spread_diskBodyCount;
+    private string obs_body_name_prev; //変わったときだけ番号を探すため
+    private float debug_prevRotAxis = -1e30f, debug_prevLat = -1e30f, debug_prevLon = -1e30f, debug_prevYaw = -1e30f;
     private float debug_prevAtmOpacity = -1e30f, debug_prevTestFloat = -1e30f;
 
     [Header("光点 (視直径の小さい天体)")]
-    [SerializeField, Tooltip("視直径の小さい天体に光点を描く")] private bool isUsePoint = true;
-    [SerializeField, Tooltip("限界等級: 光点はこの等級で消え、これより暗い天体は描かない")] private float pointMagnLimit = 6f;
-    [SerializeField, Tooltip("光点が最大の大きさ・明るさになる等級")] private float pointMagnBright = -4f;
-    [SerializeField, Tooltip("昼間の限界等級: 地上の全光量の等級にこの値を足した等級より暗い天体は描かない")] private float pointDaylightRange = 22f;
-    [SerializeField, Range(0.5f, 32f), Tooltip("最も暗い光点の半径(画面ピクセル)")] private float pointSizeMin = 3f;
-    [SerializeField, Range(0.5f, 64f), Tooltip("最も明るい光点の半径(画面ピクセル)")] private float pointSizeMax = 12f;
-    [SerializeField, Range(0f, 10f), Tooltip("光点の明るさの倍率")] private float pointBrightness = 1f;
-    [SerializeField, Range(1.1f, 10f), Tooltip("光点が消える視直径 (meshCullDiameterに対する倍率)。この間でメッシュと重ねて切り替える。光芒はここから出始める")] private float pointFadeRatio = 3f;
-    [SerializeField, Tooltip("BrightPoint(光点の明るい点の装飾)が出始める等級")] private float brightPointMagn = 0f;
-    [SerializeField, Range(0f, 4f), Tooltip("BrightPointの最大の強さ")] private float brightPointStrength = 1f;
+    [SerializeField] private bool isUsePoint = true;
+    [SerializeField, Tooltip("この等級で光点が消える")] private float pointMagnLimit = 6f;
+    [SerializeField, Tooltip("光点が最大になる等級")] private float pointMagnBright = -4f;
+    [SerializeField, Tooltip("地上の全光量の等級に足す値")] private float pointDaylightRange = 22f;
+    [SerializeField, Range(0.5f, 32f), Tooltip("画面 px・半径")] private float pointSizeMin = 3f;
+    [SerializeField, Range(0.5f, 64f), Tooltip("画面 px・半径")] private float pointSizeMax = 12f;
+    [SerializeField, Range(0f, 10f)] private float pointBrightness = 1f;
+    [SerializeField, Range(1.1f, 10f), Tooltip("meshCullDiameter に対する倍率")] private float pointFadeRatio = 3f;
+    [SerializeField, Tooltip("等級")] private float brightPointMagn = 0f;
+    [SerializeField, Range(0f, 4f)] private float brightPointStrength = 1f;
 
     [Header("回折スパイク (表面輝度が非常に高い天体)")]
-    [SerializeField, Tooltip("表面輝度が非常に高い天体に回折スパイクを描く(光点の表示とは関係なく出る)")] private bool isUseSpike = true;
-    //瞳孔(開口)の形による値(分解能・光条の本数・回転角・太さ・PSF)は観測者プロファイルから ApplyObserverProfile で設定する
-    private float resolvingPower = 20f; //分解能(分角)。これより小さい天体は、光がこの大きさの円盤に広がったとみなして表面輝度を求める
-    [SerializeField, Tooltip("回折スパイクが出始める表面輝度の等級 (太陽と同じ視直径だったときの等級。太陽は約-26.7)")] private float spikeMagnThreshold = -20f;
-    [SerializeField, Range(0.1f, 20f), Tooltip("出始めから最大の明るさになるまでの等級の幅")] private float spikeFadeMagn = 3f;
-    [SerializeField, Range(0f, 10f), Tooltip("回折スパイクの明るさの倍率")] private float spikeBrightness = 1f;
-    private int spikeCount = 8; //光条の本数(観測者プロファイルの瞳孔の形から。0なら光条なし)
-    private float spikeAngle = 0f; //光条の回転角(度)
-    [SerializeField, Range(0f, 200f), Tooltip("出始めの表面輝度から1等明るくなるごとに伸ばす長さ(画面ピクセル)")] private float spikeLengthPerMagn = 30f;
-    [SerializeField, Range(1f, 2000f), Tooltip("光条の長さの上限(画面ピクセル)")] private float spikeLengthMax = 300f;
-    private float spikeWidthMin = 1.1f; //光条の太さの下限(画面ピクセル)。視直径が分解能 resolvingPower 以下のときの太さ
-    private float spikeWidthExponent = 1f; //光条の太さの指数: 太さ = spikeWidthMin × (視直径 / resolvingPower)^この値
-    private Texture2D observerPSF; //点広がり関数(PSF)のテクスチャ。未設定ならマテリアルのものを使う
-    [SerializeField, Tooltip("PSFが出始める等級 (点光源とみなしたときの相対輝度。視直径によらない)")] private float psfMagnThreshold = 0f;
-    [SerializeField, Range(0.1f, 20f), Tooltip("PSFの出始めから最大の明るさになるまでの等級の幅")] private float psfFadeMagn = 3f;
-    [SerializeField, Range(0f, 10f), Tooltip("PSFの明るさの倍率")] private float psfBrightness = 1f;
-    [SerializeField, Range(0f, 200f), Tooltip("出始めの等級から1等明るくなるごとに広げるPSFの半径(画面ピクセル)")] private float psfSizePerMagn = 4f;
-    [SerializeField, Range(1f, 2000f), Tooltip("PSFの半径の上限(画面ピクセル)")] private float psfSizeMax = 200f;
-    [SerializeField, Tooltip("遮蔽判定の深度(_CameraDepthTexture の生の値。1が最近傍、0が最遠)。発光中心の深度がこれ以上なら地表のオブジェクトに隠されたとみなして描かない。目安は ニアクリップ距離 / 遮蔽物までの距離")] private float spikeOcclusionDepth = 1e-7f;
+    [SerializeField, Tooltip("光点の表示とは関係なく出る")] private bool isUseSpike = true;
+    //以下の private の値は ApplyObserverProfile が観測者プロファイルから設定する
+    private float resolvingPower = 20f; //分角
+    [SerializeField, Tooltip("太陽と同じ視直径のときの等級・太陽は約 -26.7")] private float spikeMagnThreshold = -20f;
+    [SerializeField, Range(0.1f, 20f), Tooltip("等級の幅")] private float spikeFadeMagn = 3f;
+    [SerializeField, Range(0f, 10f)] private float spikeBrightness = 1f;
+    private int spikeCount = 8; //0 なら光条なし
+    private float spikeAngle = 0f; //度
+    [SerializeField, Range(0f, 200f), Tooltip("画面 px・1 等ごと")] private float spikeLengthPerMagn = 30f;
+    [SerializeField, Range(1f, 2000f), Tooltip("画面 px")] private float spikeLengthMax = 300f;
+    private float spikeWidthMin = 1.1f; //画面 px
+    private float spikeWidthExponent = 1f; //太さ = spikeWidthMin × (視直径 / resolvingPower)^この値
+    private Texture2D observerPSF; //未設定ならマテリアルのもの
+    [SerializeField, Tooltip("点光源とみなしたときの等級")] private float psfMagnThreshold = 0f;
+    [SerializeField, Range(0.1f, 20f), Tooltip("等級の幅")] private float psfFadeMagn = 3f;
+    [SerializeField, Range(0f, 10f)] private float psfBrightness = 1f;
+    [SerializeField, Range(0f, 200f), Tooltip("画面 px・1 等ごと")] private float psfSizePerMagn = 4f;
+    [SerializeField, Range(1f, 2000f), Tooltip("画面 px")] private float psfSizeMax = 200f;
+    [SerializeField, Tooltip("_CameraDepthTexture の生の値・目安はニア距離 / 遮蔽物の距離")] private float spikeOcclusionDepth = 1e-7f;
 
     [Header("光芒 (視直径の大きい天体)")]
-    [SerializeField, Tooltip("視直径の大きい天体に光芒を描く(光点が消えた視直径から出始める)")] private bool isUseGlare = true;
-    [SerializeField, Range(1.1f, 10f), Tooltip("光芒が最大になる視直径 (光点が消える視直径 meshCullDiameter × pointFadeRatio に対する倍率)。この間でフェードインする")] private float glareFadeRatio = 2f;
-    [SerializeField, Range(0f, 10f), Tooltip("光芒の明るさの倍率")] private float glareBrightness = 1f;
-    [SerializeField, Range(0f, 20f), Tooltip("最も明るいときの光芒の広がり (天体の半径に対する倍率。外縁 = 半径 × (1 + この値))")] private float glareSizeScale = 4f;
-    [SerializeField, Tooltip("光芒が出始める表面輝度の等級 (太陽と同じ視直径だったときの等級)")] private float glareMagnDim = -10f;
-    [SerializeField, Tooltip("光芒が最大になる表面輝度の等級 (太陽は約-26.7)")] private float glareMagnBright = -26.7f;
-    [SerializeField, Range(0.5f, 30f), Tooltip("全体輝度による光芒の抑制幅(等級): 地上の全光量よりこの等級だけ暗い天体は光芒が0になる (pointDaylightRangeより小さいほど光点より強く効く)")] private float glareDaylightRange = 10f;
+    [SerializeField, Tooltip("光点が消えた視直径から出始める")] private bool isUseGlare = true;
+    [SerializeField, Range(1.1f, 10f), Tooltip("光点が消える視直径に対する倍率")] private float glareFadeRatio = 2f;
+    [SerializeField, Range(0f, 10f)] private float glareBrightness = 1f;
+    [SerializeField, Range(0f, 20f), Tooltip("外縁 = 半径 × (1 + 値)")] private float glareSizeScale = 4f;
+    [SerializeField, Tooltip("表面輝度の等級")] private float glareMagnDim = -10f;
+    [SerializeField, Tooltip("表面輝度の等級・太陽は約 -26.7")] private float glareMagnBright = -26.7f;
+    [SerializeField, Range(0.5f, 30f), Tooltip("等級・小さいほど光点より強く効く")] private float glareDaylightRange = 10f;
 
     [Header("処理時間の計測")]
-    [SerializeField, Tooltip("FixedUpdate内の各処理の時間を計測してログに出す")] private bool debug_isProfile;
-    [SerializeField, Tooltip("ログを出す間隔(秒)")] private float debug_profileLogInterval = 5f;
+    [SerializeField] private bool debug_isProfile;
+    [SerializeField, Tooltip("秒")] private float debug_profileLogInterval = 5f;
     private System.Diagnostics.Stopwatch debug_profileWatch;
-    private double debug_profileLogStart; //集計を始めた時刻(ms)
-    private double[] debug_profileSum; //区間ごとの合計時間(ms)
-    private int[] debug_profileCount; //区間ごとの呼び出し回数
-    private double[] debug_profileMax; //区間ごとの1回あたりの最大時間(ms。ピークの確認用)
+    private double debug_profileLogStart; //ms
+    private double[] debug_profileSum; //ms
+    private int[] debug_profileCount;
+    private double[] debug_profileMax; //ms
     private string[] debug_profileName;
-    //計測区間の番号
     private const int PROF_TIME = 0;
     private const int PROF_ORBIT = 1;
     private const int PROF_PLANET = 2;
@@ -135,7 +134,7 @@ public class StarSystemManager : UdonSharpBehaviour
     private const int PROF_CLOUD = 8;
     private const int PROF_STARMAP = 9;
     private const int PROF_TOTAL = 10;
-    //内訳(上の区間に含まれる。1天体ごとに数える)
+    //内訳(上の区間に含まれる・1 天体ごとに数える)
     private const int PROF_SUB_TRANS = 11; //透過率 CalcStETransmittance(惑星更新・恒星更新の内訳)
     private const int PROF_SUB_POINT = 12; //光点・スパイク UpdatePoint(惑星更新・恒星更新の内訳)
     private const int PROF_SUB_ORDER = 13; //描画順 UpdateRenderQueue(天体その他の内訳)
@@ -156,13 +155,13 @@ public class StarSystemManager : UdonSharpBehaviour
     private const int DAY2HOUR = 24;
     private const int HOUR2MIN = 60;
 
-    //sDateは通常1ミリ秒単位
+    //sDate は通常 1 ms 単位
     private double MILLISEC = 0.001f;
     [SerializeField] private long sDate;
     [SerializeField] private string sDateText = "2000/1/1 12:00";
-    [SerializeField, Tooltip("時間の早送り倍率 (1で実時間、負の値で逆再生)")] private double timeFactor = 1d;
-    [SerializeField] private double sDateResolution = 1d; //時間解像度
-    private long sd_res; //その内部値
+    [SerializeField, Tooltip("1 で実時間・負で逆再生")] private double timeFactor = 1d;
+    [SerializeField] private double sDateResolution = 1d;
+    private long sd_res;
     private double nowDate;
 
     [Header("観測者の位置")]
@@ -174,86 +173,85 @@ public class StarSystemManager : UdonSharpBehaviour
     //観測者の位置は「基準の天体 + オフセット」で持つ。天体との相対位置は (天体の位置 - obs_base) - obs_offset で求める
     //(float の座標は 1AU で約 13km 刻みなので、obs_position を直接引くと、ジャンプで地表に近づいたときに景色が震える)
     private Vector3 obs_base, obs_offset;
-    private int obs_refBody = -1, obs_refSys; //基準の天体(-1 は星系の原点)と、その星系
-    private Vector3 obs_refOffset; //基準の天体からのオフセット(ジャンプ中に行き先を変えたときの出発点に使う)
+    private int obs_refBody = -1, obs_refSys; //-1 は星系の原点
+    private Vector3 obs_refOffset; //ジャンプ中に行き先を変えたときの出発点に使う
 
     [Header("多星系")]
-    [SerializeField, Min(0f), Tooltip("フリーモードで最寄りの星系を調べる間隔(秒)。ジャンプ中は毎回調べる")] private float systemCheckInterval = 0.5f;
-    [SerializeField, Range(0f, 0.5f), Tooltip("星系の切り替えのヒステリシス。他の星系が今の星系よりこの割合だけ近くなったら切り替える(境界で行き来しないように)")] private float systemHysteresis = 0.05f;
-    [SerializeField, Range(1, 64), Tooltip("1回の更新で明るさを計算し直す背景恒星(他の星系の恒星)の数。位置は毎回求める")] private int bgStarsPerTick = 4;
+    [SerializeField, Min(0f), Tooltip("秒・ジャンプ中は毎回")] private float systemCheckInterval = 0.5f;
+    [SerializeField, Range(0f, 0.5f), Tooltip("境界で行き来しないための割合")] private float systemHysteresis = 0.05f;
+    [SerializeField, Range(1, 64), Tooltip("位置は毎回求める")] private int bgStarsPerTick = 4;
     private float systemCheckTime;
-    private bool isSystemReady; //範囲と背景恒星の準備ができたか
-    //現在の星系の範囲 [start, end)。天体のループはこの範囲だけを回す
+    private bool isSystemReady;
+    //[start, end)。天体のループは必ずこの範囲を回す
     private int curSystem;
     private int curStarStart, curStarEnd, curPlanetStart, curPlanetEnd;
-    private int[] L_active; //現在の星系のライト番号(L_lightObj の番号)の一覧。最大の長さで1度だけ確保する
+    private int[] L_active; //最大の長さで 1 度だけ確保する
     private int L_activeCount;
-    private int[] bg_idx; //背景恒星の恒星番号の一覧
+    private int[] bg_idx;
     private int bg_count, bg_cursor;
-    private Vector3[] bg_base; //背景恒星の、現在の星系の原点から見た位置(恒星番号。切り替えのときに求める)
+    private Vector3[] bg_base; //現在の星系の原点から・切り替えのときに求める
 
-    //星系(Importer が書き込む)。天体・公転の計算順は星系ごとに連続して並ぶ
+    //Importer が書き込む。天体・公転の計算順は星系ごとに連続する
     [HideInInspector] public string[] name_sys;
-    [HideInInspector] public double[] posX_sys, posY_sys, posZ_sys; //系の位置(スケール済みkm。軌道面が xy)
+    [HideInInspector] public double[] posX_sys, posY_sys, posZ_sys; //スケール済み km・軌道面が xy
     [HideInInspector] public int[] starStart_sys, starEnd_sys, planetStart_sys, planetEnd_sys, orbitStart_sys, orbitEnd_sys;
-    [HideInInspector] public int[] system_star, system_planet; //天体 → 星系の番号
+    [HideInInspector] public int[] system_star, system_planet;
 
     [Header("ジャンプ")]
-    [SerializeField, Tooltip("ON: 観測者の天体を変えたときに、目的の天体まで飛んでいく。OFF: 一瞬で移動する")] private bool isUseJump = true;
-    [SerializeField, Tooltip("対数: 加速と減速が同じ速さ / 漸減: 加速が早く減速がゆっくり")] private JumpMode jumpMode = JumpMode.Log;
-    [SerializeField, Range(1f, 60f), Tooltip("ジャンプの所要時間(秒、実時間)")] private float jumpDuration = 12f;
-    [SerializeField, Range(0f, 0.3f), Tooltip("漸減モードの出だしの加速区間(全体に対する割合。0 なら出だしが最速)")] private float jumpAccelRatio = 0.05f;
-    [SerializeField, Range(0f, 0.9f), Tooltip("視点が着地点の姿勢へ回り始める行程の割合。回転は大気に入る前に終わるので、必要ならこれより早く始まる")] private float jumpRotationStart = 0.6f;
-    [SerializeField, Min(0.1f), Tooltip("ジャンプの始めと終わりの高度(m)。目線の高さなど")] private float jumpMinAltitude = 2f;
-    [SerializeField, Tooltip("ON: 元いた天体が同じ星系にあれば、それが空に見える緯度・経度に着地する(緯度・経度を書き換える)。すでに見えるなら変えない")] private bool isJumpSelectLanding = true;
-    [SerializeField, Range(5f, 85f), Tooltip("着地したときに、元いた天体を少なくともこの高度(度)に置く")] private float jumpOriginAltitude = 35f;
-    [SerializeField, Tooltip("ON: 着地したときに、元いた天体がプレイヤーの正面に来るよう観測者の回転を決める")] private bool isJumpFaceOrigin = true;
+    [SerializeField, Tooltip("OFF で一瞬で移動する")] private bool isUseJump = true;
+    [SerializeField, Tooltip("対数は加減速が同じ・漸減は減速がゆっくり")] private JumpMode jumpMode = JumpMode.Log;
+    [SerializeField, Range(1f, 60f), Tooltip("秒・実時間")] private float jumpDuration = 12f;
+    [SerializeField, Range(0f, 0.3f), Tooltip("全体に対する割合・0 で出だしが最速")] private float jumpAccelRatio = 0.05f;
+    [SerializeField, Range(0f, 0.9f), Tooltip("行程の割合・大気に入る前に回し終える")] private float jumpRotationStart = 0.6f;
+    [SerializeField, Min(0.1f), Tooltip("m・目線の高さなど")] private float jumpMinAltitude = 2f;
+    [SerializeField, Tooltip("元いた天体が空に見える所に着地する")] private bool isJumpSelectLanding = true;
+    [SerializeField, Range(5f, 85f), Tooltip("度")] private float jumpOriginAltitude = 35f;
+    [SerializeField, Tooltip("元いた天体を正面に向ける")] private bool isJumpFaceOrigin = true;
 
     private bool isJumping;
-    private int jump_from = -1, jump_to = -1; //出発した天体(-1 は何もない所)・目的の天体
-    private float jump_time, jump_prevTime; //始めてからの時間(秒)・前回の Time.time
-    private int jump_fromRef = -1, jump_fromSys; //出発点の基準の天体と星系
+    private int jump_from = -1, jump_to = -1; //-1 は何もない所
+    private float jump_time, jump_prevTime; //秒
+    private int jump_fromRef = -1, jump_fromSys;
     private Vector3 jump_fromOffset;
     private float jump_fromAxis, jump_fromLat, jump_fromLon, jump_fromYaw;
     private Quaternion jump_fromRot = Quaternion.identity, jump_fromView = Quaternion.identity;
-    private bool jump_isSkyTo; //空の大気・地表を目的の天体に切り替えたか
-    private bool jump_isSpace; //大気の外(空を描かず、惑星はメッシュで描く)
-    private bool jump_isForceLight; //空とメッシュを切り替えたので、ライト・空をすぐに更新する
-    private int jump_landedBody = -1; //地表に近く、空で描いている天体(メッシュを隠す)
-    private float jump_altKm; //空の観測者の高さに足す高度(km)
-    private float jump_atmFade = 1f; //環境光・雲の強さ(大気の外で 0)
+    private bool jump_isSkyTo;
+    private bool jump_isSpace; //空を描かず惑星はメッシュで描く
+    private bool jump_isForceLight;
+    private int jump_landedBody = -1;
+    private float jump_altKm; //km
+    private float jump_atmFade = 1f; //大気の外で 0
     private bool jump_isRemote; //同期で始まったジャンプ(着地点は受け取った値を使う)
-    private bool jump_isSkipNext; //次の天体の変更は一瞬で移動する(途中から入ったとき)
-    private float jump_pendingTime; //同期で始まるジャンプの、すでに過ぎた時間(秒)
-    //ジャンプ・天体の変更の前の姿勢(RotationSet が、天体が決まっているときに覚える)
+    private bool jump_isSkipNext; //途中から入ったとき
+    private float jump_pendingTime; //秒
     private float obs_lastAxis, obs_lastLat, obs_lastLon, obs_lastYaw;
     private Quaternion obs_lastRot = Quaternion.identity, obs_lastView = Quaternion.identity;
-    private const double JUMP_ATM_TOP_H = 12.0; //この高度(スケールハイトの倍数)より上は、空ではなく惑星のメッシュで描く
+    private const double JUMP_ATM_TOP_H = 12.0; //スケールハイトの倍数。これより上は惑星のメッシュで描く
 
     [Header("重力")]
-    [SerializeField, Tooltip("観測者のいる惑星の重力をプレイヤーに適用する(OFF なら変えない)")] private bool isUseGravity = true;
-    [SerializeField, Tooltip("フリーモード(惑星にいないとき)の重力の倍率(1 で地球の標準重力)"), Range(0f, 10f)] private float gravityFree = 1f;
-    [SerializeField, Tooltip("今の重力(m/s²。確認用)")] private double obs_gravity;
-    private float obs_gravityStrength = -1f; //前回プレイヤーに設定した重力の倍率(-1 は未設定)
+    [SerializeField, Tooltip("OFF なら変えない")] private bool isUseGravity = true;
+    [SerializeField, Tooltip("1 で地球の標準重力"), Range(0f, 10f)] private float gravityFree = 1f;
+    [SerializeField, Tooltip("m/s²・確認用")] private double obs_gravity;
+    private float obs_gravityStrength = -1f; //-1 は未設定
     private const double STANDARD_GRAVITY = 9.80665; //m/s²。VRChat の重力の倍率 1 に対応させる
 
 
 
     [Header("観測者の回転"),Space(10)]
-    [SerializeField, Tooltip("自転軸"), Range(0, 360)] private float rotationAxis;
-    [SerializeField, Tooltip("緯度"), Range(-90, 90)] private float latitude;
-    [SerializeField, Tooltip("経度"), Range(-180, 180)] private float longitude;
-    [SerializeField, Tooltip("ヨーイング(回転)"), Range(0, 360)] private float yawing;
-    [SerializeField, Tooltip("観測者の回転。天球全体をこの逆に回す(固定天体の有無によらない)。水平方向以外に回すと、空の地平線と天体の位置がずれる")] private Quaternion obs_rotation = Quaternion.identity;
+    [SerializeField, Range(0, 360)] private float rotationAxis;
+    [SerializeField, Range(-90, 90)] private float latitude;
+    [SerializeField, Range(-180, 180)] private float longitude;
+    [SerializeField, Range(0, 360)] private float yawing;
+    [SerializeField, Tooltip("水平以外に回すと空の地平線と天体がずれる")] private Quaternion obs_rotation = Quaternion.identity;
     private Quaternion rotQ, view_rotQ;
     private Quaternion lat_lonQ, view_lat_lonQ;
     private Quaternion surfaceQ, view_surfaceQUnity;
-    private Vector3 surfaceVec, view_surfaceVecUnity; //地表面のベクトル
+    private Vector3 surfaceVec, view_surfaceVecUnity;
 
 
 
-    [SerializeField, Tooltip("ライトを更新する")] private bool isLightUpdate;
-    [SerializeField, Tooltip("プレイモード中に観測器を更新")] private bool isExtractOnPlaymode;
+    [SerializeField] private bool isLightUpdate;
+    [SerializeField] private bool isExtractOnPlaymode;
 
     [Header("星系図")]
     [SerializeField] private bool isUseSystemMap;
@@ -264,34 +262,33 @@ public class StarSystemManager : UdonSharpBehaviour
     private Vector3 overrideObsPos;
 
     [Header("同期")]
-    private const float FREE_SYNC_INTERVAL = 0.5f; //フリーモード(惑星にいない)のとき、オーナーが同期する間隔(秒)
-    private const float SYNC_EPSILON = 1e-3f; //これ以下の差は値の変化とみなさない(スライダーとの往復の誤差を無視する)
-    private bool isSynced; //他のプレイヤー用: オーナーの値を一度でも受け取ったか
-    private float sync_freeTime; //フリーモードの同期タイマー
+    private const float FREE_SYNC_INTERVAL = 0.5f; //秒
+    private const float SYNC_EPSILON = 1e-3f; //スライダーとの往復の誤差を無視するため
+    private bool isSynced; //他のプレイヤー用
+    private float sync_freeTime;
     //オーナーが前回送った値(変化の検出用)
     private double sync_prevTimeFactor;
     private float sync_prevRotationAxis, sync_prevLatitude, sync_prevLongitude, sync_prevAtmOpacity;
     private string sync_prevObsBodyName;
     private Quaternion sync_prevObsRotation = Quaternion.identity;
-    private bool sync_isApplied; //オーナーの値を一度でも当てたか(初回は天体が違ってもジャンプしない)
+    private bool sync_isApplied; //初回は天体が違ってもジャンプしない
     [SerializeField, UdonSynced] private int onr_obsSystem; //惑星にいないときの、座標の基準の星系
-    [SerializeField, UdonSynced] private Quaternion onr_obsRotation = Quaternion.identity; //観測者の回転
-    [SerializeField, UdonSynced] private bool onr_isJump; //ジャンプ中か
-    [SerializeField, UdonSynced] private double onr_jumpStart; //ジャンプを始めたサーバー時刻(秒)
-    [SerializeField, UdonSynced] private long onr_sDate; //送信時のsDate
-    [SerializeField, UdonSynced] private double onr_serverTime; //送信時のサーバー時刻(秒)。受信側で遅延の分の経過時間を補正する
+    [SerializeField, UdonSynced] private Quaternion onr_obsRotation = Quaternion.identity;
+    [SerializeField, UdonSynced] private bool onr_isJump;
+    [SerializeField, UdonSynced] private double onr_jumpStart; //サーバー時刻(秒)
+    [SerializeField, UdonSynced] private long onr_sDate;
+    [SerializeField, UdonSynced] private double onr_serverTime; //秒・受信側で遅延の分を補正する
     [SerializeField, UdonSynced] private double onr_timeFactor;
     [SerializeField, UdonSynced] private string onr_obsBodyName = "";
-    [SerializeField, UdonSynced] private Vector3 onr_obsPosition; //惑星にいないときの観測者の座標
+    [SerializeField, UdonSynced] private Vector3 onr_obsPosition; //惑星にいないとき
     [SerializeField, UdonSynced] private float onr_rotationAxis;
     [SerializeField, UdonSynced] private float onr_latitude;
     [SerializeField, UdonSynced] private float onr_longitude;
-    [SerializeField, UdonSynced] private float onr_atmOpacity; //大気密度
+    [SerializeField, UdonSynced] private float onr_atmOpacity;
 
     //観測器
 
     [Space(40),Header("恒星観測器")]
-    [Tooltip("恒星名を入力")]
     //ext = extractor
     [SerializeField]private string targetStarName;
 
@@ -301,15 +298,15 @@ public class StarSystemManager : UdonSharpBehaviour
     public string ext_specClass;
     public double ext_mass_star; //kg
     public double ext_rad_star; //km
-    public double ext_teff_star, ext_lum_star; //温度、光度
+    public double ext_teff_star, ext_lum_star;
 
     [Header("光学的要素")]
     [SerializeField] private Light ext_lightObj_star;
     [SerializeField] private double ext_obsFlux_star;
     [SerializeField] private double ext_obsFlux_star_vis;
     [SerializeField] private double ext_obsFlux_star_surface;
-    [SerializeField] private double ext_appMagn_star; //実視等級
-    [SerializeField] private double ext_appDiameter_star; //実視等級
+    [SerializeField] private double ext_appMagn_star;
+    [SerializeField] private double ext_appDiameter_star;
 
 
     [Header("座標")]
@@ -320,7 +317,6 @@ public class StarSystemManager : UdonSharpBehaviour
 
     [Space(40),Header("惑星観測器")]
 
-    [Tooltip("惑星名を入力")]
     [SerializeField] private string targetPlanetName;
 
     public string ext_name_planet;
@@ -329,10 +325,10 @@ public class StarSystemManager : UdonSharpBehaviour
     [Header("軌道特性")]
     public int ext_parentBodyIdx;
     public double ext_semiMajorAxis_planet; //km
-    public double ext_eccentricity_planet; //離心率
-    public double ext_inclination_planet; //軌道傾斜角
-    public double ext_argOfPeri_planet; //近点引数
-    public double ext_orbitalPeriod_planet; //公転周期(日)
+    public double ext_eccentricity_planet;
+    public double ext_inclination_planet;
+    public double ext_argOfPeri_planet;
+    public double ext_orbitalPeriod_planet; //日
 
 
     [Header("座標")]
@@ -345,9 +341,9 @@ public class StarSystemManager : UdonSharpBehaviour
     [Header("物理特性")]
     public double ext_mass_planet; //kg
     public double ext_rad_planet; //km
-    public double ext_teff_planet; //温度
+    public double ext_teff_planet;
     public double ext_albedoBond;
-    [SerializeField] public double ext_flux; //放射束(地球比)
+    [SerializeField] public double ext_flux; //地球比
 
     [Header("光学的要素")]
     public bool ext_isUseLight;
@@ -364,7 +360,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
 
 
-    //以下疑似的な実体　nameの配列番号を実体として扱う
+    //name の配列番号を実体として扱う
 
     //恒星ここから
     [Header("恒星")]
@@ -372,31 +368,31 @@ public class StarSystemManager : UdonSharpBehaviour
     public string[] name_star;
     [HideInInspector] public GameObject[] body_star;
     [HideInInspector] public MeshRenderer[] mesh_star;
-    [HideInInspector] public MeshRenderer[] point_star; //光点・光芒(本体の子)。Importerが設定
-    [HideInInspector] public MeshRenderer[] spike_star; //回折スパイク(本体の子)。Importerが設定
-    [HideInInspector] public bool[] isUsePSF_star; //回折スパイクにPSFテクスチャを使うか。Importerが設定
+    [HideInInspector] public MeshRenderer[] point_star; //本体の子・Importer が設定
+    [HideInInspector] public MeshRenderer[] spike_star; //本体の子・Importer が設定
+    [HideInInspector] public bool[] isUsePSF_star; //Importer が設定
     [Header("物理特性")]
     [HideInInspector] public string[] specClass;
     [HideInInspector] public double[] mass_star; //kg
     [HideInInspector] public double[] rad_star; //km
-    [HideInInspector] public double[] teff_star, lum; //温度、光度
+    [HideInInspector] public double[] teff_star, lum;
 
     [Header("光学的要素")]
     [HideInInspector] public Light[] lightObj_star;
     [HideInInspector] private int[] lightIndex_star;
-    [HideInInspector] public double[] obsFlux_star; //観測者の放射束(地球比)
+    [HideInInspector] public double[] obsFlux_star; //地球比
     [HideInInspector] public double[] obsFlux_star_vis;
     [HideInInspector] public double[] obsFlux_star_surface;
-    [HideInInspector] public double[] appMagn_star; //実視等級 
+    [HideInInspector] public double[] appMagn_star;
     [HideInInspector] public double[] appDiameter_star;
 
     [Header("軌道 (共通重心に入っている恒星だけが公転する)")]
-    [HideInInspector] public PlanetParentTypes[] parentType_star; //親(共通重心)のタイプ
-    [HideInInspector] public int[] parentIndex_star; //親の番号。-1なら星系の原点に固定
+    [HideInInspector] public PlanetParentTypes[] parentType_star;
+    [HideInInspector] public int[] parentIndex_star; //-1 なら星系の原点に固定
     [HideInInspector] public double[] semiMajorAxis_star; //km。負なら重心をはさんで反対側(連星の天体A)
-    [HideInInspector] public double[] eccentricity_star; //離心率
-    [HideInInspector] public double[] argOfPeri_star; //近点引数
-    [HideInInspector] public double[] orbitalPeriod_star; //公転周期(秒) 0なら公転しない
+    [HideInInspector] public double[] eccentricity_star;
+    [HideInInspector] public double[] argOfPeri_star;
+    [HideInInspector] public double[] orbitalPeriod_star; //秒・0 なら公転しない
 
     [Header("座標")]
     [HideInInspector] public bool[] isStatic;
@@ -404,7 +400,7 @@ public class StarSystemManager : UdonSharpBehaviour
     [HideInInspector] public Vector3[] positionRelative_star;
     [HideInInspector] public float[] distance_star;
     [HideInInspector] public float[] height_star, height_star_angle;
-    [HideInInspector] private int nearOrder; //どれくらい近いか
+    [HideInInspector] private int nearOrder;
 
     [Header("View")]
     [HideInInspector] public Vector3[] view_position_starUnity;
@@ -417,32 +413,32 @@ public class StarSystemManager : UdonSharpBehaviour
     [HideInInspector] public MeshRenderer[] mesh_planet;
     [HideInInspector] public Texture2D[] tex_planet;
     [HideInInspector] public MaterialPropertyBlock[] mesh_planet_block;
-    [HideInInspector] public MeshRenderer[] point_planet; //光点・光芒(本体の子)。Importerが設定
-    [HideInInspector] public MeshRenderer[] spike_planet; //回折スパイク(本体の子)。Importerが設定
-    [HideInInspector] public bool[] isUsePSF_planet; //回折スパイクにPSFテクスチャを使うか。Importerが設定
+    [HideInInspector] public MeshRenderer[] point_planet; //本体の子・Importer が設定
+    [HideInInspector] public MeshRenderer[] spike_planet; //本体の子・Importer が設定
+    [HideInInspector] public bool[] isUsePSF_planet; //Importer が設定
     private MaterialPropertyBlock[] pointBlock_planet, pointBlock_star;
     private MaterialPropertyBlock[] spikeBlock_planet, spikeBlock_star;
-    private float[] spikeIntensity_planet, spikeIntensity_star; //回折スパイク・PSFの強さの大きい方(天体どうしの遮蔽判定の前)
-    private Vector3[] spikeDir_planet, spikeDir_star; //回折スパイクの発光中心の向き(天球の中心から、Unity座標)
+    private float[] spikeIntensity_planet, spikeIntensity_star; //天体どうしの遮蔽判定の前の値
+    private Vector3[] spikeDir_planet, spikeDir_star; //天球の中心から・Unity 座標
 
-    //描画順(RenderQueueはMaterialPropertyBlockで変えられないため、実行時に天体ごとのマテリアルを複製して持つ)
+    //RenderQueue は MaterialPropertyBlock で変えられないため、実行時にマテリアルを複製して持つ
     private Material[] mat_planet, mat_star;
     private int[] renderQueue_planet, renderQueue_star;
-    private int[] depthRank_planet, depthRank_star; //深度の順位(自分より遠い天体の数)
-    private MaterialPropertyBlock[] renderBlock_planet, renderBlock_star; //描画順の深度を渡す
+    private int[] depthRank_planet, depthRank_star; //自分より遠い天体の数
+    private MaterialPropertyBlock[] renderBlock_planet, renderBlock_star;
 
     [Header("軌道特性")]
      public double[] semiMajorAxis_planet; //km。負なら重心をはさんで反対側(連星の天体A)
-    [HideInInspector] public double[] eccentricity_planet; //離心率
-    [HideInInspector] public double[] inclination_planet; //軌道傾斜角
-    [HideInInspector] public double[] argOfPeri_planet; //近点引数
-    [HideInInspector] public double[] orbitalPeriod_planet; //公転周期(秒) 0なら公転しない
+    [HideInInspector] public double[] eccentricity_planet;
+    [HideInInspector] public double[] inclination_planet;
+    [HideInInspector] public double[] argOfPeri_planet;
+    [HideInInspector] public double[] orbitalPeriod_planet; //秒・0 なら公転しない
 
     [Header("自転のパラメータ")]
     [HideInInspector] public Quaternion[] rotation_planet;
     [HideInInspector] public float[] rotationAxis_planet;
-    [HideInInspector] public double[] rotationPeriod_planet; //自転周期(秒) 0なら自転しない、負なら逆行
-    [HideInInspector] public bool[] isTidalLock_planet; //潮汐固定(主星に同じ面を向ける)
+    [HideInInspector] public double[] rotationPeriod_planet; //秒・0 なら自転しない、負なら逆行
+    [HideInInspector] public bool[] isTidalLock_planet;
     [HideInInspector] public float[] yawing_planet;
 
     [Header("座標")]
@@ -450,9 +446,9 @@ public class StarSystemManager : UdonSharpBehaviour
     [HideInInspector] public int[] parentIndex_planet;
     [HideInInspector] public int[][] lightSourceType_planet;
     [HideInInspector] public int[][] lightSourceIndex_planet;
-    [HideInInspector] public int[][] occluderIndex_planet; //遮蔽判定(食)をする天体の惑星番号。i は惑星番号
-    [HideInInspector] public float[] occlusion_planet; //主星をたどった先の恒星の光が届いている割合(1:食なし 0:皆既)
-    [HideInInspector] public float[] occlusion_star; //観測者から見て恒星の円盤が見えている割合(1:食なし 0:皆既)
+    [HideInInspector] public int[][] occluderIndex_planet; //i は惑星番号
+    [HideInInspector] public float[] occlusion_planet; //1 食なし・0 皆既
+    [HideInInspector] public float[] occlusion_star; //1 食なし・0 皆既
     [HideInInspector] public bool[] isLanded; 
     [HideInInspector] public Vector3[] position_planet;
     [HideInInspector] public Vector3[] positionRelative_planet;
@@ -461,20 +457,20 @@ public class StarSystemManager : UdonSharpBehaviour
     [HideInInspector] public double[] meanAnomaly_planet;
     [HideInInspector] public float[] height_planet, height_planet_angle;
 
-    //共通重心(連星)ここから。天体A・Bは重心の周りを同じ離心率・周期で反対側を回る(軌道要素はImporterが天体側に設定する)
+    //共通重心ここから。軌道要素は Importer が天体側に設定する
     [Header("共通重心")]
     [HideInInspector] public string[] name_bary;
-    [HideInInspector] public PlanetParentTypes[] parentType_bary; //親のタイプ
-    [HideInInspector] public int[] parentIndex_bary; //親の番号。-1なら星系の原点に固定
-    [HideInInspector] public double[] semiMajorAxis_bary; //親の周りの軌道長半径(km)。負なら親の重心をはさんで反対側
-    [HideInInspector] public double[] eccentricity_bary; //離心率
-    [HideInInspector] public double[] argOfPeri_bary; //近点引数
-    [HideInInspector] public double[] orbitalPeriod_bary; //公転周期(秒) 0なら公転しない
-    [HideInInspector] public double[] mass_bary; //中の天体の質量の合計(kg)
-    [HideInInspector] public int[] rootStar_bary; //光源とみなす恒星(中の最も重い恒星。恒星がなければ親をたどった先の恒星)
+    [HideInInspector] public PlanetParentTypes[] parentType_bary;
+    [HideInInspector] public int[] parentIndex_bary; //-1 なら星系の原点に固定
+    [HideInInspector] public double[] semiMajorAxis_bary; //km・負なら親の重心をはさんで反対側
+    [HideInInspector] public double[] eccentricity_bary;
+    [HideInInspector] public double[] argOfPeri_bary;
+    [HideInInspector] public double[] orbitalPeriod_bary; //秒・0 なら公転しない
+    [HideInInspector] public double[] mass_bary; //kg・中の天体の合計
+    [HideInInspector] public int[] rootStar_bary; //恒星がなければ親をたどった先の恒星
     [HideInInspector] public Vector3[] position_bary;
 
-    //公転の計算順(親が先)。type は PlanetParentTypes(恒星・惑星・共通重心)の数値、index はその番号。Importerが設定
+    //親が先。type は PlanetParentTypes の数値・Importer が設定
     [HideInInspector] public int[] orbitOrderType;
     [HideInInspector] public int[] orbitOrderIndex;
 
@@ -482,23 +478,23 @@ public class StarSystemManager : UdonSharpBehaviour
     [Header("物理特性")]
     [HideInInspector] public double[] mass_planet; //kg
     [HideInInspector] public double[] rad_planet; //km
-    [HideInInspector] public double[] surfaceGravity_planet; //表面重力(m/s²、スケーリング前の質量・半径から Importer が求める)
-    [HideInInspector] public double[] teff_planet; //温度
+    [HideInInspector] public double[] surfaceGravity_planet; //m/s²・スケーリング前の質量と半径から
+    [HideInInspector] public double[] teff_planet;
     [HideInInspector] public double[] albedoBond;
-    [HideInInspector] public double[] flux_planet; //放射束(地球比)
+    [HideInInspector] public double[] flux_planet; //地球比
      public double[] flux_planet_obs;
     [HideInInspector] public double[] flux_planet_obs_surface;
 
 
     [Header("光学的要素")]
     [HideInInspector] public bool[] isUseLight;
-    [HideInInspector] public int[] lightIndex_planet; //Light Moduleのライト番号
+    [HideInInspector] public int[] lightIndex_planet;
     [HideInInspector] public Color[] lightBaseColor_planet;
     [HideInInspector] public double[] appDiameter_planet;
     [HideInInspector] public Light[] lightObj_planet;
-    [HideInInspector] public Vector3[][] view_lightDir_planet; //[惑星][光源] 惑星から光源への方向
-    [HideInInspector] public Color[][] lightSourceColor_planet; //[惑星][光源] 光源の色
-    [HideInInspector] public float[][] lightSourceRatio_planet; //[惑星][光源] 明るさの比(線形)。第一光源(最も明るい光源)は1、それ以外は 第一光源 × 観測者から見た位相 に対する比
+    [HideInInspector] public Vector3[][] view_lightDir_planet; //[惑星][光源]
+    [HideInInspector] public Color[][] lightSourceColor_planet; //[惑星][光源]
+    [HideInInspector] public float[][] lightSourceRatio_planet; //[惑星][光源] 明度 L* / 100・第一光源は 1
     private string[] shaderProp_lightVector, shaderProp_lightColor, shaderProp_lightIntensity;
     [HideInInspector] public double[] albedoGeom;
     [HideInInspector] public float[] hapke;
@@ -512,13 +508,12 @@ public class StarSystemManager : UdonSharpBehaviour
     public float testFloat;
     [SerializeField] private Vector3 testRotationEuler;
     [SerializeField] private bool isDebug, isAutoRotationMode, isOpacityControl;
-    [SerializeField, Tooltip("ON: デバッグ UI の温度・光度スライダーで恒星0番の温度・光度を書き換える(惑星の照らされ方なども変わる)。OFF にすると元の値に戻す")] private bool isTempLumControl;
+    [SerializeField, Tooltip("OFF で元の値に戻す")] private bool isTempLumControl;
     private Quaternion testRotation;
     [SerializeField] private float debug_rotationSpeed;
     [SerializeField] public TextMeshProUGUI testText;
     [SerializeField] private Scrollbar debug_rotAxisSc, debug_latSc, debug_lonSc, debug_yawSc, debug_atmOpacitySc;
     [SerializeField] private TextMeshProUGUI debug_rotAxisT, debug_latT, debug_lonT, debug_yawT, debug_atmOpacityT;
-    //[SerializeField] private TextMeshProUGUI appDiameterT;
 
     
 
@@ -528,13 +523,13 @@ public class StarSystemManager : UdonSharpBehaviour
 
     void OnValidate()
     {
-        //スクリプトの再コンパイル(ドメインのリロード)では private の値は引き継がれるが、VRCShader の許可リストは消えるので、
-        //プロパティIDを取り直す(取り直さないと SetGlobal* が「Cannot set a global property」で失敗する)
+        //ドメインのリロードで VRCShader の許可リストが消えるので、プロパティ ID を取り直す
+        //(取り直さないと SetGlobal* が「Cannot set a global property」で失敗する)
         obs_isPropInit = false;
         skyLM_isPropInit = false;
         cloudDirProp_phase = -1;
 #if !COMPILER_UDONSHARP && UNITY_EDITOR
-        //雲の方向テクスチャを一度に描く(OnValidate の中で描くと値の設定が終わる前なので、後で行う)
+        //OnValidate の中では値の設定が終わる前なので、後で描く
         if (isUpdate)
         {
             isUpdate = false;
@@ -543,7 +538,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
 #endif
 
-        //光源リストの確認用ログ(ライトベイクで何度も呼ぶときは出さない)
+        //ライトベイクで何度も呼ぶときは出さない
         if (editor_isQuiet) { }
         else if (lightSourceType_planet == null || lightSourceIndex_planet == null)
         {
@@ -590,8 +585,7 @@ public class StarSystemManager : UdonSharpBehaviour
             debug_lonT.text = longitude.ToString() + "°";
             debug_yawT.text = yawing.ToString() + "°";
 
-            //大気密度もプレイモード(FixedUpdate)と同じくスライダーから読む
-            //(読まないとシーンに保存された atmOpacity のままになり、シーンビューで消散・霧・環境光がプレイモードと食い違う)
+            //読まないとシーンに保存された atmOpacity のままになり、プレイモードと食い違う
             if (isOpacityControl && debug_atmOpacitySc != null)
             {
                 atmOpacity = Mathf.Lerp(0, 10, debug_atmOpacitySc.value * debug_atmOpacitySc.value);
@@ -599,7 +593,6 @@ public class StarSystemManager : UdonSharpBehaviour
             }
         }
 
-        //現在の星系の範囲(観測者の天体がある星系)
         isJumping = false;
         jump_isSpace = false;
         jump_altKm = 0f;
@@ -616,17 +609,16 @@ public class StarSystemManager : UdonSharpBehaviour
 
         StarInit();
 
-        //観測者プロファイルの見え方(再インポートで配列が変わることがあるので必ず読む)
+        //再インポートで配列が変わることがあるので必ず読む
         ApplyObserverProfile(true);
 
         PlanetInit();
         PlanetPositionUpdate();
-        //観測者の天体と位置もプレイモード(FixedUpdateBody)と同じく、軌道の計算の直後に今の時刻の位置にする
-        //(呼ばないとシーンに保存された obs_position のままになり、シーンビューの天体の見え方がプレイモードと食い違う)
+        //呼ばないとシーンに保存された obs_position のままになり、プレイモードと食い違う
         if (name_planet != null && body_planet != null && isLanded != null && position_planet != null)
         {
-            //エディタでは前回値が残っていても必ず isLanded を設定し直す(Importer が isLanded を全部 false で作り直すため。
-            //設定しないと観測者の天体が観測者と同じ位置の天体として描かれ、距離0で位置が NaN・大きさが Infinity になる)
+            //Importer が isLanded を全部 false で作り直すので、必ず設定し直す
+            //(しないと観測者の天体が距離 0 で描かれ、位置が NaN・大きさが Infinity になる)
             obs_body_name_prev = null;
             UpdateObserverBody();
         }
@@ -641,10 +633,10 @@ public class StarSystemManager : UdonSharpBehaviour
 
         //Light Module
 
-        //空のプレビュー用に、光源の向き・放射束・色を求める(LightInit で0に戻るため。Light の Transform や強さは変えない)
+        //LightInit で 0 に戻るので、空のプレビュー用に求め直す(Light は変えない)
         UpdateSkyPreview();
         UpdateAtmosphere();
-        UpdateCloud(); //雲のプレビュー(空のマテリアルに設定した値を写す)
+        UpdateCloud();
 
 
 
@@ -656,7 +648,6 @@ public class StarSystemManager : UdonSharpBehaviour
         {
             isLightUpdate = false;
         }
-        //以下エディターでの処理
 
 
 
@@ -699,7 +690,6 @@ public class StarSystemManager : UdonSharpBehaviour
             sDate = (long)nowDate * sd_res;
         }
 
-        //時刻が決まったので、他の星系の恒星の位置(固定)を求め直す
         InitBackgroundStars();
 
         //Debug.Log("now: " + nowDate);
@@ -709,7 +699,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
     
 
-    //雲の方向テクスチャの番を毎フレーム進める(計算側・蓄積側の CustomRenderTexture が同じ番で 4 × 4 の格子の 1 点を描く)
+    //計算側・蓄積側が同じ番で 4 × 4 の格子の 1 点を描くので、毎フレーム進める
     private void Update()
     {
         if (!cloudDir_isActive) { return; }
@@ -738,55 +728,48 @@ public class StarSystemManager : UdonSharpBehaviour
         VRCPlayerApi player = Networking.LocalPlayer;
         playerPos = player.GetBonePosition(HumanBodyBones.Head);
 
-        //天球の位置を更新
         if (player != null)
         {
             cSphere.transform.position = playerPos;
             altitude = playerPos.y;
 
         }
-        //空の観測者の高さは天球の y(頭は毎フレーム動くので、ライトの更新を待たずに渡す)
+        //頭は毎フレーム動くので、ライトの更新を待たずに渡す
         ApplySkyObserverY();
 
-        //リアルタイム更新しない場合処理を終了
         if (!isRealTimeMode)
         {
-            //静的モードでの処理
             return;
         }
 
-        //観測者プロファイルが切り替わったら見え方を読み直す(番号の比較だけなので毎フレーム呼んでよい)
+        //番号の比較だけなので毎フレーム呼んでよい
         ApplyObserverProfile(false);
 
-        //インターバルごとに更新
         time += Time.deltaTime;
         L_time += Time.deltaTime;
         slowTickTime += Time.deltaTime;
         pointCycleTime += Time.deltaTime;
 
-        //前の FixedUpdate の天体の更新で予約したライトの更新(同じフレームに重ねないため1つずらす)
+        //同じフレームに重ねないため 1 つずらす
         if (isLightTickPending)
         {
             isLightTickPending = false;
-            spread_lightPhase = 0; //ライトを一度にすべて更新したので、段に分けた更新の途中なら打ち切る
+            spread_lightPhase = 0; //一度にすべて更新したので段の途中なら打ち切る
             LightModuleUpdate();
-            //分散更新では、ライトの更新をしたフレームに天体を処理しない
             if (isSpreadBodyUpdate && !isJumping) { return; }
         }
 
-        //分散更新: 天体ごとの更新を周期の中の FixedUpdate に分ける(ジャンプ中は従来どおり毎回すべて更新する)
         if (isSpreadBodyUpdate && !isJumping)
         {
             FixedUpdateSpread();
             return;
         }
-        spread_remaining = 0; //従来の更新に戻ったら、途中の周期は捨てる(次に分散更新にしたときは新しい周期から始める)
-        spread_lightPhase = 0; //ライトは従来どおり一度に更新する
+        spread_remaining = 0; //次に分散更新にしたときは新しい周期から始めるため
+        spread_lightPhase = 0;
 
-        //ジャンプ中は景色が速く動くので、毎回更新する
+        //ジャンプ中は景色が速く動くので毎回更新する
         if (time < updateInterval && !isJumping)
         {
-            //天体の更新がないフレームで、光点の段の惑星の測光を数個ずつ行う
             UpdatePointRoundRobinProfiled();
             return;
         }
@@ -799,9 +782,7 @@ public class StarSystemManager : UdonSharpBehaviour
         BodyTickFull();
     }
 
-    /// <summary>
-    /// 天体の更新の前半(周期の始めに1回): デバッグ UI・ヨーイング・重力・天球の回転・星系図・温度光度コントロール・公転・観測者の位置。
-    /// </summary>
+    /// <summary>天体の更新の前半(周期の始めに 1 回)</summary>
     private void BodyTickBegin()
     {
         double prof = ProfileNow();
@@ -817,7 +798,7 @@ public class StarSystemManager : UdonSharpBehaviour
             longitude = Mathf.Lerp(-180, 180, debug_lonSc.value);
             yawing = Mathf.Lerp(0, 360, debug_yawSc.value);
 
-            //表示は値が変わったときだけ書き換える(文字列の連結と TMP の再構築を毎回しない)
+            //文字列の連結と TMP の再構築を毎回しないため、変わったときだけ書き換える
             if (rotationAxis != debug_prevRotAxis) { debug_prevRotAxis = rotationAxis; debug_rotAxisT.text = rotationAxis.ToString() + "°"; }
             if (latitude != debug_prevLat) { debug_prevLat = latitude; debug_latT.text = latitude.ToString() + "°"; }
             if (longitude != debug_prevLon) { debug_prevLon = longitude; debug_lonT.text = longitude.ToString() + "°"; }
@@ -839,7 +820,6 @@ public class StarSystemManager : UdonSharpBehaviour
             surfVecObj.rotation = surfaceQ;
             //Debug.Log("surfaceQ" + surfaceQ);
 
-            //appDiameterT.text = "視直径: " + appDiameter_planet[FindPlanetIndex(ext_name_planet)].ToString() + "°";
 
         }
 
@@ -866,7 +846,6 @@ public class StarSystemManager : UdonSharpBehaviour
 
         prof = ProfileAdd(PROF_BODY_OTHER, prof);
 
-        //温度・光度コントロール: 恒星0番の温度・光度を、天体の更新の前に書き換える
         ApplyTempLumControl();
 
         PlanetPositionUpdate();
@@ -875,26 +854,24 @@ public class StarSystemManager : UdonSharpBehaviour
         UpdateObserverBody();
         if (isJumping)
         {
-            UpdatePointBodiesRoundRobin(); //ジャンプ中は天体の更新がない FixedUpdate がないので、ここで行う
-            if (starMap != null) { starMap.transform.rotation = view_surfaceQUnity; } //星空はライトの更新でしか回らないので、天体に合わせる
+            UpdatePointBodiesRoundRobin(); //ジャンプ中は天体の更新がない FixedUpdate がないため
+            if (starMap != null) { starMap.transform.rotation = view_surfaceQUnity; } //星空はライトの更新でしか回らないため
         }
         ProfileAdd(PROF_ORBIT, prof);
     }
 
-    /// <summary>
-    /// 天体の更新の後半(従来の一度に更新する方式): すべての天体の位置・測光・描画順・塵円盤と、ライトの更新の予約。
-    /// </summary>
+    /// <summary>天体の更新の後半(一度に更新する方式)</summary>
     private void BodyTickFull()
     {
         double prof = ProfileNow();
         UpdatePlanet();
-        //超低頻度ティック: 小さくなった惑星を光点の段に下げる(上げるのは UpdatePlanet ですぐに行う)
+        //上げるのは UpdatePlanet ですぐに行う
         if (slowTickTime >= slowTickInterval)
         {
             slowTickTime = 0f;
             SlowTickClassifyBodies();
         }
-        //光点の段の惑星の測光の周期を始める(位置はこの更新で確定したものを読む)
+        //位置はこの更新で確定したものを読む
         if (pointCycleTime >= pointUpdateInterval)
         {
             pointCycleTime = 0f;
@@ -944,7 +921,7 @@ public class StarSystemManager : UdonSharpBehaviour
             L_time = 0;
         }
 
-        //天体の更新と同じフレームに重ねず、次の FixedUpdate で行う(フレーム時間のピークを下げる)
+        //フレーム時間のピークを下げるため、次の FixedUpdate で行う
         if (isStaggerLightTick)
         {
             isLightTickPending = true;
@@ -955,30 +932,25 @@ public class StarSystemManager : UdonSharpBehaviour
 
     //---------------- 負荷分散: 天体の分散更新(isSpreadBodyUpdate) ----------------
 
-    /// <summary>
-    /// 分散更新の FixedUpdate。1 フレームに行うのは次のどれか(重い処理どうしを重ねない):
-    /// ・周期の始め(StartSpreadCycle)だけ。ライトの段の途中なら、段が終わるまで待つ
-    /// ・ライトの段 2(UpdateLight)だけ
-    /// ・ライトの段 1(惑星の光源)・段 3(大気・雲・星空)・段なし のフレームでは、天体を残りのフレーム数で割った数ずつ処理する
-    /// </summary>
+    /// <summary>重い処理どうしを 1 フレームに重ねない</summary>
+    //詳細: docs/performance.md 分散更新
     private void FixedUpdateSpread()
     {
-        //周期の途中で星系・天体の数が変わったら(同期の受信など)、周期を始め直す
+        //同期の受信などで星系・天体の数が変わったら、周期を始め直す
         if (spread_remaining > 0 && (spread_system != curSystem || spread_total != GetSpreadTotal()))
         {
             spread_remaining = 0;
             time = updateInterval;
         }
 
-        //周期の始めは、それだけを1フレームで行う(ライトの更新は次のフレームから)
+        //周期の始めは 1 フレームでそれだけを行う
         if (spread_remaining <= 0 && time >= updateInterval && spread_lightPhase == 0)
         {
             time = 0;
-            StartSpreadCycle(); //一度に更新したとき(観測者の天体が変わったなど)も、このフレームはここまで
+            StartSpreadCycle(); //一度に更新したときもこのフレームはここまで
             return;
         }
 
-        //ライトの更新を段に分けて始める
         if (spread_lightPhase == 0 && L_time >= lightUpdateInterval)
         {
             L_time = 0;
@@ -1013,14 +985,10 @@ public class StarSystemManager : UdonSharpBehaviour
         UpdatePointRoundRobinProfiled();
     }
 
-    /// <summary>
-    /// 分散更新で、今のフレーム(番号 0)から次の周期の始めの前までの frames フレームのうち、ライトの段 2(天体を処理しないフレーム)になる数の見積もり。
-    /// 今のフレームの段を進めた後に呼ぶ。
-    /// </summary>
+    /// <summary>今のフレームの段を進めた後に呼ぶ</summary>
     private int CountSpreadLightFrames(int frames, float dt)
     {
         if (frames <= 1) { return 0; }
-        //次の段 2 のフレームの番号
         int next;
         if (spread_lightPhase == 2)
         {
@@ -1039,7 +1007,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return n;
     }
 
-    //光点の段の惑星の測光を数個ずつ行う(処理時間はラウンドロビンの区間に入れる)
+    //処理時間はラウンドロビンの区間に入れる
     private void UpdatePointRoundRobinProfiled()
     {
         if (!isUsePointRoundRobin) { return; }
@@ -1048,16 +1016,12 @@ public class StarSystemManager : UdonSharpBehaviour
         ProfileAdd(PROF_SUB_RR, profRR);
     }
 
-    //分散更新の対象の天体の数(現在の星系の惑星 + 恒星)
     private int GetSpreadTotal()
     {
         return (curPlanetEnd - curPlanetStart) + (curStarEnd - curStarStart);
     }
 
-    /// <summary>
-    /// 分散更新の周期を始める。前半(公転・天球の回転など)はここで1回だけ行い、周期の中のどの天体もこの時刻・回転で求める。
-    /// ジャンプを始めた・観測者の天体や星系が変わった周期は、景色が天体ごとにばらばらに飛ばないよう一度に更新して false を返す。
-    /// </summary>
+    /// <summary>天体や星系が変わった周期は一度に更新して false(景色が天体ごとに飛ばないように)</summary>
     private bool StartSpreadCycle()
     {
         string prevName = obs_body_name_prev;
@@ -1072,7 +1036,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
 
         double prof = ProfileNow();
-        //UpdatePlanet・UpdateStar の前処理(周期の中では観測者の高さ・地平線はこの値を使う)
+        //周期の中では観測者の高さ・地平線はこの値を使う
         EnsureOcclusionArrays();
         UpdateAtmParams();
         UpdateHorizonGlobal(atm_h0);
@@ -1091,7 +1055,6 @@ public class StarSystemManager : UdonSharpBehaviour
             StartPointCycle();
         }
 
-        //背景恒星(明るさはもともと bgStarsPerTick 個ずつ)
         UpdateBackgroundStars(!IsRenderQueueReady());
 
         if (isExtractOnPlaymode)
@@ -1108,17 +1071,13 @@ public class StarSystemManager : UdonSharpBehaviour
         return true;
     }
 
-    /// <summary>
-    /// 分散更新の1回分: 周期の残りの天体を、次の周期の始めまでに天体を処理できるフレームの数(ライトの段 2 のフレームを除いた見積もり)で割った数だけ、惑星 → 恒星の順に処理する。
-    /// 均等に割るので、周期の終わりに何もしないフレームが余らない。
-    /// 天体ごとに位置・測光・Transform・描画順・回折スパイクの遮蔽・その天体の塵円盤を更新する(描画順・遮蔽は、まだ番の来ていない天体の前の周期の値と比べる)。
-    /// 周期の時間を過ぎても残っていれば、一度に片付けず、周期全体で均等に割ったときの数ずつ続ける。
-    /// </summary>
+    /// <summary>描画順・遮蔽は番の来ていない天体の前の周期の値と比べる</summary>
+    //詳細: docs/performance.md 分散更新
     private void UpdateSpreadSlice()
     {
         float dt = Mathf.Max(Time.deltaTime, 1e-4f);
         int count;
-        //次の周期の始めの前までのフレームの数(今のフレームを含む。time がそれぞれ updateInterval 未満のフレーム)
+        //今のフレームを含む
         int framesLeft = time < updateInterval ? Mathf.CeilToInt((updateInterval - time) / dt - 1e-3f) : 0;
         if (framesLeft >= 1)
         {
@@ -1127,7 +1086,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
         else
         {
-            //周期を過ぎた: 周期の始め・ライトの段 2 のフレームを除いて、周期全体で均等に割ったときの数
+            //周期を過ぎたら、周期全体で均等に割った数ずつ
             int framesAll = Mathf.Max(Mathf.RoundToInt(updateInterval / dt) - 2, 1);
             count = (spread_total + framesAll - 1) / framesAll;
         }
@@ -1158,9 +1117,8 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    //観測者の天体と位置を設定する(PlanetPositionUpdate の直後に呼ぶ)
-    //番号は名前が変わったときだけ探す(文字列の比較のループと、フリーモードで毎回出る「見つかりませんでした」のログを避ける)
-    //天体が変わったら、isUseJump ならジャンプを始め、そうでなければ(最初・エディタ・フリーモードにするときも)一瞬で移動する
+    //PlanetPositionUpdate の直後に呼ぶ
+    //名前が変わったときだけ探すのは、文字列の比較とフリーモードのログを避けるため
     private void UpdateObserverBody()
     {
         if (obs_body_name != obs_body_name_prev)
@@ -1193,8 +1151,7 @@ public class StarSystemManager : UdonSharpBehaviour
             return;
         }
 
-        //フリーモード: 座標(現在の星系の原点から)は星系図のマーカー・同期で決まる。最寄りの星系が変わったら切り替える
-        //(他のプレイヤーはオーナーの星系に合わせる)
+        //他のプレイヤーはオーナーの星系に合わせる
         systemCheckTime += Mathf.Max(Time.deltaTime, updateInterval);
         if (systemCheckTime >= systemCheckInterval)
         {
@@ -1204,11 +1161,9 @@ public class StarSystemManager : UdonSharpBehaviour
         SetObserverRef(-1, curSystem, obs_position);
     }
 
-    private int obs_lastBody = -1; //今いる(最後に着いた)天体。-1 はフリーモード
+    private int obs_lastBody = -1; //-1 はフリーモード
 
-    /// <summary>
-    /// 観測者を天体 to に固定する(-1 ならフリーモード)。天体の属する星系に切り替え、大気・地表も切り替える。
-    /// </summary>
+    /// <summary>to が -1 ならフリーモード</summary>
     private void LandOn(int to)
     {
         bool wasJumping = isJumping;
@@ -1232,11 +1187,10 @@ public class StarSystemManager : UdonSharpBehaviour
         }
         //(ジャンプ中でなければ、フリーモード(-1)では従来どおり isLanded を変えない)
 
-        //観測者の天体・その親・遮蔽天体は常にフル更新にする
         EnsureTierArrays();
         RebuildForceFull();
 
-        //観測者の天体の大気に切り替える(大気密度も大気の初期値に戻す)
+        //大気密度も大気の初期値に戻す
         ApplyObsAtmosphere(to, true);
         ApplyObsGround(to);
         KeepSyncedOpacity();
@@ -1245,14 +1199,13 @@ public class StarSystemManager : UdonSharpBehaviour
         if (to != -1) { SetObserverRef(to, curSystem, Vector3.zero); }
         else { SetObserverRef(-1, curSystem, obs_position); }
 
-        //着いた天体の自転で、天球の向きを求め直す
         UpdateYawing(to);
         RotationSet();
         sky_isObserverYSet = false;
         ApplySkyObserverY();
     }
 
-    //地表で描く天体(メッシュを隠す)を設定する。-1 ならなし
+    //-1 ならなし
     private void SetLandedBody(int index)
     {
         for (int i = 0; i < isLanded.Length; i++)
@@ -1267,10 +1220,7 @@ public class StarSystemManager : UdonSharpBehaviour
         if (jump_isRemote && !IsSyncOwner()) { sync_prevAtmOpacity = atmOpacity; }
     }
 
-    /// <summary>
-    /// 観測者の位置を、星系 refSys の天体 refBody(-1 なら星系の原点)からのオフセット(スケール済みkm)で設定する。
-    /// 現在の星系と違う星系の天体でもよい(系の位置の差は double で計算する)
-    /// </summary>
+    /// <summary>オフセットはスケール済み km・別の星系の天体でもよい</summary>
     private void SetObserverRef(int refBody, int refSys, Vector3 offset)
     {
         obs_refBody = refBody;
@@ -1296,10 +1246,7 @@ public class StarSystemManager : UdonSharpBehaviour
     //---------------- 多星系 ----------------
     //計算するのは現在の星系の天体だけ。他の星系は恒星だけを、位置を固定した光点(背景恒星)として描く
 
-    /// <summary>
-    /// 星系の配列を確かめ(再インポート前・長さが合わないときは全体を1つの星系とみなす)、観測者の天体がある星系を現在の星系にする。
-    /// ライト・描画の初期化より前に呼ぶ
-    /// </summary>
+    /// <summary>ライト・描画の初期化より前に呼ぶ</summary>
     private void InitSystems()
     {
         isSystemReady = false;
