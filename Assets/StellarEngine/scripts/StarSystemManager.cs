@@ -3337,10 +3337,7 @@ public class StarSystemManager : UdonSharpBehaviour
         depthRank_star = new int[name_star.Length];
     }
 
-    /// <summary>
-    /// 描画順の配列(InitRenderQueue。Start でだけ作る)が今の天体の数で作られているか。
-    /// エディタでは前のプレイ・取り込みで作った配列が残り、取り込み直して天体の数が変わると範囲外を読むので、長さも比べる
-    /// </summary>
+    /// <summary>エディタでは古い配列が残り、天体の数が変わると範囲外を読むので長さも比べる</summary>
     private bool IsRenderQueueReady()
     {
         if (mat_planet == null || mat_star == null || name_planet == null || name_star == null) { return false; }
@@ -3349,12 +3346,8 @@ public class StarSystemManager : UdonSharpBehaviour
             && mat_star.Length == name_star.Length && renderQueue_star.Length == name_star.Length && depthRank_star.Length == name_star.Length;
     }
 
-    /// <summary>
-    /// 描画順(rank: 自分より遠い天体の数)に合わせた深度をシェーダーに渡す。
-    /// 天体全体の深度値を BASEDEPTH + rank × BASEDEPTH_INC の一定値にする(深度は1が最近傍、0が最遠なので、近い天体ほど大きい)。
-    /// 大気パスは同じ深度だと本体と競合するので、ATM_DEPTH_RATIO × BASEDEPTH_INC だけずらす。
-    /// 表側の面は本体より手前、裏側の面は本体より奥(惑星表面に隠れる)にし、どちらも隣の天体の深度との間に収める。
-    /// </summary>
+    /// <summary>rank は自分より遠い天体の数</summary>
+    //詳細: docs/rendering.md 描画順と深度
     private void SetOrderedDepth(MeshRenderer mesh, MaterialPropertyBlock block, int rank)
     {
         float depth = BASEDEPTH + rank * BASEDEPTH_INC;
@@ -3364,13 +3357,8 @@ public class StarSystemManager : UdonSharpBehaviour
         mesh.SetPropertyBlock(block);
     }
 
-    /// <summary>
-    /// 天体の描画順と深度を、観測者からの距離に合わせて設定する。
-    /// 本体のパスは加算合成なので、後から描いても手前の天体は奥の天体を覆えない。
-    /// そのため近い天体から先に描いて深度を書き込み、奥の天体を深度テストで隠す。
-    /// RenderQueue は最近傍天体を BASEQUEUE とし、遠い順に 1 ずつ増やす。深度値は近い天体ほど大きくする(SetOrderedDepth)。
-    /// 天体番号は惑星 0〜(惑星数-1)、恒星はその後ろに続けて数える。
-    /// </summary>
+    /// <summary>本体のパスは加算合成なので、近い天体から先に描いて深度で奥を隠す</summary>
+    //詳細: docs/rendering.md 描画順と深度
     private void UpdateRenderQueue()
     {
         if (!IsRenderQueueReady()) { return; }
@@ -3382,13 +3370,10 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 天体 ka(現在の星系の惑星 → 恒星の通し番号。0 が curPlanetStart)の描画順と深度の順位を、ほかの天体の今の距離と比べて決める。
-    /// IsRenderQueueReady を呼ぶ側で確かめておく。
-    /// </summary>
+    /// <summary>IsRenderQueueReady を呼ぶ側で確かめておく</summary>
     private void UpdateRenderQueueSingle(int ka)
     {
-        //現在の星系の天体だけを並べる。a・b は GetRenderDistance の通し番号(背景恒星は最も遠い深度で固定)
+        //背景恒星は最も遠い深度で固定
         int planetNum = name_planet.Length;
         int planetCount = curPlanetEnd - curPlanetStart;
         int starBase = planetNum + curStarStart - planetCount;
@@ -3398,7 +3383,7 @@ public class StarSystemManager : UdonSharpBehaviour
         double distA = GetRenderDistance(a);
         if (distA < 0) { return; }
 
-        //自分より近い天体の数(描画順)と遠い天体の数(深度の順位)。同じ距離なら番号の小さい方を遠いとみなす
+        //同じ距離なら番号の小さい方を遠いとみなす
         int nearer = 0;
         int farther = 0;
         for (int kb = 0; kb < total; kb++)
@@ -3413,7 +3398,6 @@ public class StarSystemManager : UdonSharpBehaviour
 
         int queue = BASEQUEUE + nearer;
 
-        //変わったときだけ設定する
         if (a < planetNum)
         {
             if (mat_planet[a] != null && (renderQueue_planet[a] != queue || depthRank_planet[a] != farther))
@@ -3422,7 +3406,7 @@ public class StarSystemManager : UdonSharpBehaviour
                 renderQueue_planet[a] = queue;
                 depthRank_planet[a] = farther;
                 SetOrderedDepth(mesh_planet[a], renderBlock_planet[a], farther);
-                //光点・光芒も本体と同じ深度にして、手前の天体に隠れるようにする(回折スパイクは UpdateSpikeOcclusion で判定する)
+                //光点・光芒も本体と同じ深度にして手前の天体に隠す(スパイクは UpdateSpikeOcclusion)
                 SetOrderedDepthIfExists(GetRenderer(point_planet, a), GetBlock(pointBlock_planet, a), farther);
             }
         }
@@ -3442,44 +3426,40 @@ public class StarSystemManager : UdonSharpBehaviour
 
     //-------------------------------
     //塵円盤(StEDisk.shader)
-    //円盤のオブジェクトは中心天体の body の子(Importer が作る)。位置・大きさは body に従い(ローカルの大きさ (2 外側半径, 2 半分の厚さ, 2 外側半径) は R を 1 とした値で Importer が設定)、
-    //向きだけ UpdateDisk が 中心天体の向き × 傾き(tilt_disk) にする。値はすべて MaterialPropertyBlock で渡す
+    //詳細: docs/rendering.md 塵円盤
 
     public const int MAX_DISK_BODY = 64; //StEDisk.shader の MAX_DISK_BODY と揃える(深度の判定に使う天体の数の上限)
 
     [Header("塵円盤")]
-    [SerializeField, Tooltip("塵円盤を描くか")] private bool isUseDisk = true;
-    [SerializeField, Min(0f), Tooltip("塵円盤の明るさの倍率")] private float diskBrightness = 1f;
-    [SerializeField, Range(0f, 180f), Tooltip("外側の視直径(度)がこれより大きい円盤(近いとき)は、全体を体積描画にする。それ以外は視線が円盤の面に近い所だけ体積描画にする(マテリアルの Volumetric Switch)")] private float diskVolumeDiameter = 20f;
+    [SerializeField] private bool isUseDisk = true;
+    [SerializeField, Min(0f)] private float diskBrightness = 1f;
+    [SerializeField, Range(0f, 180f), Tooltip("度・それ以外は面に近い視線だけ体積描画")] private float diskVolumeDiameter = 20f;
 
     [HideInInspector] public string[] name_disk;
     [HideInInspector] public MeshRenderer[] mesh_disk;
-    [HideInInspector] public int[] hostType_disk; //中心天体の種類(PlanetParentTypes の値。0 恒星・1 惑星)
-    [HideInInspector] public int[] hostIndex_disk; //中心天体の番号(name_star / name_planet)
-    [HideInInspector] public Quaternion[] tilt_disk; //中心天体の赤道面(恒星は星系の軌道面)に対する傾き
+    [HideInInspector] public int[] hostType_disk; //0 恒星・1 惑星
+    [HideInInspector] public int[] hostIndex_disk; //name_star / name_planet の番号
+    [HideInInspector] public Quaternion[] tilt_disk; //惑星は赤道面・恒星は軌道面に対して
     [HideInInspector] public Vector4[] shape_disk; //x 内側半径/R・y 外側半径/R・z 半分の厚さ/R・w 光学的厚さの倍率(R は中心天体の半径)
     [HideInInspector] public Color[] tint_disk;
-    [HideInInspector] public Vector2[] tempRange_disk; //x 最低温度・y 最高温度(K)
+    [HideInInspector] public Vector2[] tempRange_disk; //K
     [HideInInspector] public Texture2D[] lutProfile_disk; //LUT1(鉛直方向の分布)
     [HideInInspector] public Texture2D[] lutBaked_disk; //焼き込んだ LUT(柱の値・LUT2)
     //材質 A・B。0: rgb アルベド・a g / 1: x 衝効果の強さ・y 衝効果の幅(rad)・z 放射率・w 昇華温度(K) / 2: rgb 輝線・a 昇華のフェード幅(K)
     [HideInInspector] public Vector4[] matA0_disk, matA1_disk, matA2_disk, matB0_disk, matB1_disk, matB2_disk;
 
     private MaterialPropertyBlock[] block_disk;
-    private float[] diskBodyDist; //観測者から天体までの距離(スケール済みkm。観測者のいる天体を除く)
+    private float[] diskBodyDist; //スケール済み km・観測者のいる天体を除く
     private float[] diskExposure_star, diskExposure_planet; //UpdateLight が求める中心天体の露出(ダイナミックレンジ × 下限の補正)
     private string[] diskProp_lightDir, diskProp_lightRad;
 
-    private Transform[] disk_parent; //元の親(中心天体の body)
+    private Transform[] disk_parent;
     private Vector3[] disk_localPos, disk_localScale;
     private Quaternion[] disk_localRot;
     private bool[] disk_isGround; //地上から描くために天球の側へ付け替えているか
-    private const float DISK_GROUND_DIST = 0.5f; //地上から描くとき、中心天体の中心を置く距離(distUnity に対する割合。カメラの Far の内側に収める)
+    private const float DISK_GROUND_DIST = 0.5f; //distUnity に対する割合・カメラの Far の内側に収める
 
-    /// <summary>
-    /// 地上から見る円盤を天球(頭)の子に付け替え、観測者が中心天体の地表(ジャンプ中はその高度)にいるように置く。
-    /// 戻り値は Unity の 1 単位あたりの中心天体の半径の数の逆数(中心天体の半径 R が Unity の何単位か)。isGround でなければ元の親に戻して 0
-    /// </summary>
+    /// <summary>戻り値は中心天体の半径 R が Unity の何単位か(isGround でなければ 0)</summary>
     private float PlaceDiskGround(int d, bool isGround, double rad)
     {
         if (disk_isGround == null || d >= disk_isGround.Length) { return 0f; }
@@ -3512,9 +3492,6 @@ public class StarSystemManager : UdonSharpBehaviour
         return unit;
     }
 
-    /// <summary>
-    /// 塵円盤の MaterialPropertyBlock を作り、変わらない値(形・材質・LUT・深度の定数)を設定する(Start)。
-    /// </summary>
     private void InitDisk()
     {
         diskBodyDist = new float[MAX_DISK_BODY];
@@ -3579,18 +3556,14 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    //UpdateLight から、中心天体の露出を記録する
     private void SetDiskExposure(float[] arr, int i, float value)
     {
         if (arr == null || i < 0 || i >= arr.Length) { return; }
         arr[i] = value;
     }
 
-    /// <summary>
-    /// 塵円盤: 向き・表示・光源・大気・露出・深度用の天体の距離を MaterialPropertyBlock に渡す(天体の更新ごと、描画順の後)。
-    /// 光源の輝度は「白い拡散面を垂直に照らしたときの輝度(太陽の表面輝度を 1)」= 照度(恒星の光度 / AU^2) × RAD_SUN_AU^2 で、惑星の表面輝度 L_surfaceBrightness と同じ単位。
-    /// 観測者のいる天体の円盤は描かない(地表から見た環は未対応)
-    /// </summary>
+    /// <summary>光源の輝度は惑星の L_surfaceBrightness と同じ単位</summary>
+    //詳細: docs/rendering.md 塵円盤
     private void UpdateDisk()
     {
         if (mesh_disk == null || block_disk == null || mesh_disk.Length == 0) { return; }
@@ -3602,10 +3575,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 分散更新: 中心天体(hostType は PlanetParentTypes の値)を更新した直後に、その天体の塵円盤を更新する。
-    /// 深度の判定に使う天体の距離は、そのフレームで最初に必要になったときに1回だけ求める。
-    /// </summary>
+    /// <summary>深度の判定に使う天体の距離は、フレームで最初に必要になったときに 1 回だけ求める</summary>
     private void UpdateDiskForHost(int hostType, int h)
     {
         if (mesh_disk == null || block_disk == null || mesh_disk.Length == 0) { return; }
@@ -3623,9 +3593,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 深度の判定に使う天体の距離(UpdateRenderQueue と同じ GetRenderDistance。観測者のいる天体は除く)を diskBodyDist に入れ、その数を返す。
-    /// </summary>
+    /// <summary>UpdateRenderQueue と同じ GetRenderDistance を使う</summary>
     private int CollectDiskBodyDist()
     {
         int bodyCount = 0;
@@ -3642,9 +3610,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return bodyCount;
     }
 
-    /// <summary>
-    /// 塵円盤 d の向き・表示・光源・大気・露出・深度用の天体の距離を設定する。bodyCount は CollectDiskBodyDist の戻り値。
-    /// </summary>
+    /// <summary>bodyCount は CollectDiskBodyDist の戻り値</summary>
     private void UpdateDiskSingle(int d, int bodyCount)
     {
         double radSun2 = RAD_SUN_AU * RAD_SUN_AU;
@@ -3654,7 +3620,6 @@ public class StarSystemManager : UdonSharpBehaviour
 
         int h = hostIndex_disk[d];
         bool isStarHost = hostType_disk[d] == (int)PlanetParentTypes.Star;
-        //他の星系の円盤は描かない
         if (isStarHost ? (h < curStarStart || h >= curStarEnd) : !IsPlanetInCurrentSystem(h))
         {
             if (mr.enabled) { mr.enabled = false; }
@@ -3679,16 +3644,15 @@ public class StarSystemManager : UdonSharpBehaviour
             rad = rad_planet[h];
             height = height_planet[h];
             appDiameterHost = appDiameter_planet[h];
-            //地上から見るときもメッシュと同じ式(ジャンプで空とメッシュを切り替えても向きが変わらない)。降りた天体は UpdatePlanetGeom を通らないのでここで求める
+            //降りた天体は UpdatePlanetGeom を通らないので、ここでメッシュと同じ式で求める
             hostRot = isGround ? rotation_planet[h] * view_surfaceQUnity * bodys_baseRotationQ : view_rotation_planetUnity[h];
             atten = flux_planet_obs[h] > 0 ? flux_planet_obs_surface[h] / flux_planet_obs[h] : 0;
         }
 
-        //外側の視直径が小さい円盤・観測者のいる天体の円盤は描かない
         float outer = shape_disk[d].y;
         float appDiameterDeg = dist > 0 ? 2f * Mathf.Rad2Deg * Mathf.Atan((float)(outer * rad / dist)) : 180f;
         bool isVisible = isUseDisk && (isGround || (dist > 0 && !(appDiameterDeg * 60f <= meshCullDiameter)));
-        //地上から見るときは天球(頭)の側に付け替えて置く(中心天体の body は降りている間は非表示のため)。それ以外は元の親に戻す
+        //中心天体の body は降りている間は非表示なので、天球の側に付け替える
         float groundUnit = PlaceDiskGround(d, isGround && isVisible, rad);
         if (mr.enabled != isVisible) { mr.enabled = isVisible; }
         if (!isVisible) { return; }
@@ -3699,7 +3663,6 @@ public class StarSystemManager : UdonSharpBehaviour
 
         MaterialPropertyBlock b = block_disk[d];
 
-        //光源
         int lightCount = 0;
         double groundPower = 0; //地上から見るときの露出の見積もりに使う、中心天体が受ける光の合計
         if (isStarHost)
@@ -3730,7 +3693,7 @@ public class StarSystemManager : UdonSharpBehaviour
                 }
                 else
                 {
-                    //惑星照(UpdatePlanetLightningSingle と同じ式)
+                    //UpdatePlanetLightningSingle と式を揃える
                     int starIdx = GetRootStarIndex(srcIdx);
                     Vector3 srcPos = position_planet[srcIdx];
                     dirSys = srcPos - position_planet[h];
@@ -3799,10 +3762,8 @@ public class StarSystemManager : UdonSharpBehaviour
         mr.SetPropertyBlock(b);
     }
 
-    /// <summary>
-    /// UpdateRenderQueue 用の、観測者から天体までの距離(スケール済みkm)。観測者のいる天体は -1(順位の対象外)。
-    /// </summary>
-    /// <param name="k">惑星 0〜(惑星数-1)、恒星はその後ろに続く通し番号</param>
+    /// <summary>スケール済み km・観測者のいる天体は -1</summary>
+    /// <param name="k">惑星のあとに恒星が続く通し番号</param>
     private double GetRenderDistance(int k)
     {
         int planetNum = name_planet.Length;
@@ -3810,9 +3771,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return positionRelative_star[k - planetNum].magnitude;
     }
 
-    /// <summary>
-    /// 食の結果を入れる配列を、天体数に合わせて確保する(値は1:食なし)。
-    /// </summary>
+    /// <summary>値は 1 が食なし</summary>
     private void EnsureOcclusionArrays()
     {
         if (occlusion_planet == null || occlusion_planet.Length != name_planet.Length)
@@ -3827,9 +3786,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 光点・光芒と回折スパイクの MaterialPropertyBlock と、遮蔽判定用の配列を確保する(エディタ上の OnValidate からも呼ばれるため、必要なときに作る)。
-    /// </summary>
+    /// <summary>エディタの OnValidate からも呼ばれるので、必要なときに作る</summary>
     private void EnsurePointBlocks()
     {
         pointBlock_planet = EnsureBlocks(pointBlock_planet, point_planet);
@@ -3849,12 +3806,8 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 回折スパイクの発光中心(光度中心)の向き。天体の向きを、光源の方向へ角半径 × phaseDir.w だけ傾ける(シェーダーの中心のずらしと同じ)。
-    /// </summary>
-    /// <param name="viewPos">天球の中心から天体への位置(Unity座標)</param>
-    /// <param name="phaseDir">xyz:天体から光源への向き w:光度中心のずれ(角半径に対する割合)</param>
-    /// <param name="appDiameterDeg">視直径(度)</param>
+    /// <summary>シェーダーの中心のずらしと揃える</summary>
+    /// <param name="phaseDir">xyz 天体から光源への向き・w 光度中心のずれ(角半径に対する割合)</param>
     private Vector3 CalcPhotocenterDir(Vector3 viewPos, Vector4 phaseDir, float appDiameterDeg)
     {
         Vector3 dir = viewPos.normalized;
@@ -3865,11 +3818,8 @@ public class StarSystemManager : UdonSharpBehaviour
         return (dir + side.normalized * tanHalf * phaseDir.w).normalized;
     }
 
-    /// <summary>
-    /// 回折スパイクの表示を決める。発光中心が手前の天体の円盤に重なっていれば描かない。
-    /// 天体本体は _CameraDepthTexture に入らない(加算合成の透明物)ため、天体どうしの遮蔽はここで判定する。地表のオブジェクトによる遮蔽はシェーダーで判定する。
-    /// すべての天体の位置が決まった後(UpdateStar の最後)に呼ぶ。
-    /// </summary>
+    /// <summary>天体本体は _CameraDepthTexture に入らないので、天体どうしの遮蔽はここで判定する</summary>
+    //すべての天体の位置が決まった後(UpdateStar の最後)に呼ぶ
     private void UpdateSpikeOcclusion()
     {
         int total = GetSpreadTotal();
@@ -3879,9 +3829,6 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 天体 ka(現在の星系の惑星 → 恒星の通し番号)の回折スパイクが、手前の天体の円盤に隠れているかを判定して表示を切り替える。
-    /// </summary>
     private void UpdateSpikeOcclusionSingle(int ka)
     {
         int planetNum = name_planet.Length;
@@ -3924,7 +3871,6 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    //renderers と同じ長さの MaterialPropertyBlock 配列を返す(長さが合っていればそのまま)
     private MaterialPropertyBlock[] EnsureBlocks(MaterialPropertyBlock[] blocks, MeshRenderer[] renderers)
     {
         if (renderers == null) { return blocks; }
@@ -3959,30 +3905,17 @@ public class StarSystemManager : UdonSharpBehaviour
         return flags != null && i < flags.Length && flags[i];
     }
 
-    /// <summary>
-    /// 光点・光芒(point)と回折スパイク(spike)の色・明るさ・大きさを設定し、回折スパイクの強さを返す。
-    /// 光点：大きさと明るさは等級に合わせて、限界等級(昼間は地上の全光量から下げる)で0、pointMagnBright で最大にする。
-    ///       視直径が meshCullDiameter 以下では最大、meshCullDiameter × pointFadeRatio で0になり、その間はメッシュと重ねて切り替える。
-    /// 光芒：光点が消えた視直径(meshCullDiameter × pointFadeRatio)から出始め、その glareFadeRatio 倍で最大になる。外縁は角半径 × (1 + glareSizeScale × 輝度係数)、強さも輝度係数に比例。
-    ///       輝度係数は表面輝度の等級(glareMagnDim で0、glareMagnBright で1)に、全体輝度による抑制(光点より強い)を掛けたもの。
-    /// 回折スパイク：表面輝度の等級(分解能 resolvingPower でクリップ)が spikeMagnThreshold より明るいとき、光点とは関係なく描く。
-    ///       明るさと長さは表面輝度で決める(長さに上限のピクセル数)。太さは spikeWidthMin × (視直径 / 分解能)^spikeWidthExponent(視直径は分解能でクリップ)。
-    ///       点広がり関数(PSF、observerPSF)も同じオブジェクトに描く。強さと大きさは点光源とみなしたときの相対輝度(等級)から決め、視直径は使わない。
-    ///       表示/非表示は天体どうしの遮蔽と合わせて UpdateSpikeOcclusion で決める。
-    /// </summary>
-    /// <param name="appDiameterDeg">視直径(度)</param>
-    /// <param name="appMagn">大気減光後の等級</param>
-    /// <param name="phaseDir">xyz:天体から光源への向き(Unity座標) w:光度中心のずれ(角半径に対する割合)。恒星は0</param>
-    /// <param name="isUsePSF">PSFを使うか(falseならPSFの計算もテクスチャの設定もしない。マテリアルもテクスチャを使わないバリアント)</param>
+    /// <summary>回折スパイクの強さを返す</summary>
+    //詳細: docs/rendering.md 光点・光芒・回折スパイク
     private float UpdatePoint(MeshRenderer point, MaterialPropertyBlock pointBlock, MeshRenderer spike, MaterialPropertyBlock spikeBlock,
         float appDiameterDeg, double appMagn, Color col, Vector4 phaseDir, bool isUsePSF)
     {
         float diameterArcmin = appDiameterDeg * 60f;
         float angRad = appDiameterDeg * 0.5f * Mathf.Deg2Rad;
         float m = (float)appMagn;
-        col *= obs_exposureCor; //観測者の順応の遅れ・測光・明順応限界による露出の補正(UpdateObserverAdapt)
+        col *= obs_exposureCor; //順応の遅れ・測光などによる露出の補正
 
-        //視直径による光点のフェード(分角で比べる。1:最大 0:消える)
+        //分角で比べる・1 最大、0 消える
         float cull = Mathf.Max(meshCullDiameter, 0.01f);
         float fade = 1f - Mathf.InverseLerp(cull, cull * pointFadeRatio, diameterArcmin);
 
