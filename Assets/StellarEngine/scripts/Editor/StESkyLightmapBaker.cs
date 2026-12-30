@@ -6,19 +6,8 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
-/// <summary>
-/// 空光ライトマップ(StE ライトベイク)。Unity 標準のライトベイクでは時間帯による空の光の色・明るさの変化を表せないため、
-/// 空だけのライトマップ(SkyLM)と室内照明だけのライトマップを分けて焼き、実行時に (SkyLM / 開けた場所の空光) × 今の環境光 を足す
-/// (docs/sky_lightmap_design.md)。
-/// ・Off：ライトマップを使わない(マテリアルを元に戻し、ベイクしたライトマップをシーンから外して、リアルタイムの環境光を受ける状態に戻す)
-/// ・Medium：昼(主星が南中)の StE の空で SkyLM を1組焼く
-/// ・High：朝・昼・夕(主星が東・西で高度 twilightAltitude)の3組を焼き、実行時は主星の向きで混ぜる
-/// Off・Medium・High の切り替えではベイクしない(Off でもベイク結果を残し、戻すときは付け直す)。ベイクはボタンを押したときだけ行う
-/// 解像度・サンプル数などは、ベイクの間だけ Lighting Settings の複製に設定して使う(元のアセットは変えない)
-/// 手順：ライトマップ UV を確かめる → 時刻を探す → 室内のライトを消し、時刻ごとに StE の空をキューブマップに写して Environment = Skybox(StEBakeSky)でベイクして EXR を出力フォルダに写す
-/// → 室内のライトを戻し Environment = 黒でベイク(これが標準のライトマップ) → パッキングの一致を確認
-/// → Standard のマテリアルを lightmapIndex ごとに StellarEngine/SkyLightmapStandard へ複製して割り当てる
-/// </summary>
+/// <summary>空光ライトマップ(StE ライトベイク)のウィンドウ</summary>
+//詳細: docs/sky_lightmap.md
 public class StESkyLightmapBaker : EditorWindow
 {
     private enum BakeLevel { Off = 0, Medium = 1, High = 2 } //値は StarSystemManager.SKYLM_* と揃える
@@ -26,21 +15,21 @@ public class StESkyLightmapBaker : EditorWindow
     private const string SHADER_NAME = "StellarEngine/SkyLightmapStandard";
     private const string BAKE_SKY_SHADER_NAME = "Hidden/StellarEngine/BakeSky";
     private const string DATA_NAME = "SkyLightmapBakeData.asset";
-    private const int SCAN_STEPS = 144; //1日を何分割して主星の高度を調べるか
-    private const int REFINE_ITER = 24; //二分法・三分探索の回数
+    private const int SCAN_STEPS = 144; //1 日の分割数
+    private const int REFINE_ITER = 24;
 
     [SerializeField] private StarSystemManager manager;
     [SerializeField] private BakeLevel level = BakeLevel.Medium;
-    [SerializeField] private float twilightAltitude = 10f; //朝・夕の主星の高度(度)
+    [SerializeField] private float twilightAltitude = 10f; //度
     [SerializeField] private string outputRoot = "Assets/SkyLightmaps";
-    [SerializeField] private float bakeResolution = 40f; //ライトマップの解像度(texel / Unity の長さ1)
-    [SerializeField] private int bakeMaxSize = 2048; //ライトマップ1枚の最大の大きさ
-    [SerializeField] private int bakeEnvSamples = 1024; //空のサンプル数
-    [SerializeField] private int bakeBounces = 4; //反射の回数
+    [SerializeField] private float bakeResolution = 40f; //texel / Unity の長さ 1
+    [SerializeField] private int bakeMaxSize = 2048; //px
+    [SerializeField] private int bakeEnvSamples = 1024;
+    [SerializeField] private int bakeBounces = 4;
 
-    private const int UV_CHECK_SIZE = 256; //UV の重なりを調べる格子の大きさ
-    private const float UV_BAD_RATIO = 0.01f; //重なり・潰れの割合がこれを超えたら UV に問題があるとみなす
-    private const int OPEN_SKY_SIZE = 128; //空を写すキューブマップの大きさ
+    private const int UV_CHECK_SIZE = 256;
+    private const float UV_BAD_RATIO = 0.01f; //重なり・潰れの割合の上限
+    private const int OPEN_SKY_SIZE = 128;
 
     private struct Sample
     {
@@ -72,7 +61,7 @@ public class StESkyLightmapBaker : EditorWindow
         StESkyLightmapBakeData data = FindData();
         BakeLevel current = data != null ? (BakeLevel)data.mode : BakeLevel.Off;
 
-        //切り替えだけではベイクしない。ベイク結果があれば付け直し、なければ下のボタンでベイクする
+        //切り替えだけではベイクしない
         EditorGUI.BeginChangeCheck();
         level = (BakeLevel)EditorGUILayout.EnumPopup("ライトベイク", level);
         if (EditorGUI.EndChangeCheck() && level != current && CanApply(data, level, out _)) { EditorApplication.delayCall += Apply; }
@@ -145,11 +134,8 @@ public class StESkyLightmapBaker : EditorWindow
         Debug.Log("StE_SkyLightmap: Off にしました(ベイク結果は残してあるので、ベイクし直さずに戻せます)");
     }
 
-    /// <summary>
-    /// マテリアルを元に戻し、ライトマップをシーンから外す(ベイク結果のファイルと記録は残す)。
-    /// 標準のライトマップは室内照明だけ(Environment = 黒)で、ライトマップのある Renderer はリアルタイムの環境光を受けないので、
-    /// 外さないと環境光がどこからも入らない
-    /// </summary>
+    /// <summary>ベイク結果のファイルと記録は残す</summary>
+    //外さないと、室内照明だけのライトマップを持つ Renderer に環境光がどこからも入らない
     private void SetOff(StESkyLightmapBakeData data)
     {
         if (data.mode != (int)BakeLevel.Off) { RestoreMaterials(data); }
@@ -164,9 +150,7 @@ public class StESkyLightmapBaker : EditorWindow
         DynamicGI.UpdateEnvironment();
     }
 
-    /// <summary>
-    /// 残してあるベイク結果(ライトマップ・SkyLM)をシーンに付け直す
-    /// </summary>
+    /// <summary>残してあるベイク結果をシーンに付け直す</summary>
     private void ApplyBaked()
     {
         if (manager == null) { Debug.LogError("StE_SkyLightmap: StarSystemManager を指定してください"); return; }
@@ -193,7 +177,7 @@ public class StESkyLightmapBaker : EditorWindow
         Debug.Log("StE_SkyLightmap: ベイクし直さずに " + level + " に切り替えました");
     }
 
-    //ベイク結果を使う状態にする(マテリアルの割り当て・Manager への書き込み)。targets は Renderer → lightmapIndex
+    //targets は Renderer → lightmapIndex
     private void Activate(StESkyLightmapBakeData data, string folder, Shader skyShader, Dictionary<Renderer, int> targets)
     {
         data.mode = (int)level;
@@ -209,9 +193,7 @@ public class StESkyLightmapBaker : EditorWindow
         manager.Editor_Refresh();
     }
 
-    /// <summary>
-    /// ベイクせずに target へ切り替えられるか。High のベイク結果は昼の SkyLM を含むので Medium にも使える
-    /// </summary>
+    /// <summary>High のベイク結果は昼の SkyLM を含むので Medium にも使える</summary>
     private static bool CanApply(StESkyLightmapBakeData data, BakeLevel target, out string reason)
     {
         reason = null;
@@ -246,7 +228,7 @@ public class StESkyLightmapBaker : EditorWindow
 
     private static readonly Dictionary<string, KeyValuePair<DateTime, string>> hashCache = new Dictionary<string, KeyValuePair<DateTime, string>>();
 
-    //アセットのファイルの MD5(更新日時が同じなら前回の値)
+    //更新日時が同じなら前回の値
     private static string FileHash(UnityEngine.Object asset)
     {
         string path = AssetDatabase.GetAssetPath(asset);
@@ -306,7 +288,7 @@ public class StESkyLightmapBaker : EditorWindow
 
         StESkyLightmapBakeData data = LoadOrCreateData(folder);
 
-        //ベイク前に元のマテリアルに戻す(前回のベイクの割り当てを外す)
+        //前回のベイクの割り当てを外す
         if (data.mode != (int)BakeLevel.Off) { RestoreMaterials(data); }
         data.mode = (int)BakeLevel.Off;
 
@@ -324,7 +306,7 @@ public class StESkyLightmapBaker : EditorWindow
             }
         }
 
-        //空のベイクに発光を含めない(室内のベイクと二重になるため)
+        //室内のベイクと二重になるので空のベイクに発光を含めない
         List<Material> emissive = new List<Material>();
         List<MaterialGlobalIlluminationFlags> emissiveFlags = new List<MaterialGlobalIlluminationFlags>();
         foreach (Renderer r in FindObjectsOfType<Renderer>())
@@ -338,20 +320,19 @@ public class StESkyLightmapBaker : EditorWindow
             }
         }
 
-        //元の設定
         long sDate0 = manager.Editor_GetSDate();
         UnityEngine.Rendering.AmbientMode ambientMode0 = RenderSettings.ambientMode;
         Color ambientLight0 = RenderSettings.ambientLight;
         float ambientIntensity0 = RenderSettings.ambientIntensity;
         Material skybox0 = RenderSettings.skybox;
-        List<UnityEngine.Object> temps = new List<UnityEngine.Object>(); //ベイク用の空(終わったら破棄する)
+        List<UnityEngine.Object> temps = new List<UnityEngine.Object>(); //終わったら破棄する
 
         List<StESkyLightmapBakeData.SampleInfo> infos = new List<StESkyLightmapBakeData.SampleInfo>();
         List<LayoutEntry> layoutRef = null;
         int lightmapCount = -1;
         bool isOK = false;
 
-        //品質の設定は複製に入れて、元の Lighting Settings は変えない
+        //元の Lighting Settings は変えない
         LightingSettings bakeLs = Instantiate(ls);
         bakeLs.name = ls.name + " (StE Bake)";
         bakeLs.autoGenerate = false;
@@ -376,7 +357,7 @@ public class StESkyLightmapBaker : EditorWindow
 
             foreach (Sample s in samples)
             {
-                RenderSettings.skybox = skybox0; //Manager は RenderSettings.skybox に空の値を書き込むので、StE の空に戻してから更新する
+                RenderSettings.skybox = skybox0; //Manager は RenderSettings.skybox に空の値を書き込む
                 manager.Editor_SetSDateAndRefresh(s.sDate);
                 Vector3 sunDir = manager.Editor_GetMainStarDir();
                 StESkyLightmapBakeData.SampleInfo info = new StESkyLightmapBakeData.SampleInfo
@@ -389,8 +370,8 @@ public class StESkyLightmapBaker : EditorWindow
                     ambient = manager.Editor_GetSkyAmbient(),
                 };
 
-                //この時刻の空を写したキューブマップを、新しいマテリアルでベイク用の空にする。
-                //StE の空のマテリアルのままだと、ライトマッパーがスクリプトで変えた値を拾わず、元の時刻の空で焼いてしまう
+                //StE の空のマテリアルのままだと、ライトマッパーがスクリプトで変えた値を拾わず
+                //元の時刻の空で焼くので、空を写したキューブマップの新しいマテリアルを使う
                 Cubemap skyCube = new Cubemap(OPEN_SKY_SIZE, TextureFormat.RGBAHalf, false) { name = "StE_BakeSky_" + s.slot, hideFlags = HideFlags.DontSave };
                 temps.Add(skyCube);
                 if (!CaptureSky(skyCube, out info.openSky)) { return; }
@@ -439,7 +420,7 @@ public class StESkyLightmapBaker : EditorWindow
         }
         if (!isOK)
         {
-            //途中のライトマップを残さない(前のベイク結果が上書きされていなければ、切り替えで戻せる)
+            //前のベイク結果が上書きされていなければ、切り替えで戻せる
             SetOff(data);
             AssetDatabase.SaveAssets();
             Debug.LogWarning("StE_SkyLightmap: ベイクを中止したので Off にしました");
@@ -470,11 +451,7 @@ public class StESkyLightmapBaker : EditorWindow
 
     //---------------- 開けた場所の空光 ----------------
 
-    /// <summary>
-    /// 今の空(RenderSettings.skybox)をキューブマップに写し(ベイク用の空に使う)、開けた場所の空光を求める。
-    /// 開けた場所の空光：遮るもののない上向きの面が受ける光(線形。一様な輝度1の空なら1 = SkyLM と同じ単位)。
-    /// 上半球を cos の重みで平均する。SkyLM をこれで割ると空の見え方だけになる
-    /// </summary>
+    /// <summary>線形・一様な輝度 1 の空なら 1(SkyLM と同じ単位)</summary>
     private static bool CaptureSky(Cubemap cube, out Vector3 openSky)
     {
         openSky = Vector3.zero;
@@ -504,7 +481,7 @@ public class StESkyLightmapBaker : EditorWindow
                     for (int x = 0; x < OPEN_SKY_SIZE; x++)
                     {
                         float u = 2f * (x + 0.5f) / OPEN_SKY_SIZE - 1f;
-                        float v = 1f - 2f * (y + 0.5f) / OPEN_SKY_SIZE; //1行目が面の上端(側面では空の側)
+                        float v = 1f - 2f * (y + 0.5f) / OPEN_SKY_SIZE; //1 行目が面の上端(側面では空の側)
                         float up = face == CubemapFace.PositiveY ? 1f : v;
                         if (up <= 0f) { continue; }
                         float d2 = 1f + u * u + v * v;
@@ -527,15 +504,12 @@ public class StESkyLightmapBaker : EditorWindow
             Debug.LogError("StE_SkyLightmap: 空が真っ暗か、値が壊れているためベイクできません(開けた場所の空光 " + openSky.ToString("F6") + ")。大気密度などを確かめてください");
             return false;
         }
-        //ほとんど光のない色の成分で割って、ノイズが増幅されないようにする
+        //ノイズが増幅されないよう、ほとんど光のない色の成分では割らない
         openSky = Vector3.Max(openSky, Vector3.one * (max * 0.01f));
         return true;
     }
 
-    /// <summary>
-    /// 焼いた SkyLM の明るい所(上位 1%)と開けた場所の空光を比べ、別の空で焼かれていないか確かめる。
-    /// 開けた場所の空光より大幅に明るい、または色の比が大きく違えば警告する(暗いだけなら、開けた面がないシーンとして扱う)
-    /// </summary>
+    /// <summary>暗いだけなら開けた面がないシーンとして扱う</summary>
     private static void CheckBakedSky(StESkyLightmapBakeData.SampleInfo info)
     {
         const int SIZE = 256;
@@ -570,9 +544,7 @@ public class StESkyLightmapBaker : EditorWindow
 
     //---------------- ライトマップ UV ----------------
 
-    /// <summary>
-    /// ライトマップを使うメッシュの UV を調べ、問題があれば Generate Lightmap UVs を ON にするか尋ねる。中止なら false
-    /// </summary>
+    /// <summary>中止なら false</summary>
     private static bool CheckLightmapUVs()
     {
         List<ModelImporter> importers = new List<ModelImporter>();
@@ -620,7 +592,7 @@ public class StESkyLightmapBaker : EditorWindow
         return true;
     }
 
-    //ライトマップに使う UV(UV2、なければ UV)の問題。0〜1 の外・潰れた三角形・重なり。なければ null
+    //UV2・なければ UV。問題がなければ null
     private static string FindUVProblem(Mesh mesh)
     {
         Vector3[] verts = mesh.vertices;
@@ -643,7 +615,7 @@ public class StESkyLightmapBaker : EditorWindow
             float det = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
             if (Mathf.Abs(det) < 1e-10f) { collapsed += a3; continue; }
 
-            //格子の中心が三角形の内側(辺の上は除く)にあるかで重なりを数える
+            //辺の上は除く
             int x0 = Mathf.Max(Mathf.FloorToInt(Mathf.Min(a.x, b.x, c.x) * UV_CHECK_SIZE), 0);
             int x1 = Mathf.Min(Mathf.CeilToInt(Mathf.Max(a.x, b.x, c.x) * UV_CHECK_SIZE), UV_CHECK_SIZE - 1);
             int y0 = Mathf.Max(Mathf.FloorToInt(Mathf.Min(a.y, b.y, c.y) * UV_CHECK_SIZE), 0);
@@ -669,9 +641,7 @@ public class StESkyLightmapBaker : EditorWindow
 
     //---------------- 時刻を探す ----------------
 
-    /// <summary>
-    /// 主星の高度から、昼(南中)と朝・夕(東・西で高度 twilightAltitude)の時刻を探す。見つからなければ null
-    /// </summary>
+    /// <summary>見つからなければ null</summary>
     private List<Sample> FindSamples()
     {
         List<Sample> list = new List<Sample>();
@@ -690,7 +660,6 @@ public class StESkyLightmapBaker : EditorWindow
             return list;
         }
 
-        //1日を調べて南中(高度が最大)を探す
         double dt = day / SCAN_STEPS;
         int best = 0;
         float bestAlt = float.MinValue;
@@ -700,7 +669,6 @@ public class StESkyLightmapBaker : EditorWindow
             float a = AltitudeAt(t0 + k * dt);
             if (a > bestAlt) { bestAlt = a; best = k; }
         }
-        //三分探索で詰める
         double lo = t0 + (best - 1) * dt, hi = t0 + (best + 1) * dt;
         for (int i = 0; i < REFINE_ITER; i++)
         {
@@ -718,7 +686,6 @@ public class StESkyLightmapBaker : EditorWindow
         Sample noon = new Sample { label = "昼", slot = 1, sDate = manager.Editor_SecondsToSDate(tNoon) };
         if (level != BakeLevel.High) { list.Add(noon); return list; }
 
-        //南中の前後半日を調べ、朝(昇る途中)・夕(沈む途中)に高度 target を通る時刻を探す
         int half = SCAN_STEPS / 2;
         float[] alt = new float[2 * half + 1];
         float minAlt = float.MaxValue;
@@ -737,7 +704,7 @@ public class StESkyLightmapBaker : EditorWindow
         }
 
         double tMorning = double.NaN, tEvening = double.NaN;
-        for (int j = 0; j > -half; j--) //南中から遡って、最初に target を下回る所
+        for (int j = 0; j > -half; j--)
         {
             if (alt[j - 1 + half] < target && alt[j + half] >= target)
             {
@@ -745,7 +712,7 @@ public class StESkyLightmapBaker : EditorWindow
                 break;
             }
         }
-        for (int j = 0; j < half; j++) //南中から進んで、最初に target を下回る所
+        for (int j = 0; j < half; j++)
         {
             if (alt[j + half] >= target && alt[j + 1 + half] < target)
             {
@@ -765,10 +732,8 @@ public class StESkyLightmapBaker : EditorWindow
         return list;
     }
 
-    /// <summary>
-    /// 太陽日(秒)= 1 / |1/自転周期 − 1/公転周期|。公転は恒星を回る祖先(衛星なら親の惑星)の周期。
-    /// 自転しない・主星がほぼ動かない(潮汐固定)・フリーモードなら 0
-    /// </summary>
+    /// <summary>秒・自転しない・潮汐固定・フリーモードなら 0</summary>
+    //公転は恒星を回る祖先(衛星なら親の惑星)の周期
     private double GetSolarDay()
     {
         string bodyName = manager.Editor_GetObsBodyName();
@@ -779,7 +744,6 @@ public class StESkyLightmapBaker : EditorWindow
         double p = manager.rotationPeriod_planet[idx];
         if (p == 0) { return 0; }
 
-        //恒星を回る祖先
         int root = idx;
         if (manager.parentType_planet != null && manager.parentIndex_planet != null)
         {
@@ -794,7 +758,7 @@ public class StESkyLightmapBaker : EditorWindow
         double porb = manager.orbitalPeriod_planet != null && root < manager.orbitalPeriod_planet.Length ? manager.orbitalPeriod_planet[root] : 0;
 
         double rate = 1.0 / p - (porb > 0 ? 1.0 / porb : 0.0);
-        if (Math.Abs(rate) * Math.Abs(p) < 1e-3) { return 0; } //1日が自転周期の1000倍より長い(ほぼ動かない)
+        if (Math.Abs(rate) * Math.Abs(p) < 1e-3) { return 0; } //1 日が自転周期の 1000 倍より長い
         return 1.0 / Math.Abs(rate);
     }
 
@@ -804,7 +768,7 @@ public class StESkyLightmapBaker : EditorWindow
         return Altitude(manager.Editor_GetMainStarDir());
     }
 
-    //高度が target を通る時刻を二分法で求める(tBelow で下、tAbove で上)
+    //tBelow で下・tAbove で上
     private double Bisect(double tBelow, double tAbove, float target)
     {
         for (int i = 0; i < REFINE_ITER; i++)
@@ -828,9 +792,7 @@ public class StESkyLightmapBaker : EditorWindow
 
     //---------------- ライトマップ ----------------
 
-    /// <summary>
-    /// ライトマップの枚数と各 Renderer の lightmapIndex・lightmapScaleOffset が、最初のベイクと一致するか
-    /// </summary>
+    /// <summary>最初のベイクと比べる</summary>
     private static bool CheckLayout(ref List<LayoutEntry> layoutRef, ref int countRef, string label)
     {
         int count = LightmapSettings.lightmaps.Length;
@@ -841,7 +803,6 @@ public class StESkyLightmapBaker : EditorWindow
             layout.Add(new LayoutEntry { renderer = r, index = r.lightmapIndex, scaleOffset = r.lightmapScaleOffset });
         }
 
-        //ライトマップができていなければ止める(以前は空のまま進み、SkyLM もマテリアルも作られずにエラーも出なかった)
         if (count == 0 || layout.Count == 0)
         {
             int giStatic = 0, giLightmaps = 0;
@@ -880,9 +841,7 @@ public class StESkyLightmapBaker : EditorWindow
         return true;
     }
 
-    /// <summary>
-    /// 今のライトマップ(lightmapColor の EXR)を出力フォルダに SkyLM_ラベル_番号.exr として写し、線形の HDR として読み込む
-    /// </summary>
+    /// <summary>線形の HDR として読み込む</summary>
     private static List<Texture2D> CopyLightmaps(string folder, string label)
     {
         List<Texture2D> result = new List<Texture2D>();
@@ -906,7 +865,6 @@ public class StESkyLightmapBaker : EditorWindow
         return result;
     }
 
-    //SkyLM のインポート設定：線形(sRGB オフ)・HDR 圧縮(BC6H)・Mipmap あり・Clamp
     private static void SetupSkyLMImporter(string path)
     {
         TextureImporter ti = AssetImporter.GetAtPath(path) as TextureImporter;
@@ -944,10 +902,7 @@ public class StESkyLightmapBaker : EditorWindow
 
     //---------------- マテリアル ----------------
 
-    /// <summary>
-    /// ライトマップを使う Renderer の Standard のマテリアルを、lightmapIndex ごとに SkyLightmapStandard へ複製して割り当てる
-    /// (MaterialPropertyBlock はビルドに保存されないので使わない)
-    /// </summary>
+    /// <summary>MaterialPropertyBlock はビルドに保存されないので複製する</summary>
     private void AssignMaterials(StESkyLightmapBakeData data, string folder, Shader skyShader, Dictionary<Renderer, int> targets)
     {
         string matFolder = folder + "/Materials";
@@ -1044,7 +999,7 @@ public class StESkyLightmapBaker : EditorWindow
         foreach (StESkyLightmapBakeData.SampleInfo info in data.samples)
         {
             int slot = SlotOf(info);
-            if (data.mode != (int)BakeLevel.High && slot != 1) { continue; } //Medium は昼だけ(使わないテクスチャをビルドに含めない)
+            if (data.mode != (int)BakeLevel.High && slot != 1) { continue; } //使わないテクスチャをビルドに含めない
             Texture2D tex = lmIndex < info.lightmaps.Count ? info.lightmaps[lmIndex] : null;
             c.SetTexture("_SkyLM" + slot, tex);
             c.SetVector("_SkyLMOpen" + slot, new Vector4(info.openSky.x, info.openSky.y, info.openSky.z, 1f));
@@ -1096,7 +1051,7 @@ public class StESkyLightmapBaker : EditorWindow
         return true;
     }
 
-    //今のシーンのベイクの記録。なければ null(作らない)
+    //なければ null(作らない)
     private StESkyLightmapBakeData FindData()
     {
         Scene scene = SceneManager.GetActiveScene();
