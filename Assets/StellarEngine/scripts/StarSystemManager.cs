@@ -5951,14 +5951,11 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    private float sky_prevObserverY; //空に最後に渡した観測者の y(変わったときだけ渡す)
-    private bool sky_isObserverYSet; //空に観測者の y を渡したか(false なら必ず渡す)
+    private float sky_prevObserverY; //変わったときだけ渡す
+    private bool sky_isObserverYSet; //false なら必ず渡す
 
-    /// <summary>
-    /// 空(StEAtmosphere)の観測者の高さ _ObserverY に天球(cSphere)の y を渡す。
-    /// マテリアルの UseObserverY(_UseObserverY)が ON なら、空はカメラではなくこの高さを使う(Manager の UpdateAtmParams(地上の光の透過率・霧)と同じ点で、
-    /// シーンビュー・ライトベイクでもプレイモードと同じ空になる)。OFF なら空はカメラの y を使う。トグルは Manager からは変えない
-    /// </summary>
+    /// <summary>マテリアルの UseObserverY が ON ならシーンビュー・ベイクでもプレイモードと同じ空になる</summary>
+    //_UseObserverY は Manager からは変えない
     private void ApplySkyObserverY()
     {
         if (!isUseStEAtmosphere || cSphere == null) { return; }
@@ -5968,8 +5965,7 @@ public class StarSystemManager : UdonSharpBehaviour
         if (sky_isObserverYSet && y == sky_prevObserverY) { return; }
         sky_isObserverYSet = true;
         sky_prevObserverY = y;
-        sky.SetFloat("_ObserverY", y); //_UseObserverY はマテリアルの設定のまま(以前は毎回 1 にしていたので OFF にできなかった)
-        //地平線も観測者の高さに合わせる(天体の更新を待たない)
+        sky.SetFloat("_ObserverY", y);
         if (atm_isValid) { UpdateHorizonGlobal(CalcSkyObserverH0(sky, y)); }
     }
 
@@ -5980,10 +5976,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return Mathf.Max(0f, alt + atm_floorH);
     }
 
-    /// <summary>
-    /// 地平線(空の地面・見えない底の球に接する向き)の仰角を求め、シェーダーのグローバル変数 _UdonStE_Horizon(Shaders/StEObserver.cginc)に渡す。
-    /// x：仰角の sin = −√(h0 (2X + h0)) / (X + h0)(桁落ちしない形)、y：1 で天体を地平線で隠す(isUseHorizonMask・StEAtmosphere の大気の中・大気の外にいない)
-    /// </summary>
+    /// <summary>x 仰角の sin(桁落ちしない形)・y 1 で天体を地平線で隠す</summary>
     private void UpdateHorizonGlobal(float h0)
     {
         horizon_isValid = atm_isValid && !jump_isSpace;
@@ -6015,16 +6008,13 @@ public class StarSystemManager : UdonSharpBehaviour
         return kmPerUnit > 0f ? y + jump_altKm / kmPerUnit : y;
     }
 
-    //Importer が今の大気(atm*)を書き込んだときに、その大気の番号を記録する(-1 は天体ごとの大気にない値)
+    //-1 は天体ごとの大気にない値
     public void SetAtmCurrentIndex(int index)
     {
         atm_currentIndex = index;
     }
 
-    /// <summary>
-    /// StEAtmosphere に大気の値(Importer が AtmosphereAsset から書き込んだもの)を渡す。isAtmImported が OFF ならマテリアルの値のまま。
-    /// 天体ごとの大気は ApplyObsAtmosphere が atm* に写してから、ここで渡す
-    /// </summary>
+    /// <summary>isAtmImported が OFF ならマテリアルの値のまま</summary>
     private void ApplyAtmParams(Material sky)
     {
         if (!isAtmImported) { return; }
@@ -6038,11 +6028,7 @@ public class StarSystemManager : UdonSharpBehaviour
         sky.SetFloat("_ScatterBrightness", atmLutBrightness * atmLayerScatterBrightness);
     }
 
-    /// <summary>
-    /// StEAtmosphere に吸収層を渡す。層ごとに個別のプロパティ(_AbsorbShell0〜3 / _AbsorbTau0〜3)に入れ、使わない層は 0 にする。
-    /// 層の数は absorbBottom_layer / absorbTop_layer / absorbTau_layer の短い方(最大 MAX_ABSORB_LAYER)
-    /// _AbsorbShell の zw には縁の幅(absorbSoftBottom_layer / absorbSoftTop_layer。足りない番号は0)を、層の厚さの半分までにクランプして入れる
-    /// </summary>
+    /// <summary>使わない層は 0・縁の幅は層の厚さの半分までにクランプする</summary>
     private void ApplyAbsorbLayers(Material sky)
     {
         //プロパティ名(毎回の文字列連結を避けるため初回だけ作る)
@@ -6093,29 +6079,20 @@ public class StarSystemManager : UdonSharpBehaviour
         sky.SetFloat("_AbsorbLayerCount", n);
     }
 
-    /// <summary>
-    /// 空(StEAtmosphere)の露出(_Brightness の skyLightBase を除いた部分)。地上のライトと同じ相対ライティング。
-    /// 地上は各ライトに G = LogScaling(F) / F(F は地表の全光量)を掛けているのと同じなので、空も選んだライトの放射束の合計に
-    /// 1つのゲインを掛ける(光源どうしの比 _LightIntensity は変えない。明るい光源だけを弱めると、薄明が消える・月が太陽並みになるなどで破綻する)。
-    /// 順応量 F_adapt = skyAdaptFlux(fluxAllSurface + 空の明るさの見積もり skyDiffuseFlux。CalcSkyLightEff で求め、地上のライト・環境光と共通)。
-    /// 空自身の明るさを含めるので、日没直後に地表の全光量が落ちても、太陽に照らされた空のゲインは上がりすぎない。
-    /// skyAdaptStrength で、順応なし(LogScaling(合計))と順応ありを対数で混ぜる
-    /// </summary>
+    /// <summary>光源どうしの比は変えず、選んだライトの放射束の合計に 1 つのゲインを掛ける</summary>
+    //詳細: docs/observer.md 空の露出
     private float CalcSkyExposure(float totalFlux)
     {
-        //順応なし：候補すべての合計で決めた明るさ(弱いライトを切っても、残ったライトの明るさが変わらないよう、選んだ分の割合を掛ける)
+        //弱いライトを切っても残ったライトの明るさが変わらないよう、選んだ分の割合を掛ける
         float bNoAdapt = skyLightFluxAll > 0f ? LogScaling(skyLightFluxAll) * (totalFlux / skyLightFluxAll) : 0f;
         if (!atm_isValid || isSkyLightFluxOrder || skyAdaptStrength <= 0f || !(totalFlux > 0f)) { return bNoAdapt; }
 
-        //観測者の順応量(測光・順応の速さを含む。UpdateObserverAdapt)
         float fAdapt = obs_adaptSkyFlux;
         if (!(fAdapt > MIN_F)) { return bNoAdapt; }
 
-        //明順応限界より上は対数圧縮をやめて線形に明るくする(ObsToneScaling)
         float bAdapt = totalFlux * ObsToneScaling(fAdapt) / fAdapt;
 
-        //見える照度の下限(暗所視境界 thresholdLx)を下回ったら、地上のライト(GetBelow)と同じく照度に比例して暗くする
-        //(ゲインは空自身の明るさで正規化されるので、これがないとどんなに暗い薄明でも順応後の明るさまで持ち上がる)
+        //暗所視境界を下回ったら照度に比例して暗くする(詳細: docs/observer.md 空の露出)
         float adaptLx = fAdapt * GetLxPerFlux(skyAdaptFlux, skyAdaptLx);
         if (thresholdLx > 0f && adaptLx < thresholdLx) { bAdapt *= Mathf.Max(adaptLx, 0f) / thresholdLx; }
 
@@ -6125,12 +6102,8 @@ public class StarSystemManager : UdonSharpBehaviour
         return Mathf.Pow(bNoAdapt, 1f - skyAdaptStrength) * Mathf.Pow(bAdapt, skyAdaptStrength);
     }
 
-    /// <summary>
-    /// ライトごとの空への寄与の見積もり skyLightEff(大気上端の放射束 × EstimateSkyLuminance)と、順応量を求める(UpdateLight から呼ぶ。fluxAllSurface を求めた後)。
-    /// skyDiffuseFlux = skyAdaptWeight × Σ skyLightEff(空の明るさ。地表を照らす天空光とみなす)、
-    /// skyAdaptFlux = fluxAllSurface + skyDiffuseFlux、skyAdaptLx はその照度。空の露出と、地上のライト・環境光(isUseSkyAdaptGround)で共通に使う。
-    /// StEAtmosphere を使わないとき・見積もりがすべて0(宇宙から見下ろすときなど)は、skyLightEff を大気上端の放射束にし、skyDiffuseFlux = 0
-    /// </summary>
+    /// <summary>UpdateLight から fluxAllSurface を求めた後に呼ぶ</summary>
+    //見積もりがすべて 0(宇宙から見下ろすときなど)なら skyLightEff を大気上端の放射束にし、skyDiffuseFlux = 0
     private void CalcSkyLightEff()
     {
         int n = L_lightObj.Length;
@@ -6144,9 +6117,9 @@ public class StarSystemManager : UdonSharpBehaviour
         skyLightFluxAll = 0f;
         skyLightEffMax = 0f;
         float sumEff = 0f;
-        //雲：空のうち雲に覆われた割合を、空の明るさの代わりに雲の明るさの見積もりにする(順応量だけ。skyLightEff は空のまま)
+        //雲に覆われた割合は雲の明るさの見積もりにする(順応量だけ。skyLightEff は空のまま)
         float cloudFrac = isEstimate ? GetCloudAdaptFraction() : 0f;
-        float cloudDelta = 0f; //雲による空の明るさの見積もりの増減(Σ 放射束 × 割合 × (雲 - 空))
+        float cloudDelta = 0f; //Σ 放射束 × 割合 × (雲 - 空)
         for (int ai = 0; ai < L_activeCount; ai++)
         {
             int i = L_active[ai];
@@ -6183,9 +6156,7 @@ public class StarSystemManager : UdonSharpBehaviour
         skyAdaptLx = fluxAllSurface_lx + skyDiffuseFlux * LX;
     }
 
-    //地表の照度に当たる放射束(直接光 fluxAllSurface + 天空光 skyDiffuseFlux)。
-    //地平線の下の光源は直接光の透過率がほぼ0になるので、薄明の明るさは天空光だけが持つ。
-    //照度の表示・星空・光点と光芒の昼間の抑制に使う(StEAtmosphere を使わないときは skyDiffuseFlux = 0 で fluxAllSurface と同じ)
+    //地平線の下の光源は直接光の透過率がほぼ 0 なので、薄明の明るさは天空光が持つ
     private float GetIlluminanceFlux()
     {
         float f = fluxAllSurface + skyDiffuseFlux;
@@ -6201,11 +6172,8 @@ public class StarSystemManager : UdonSharpBehaviour
     //-------------------------------
     //観測者の見え方(ObserverProfile)
 
-    /// <summary>
-    /// 今のプロファイル(currentPresetIndex)の見え方を profile_* の配列から読む。番号が変わったときだけ読み(force なら必ず)、
-    /// 変わったときは順応と残像をやり直す(新しい目は即座にその場の明るさに慣れているとみなす)。
-    /// 配列がない(再インポート前)ときは、暗所視境界などは今の値のまま、感度1・明順応限界なし・即座に順応・全体測光・プルキンエ現象と残像なし(従来と同じ動作)
-    /// </summary>
+    /// <summary>番号が変わったときだけ読む。配列がなければ従来と同じ動作</summary>
+    //詳細: docs/observer.md 順応
     private void ApplyObserverProfile(bool force)
     {
         int p = currentPresetIndex;
@@ -6247,7 +6215,7 @@ public class StarSystemManager : UdonSharpBehaviour
         obs_meteringAngle = profile_meteringAngle[p];
         obs_meteringSourceGain = Mathf.Max(profile_meteringSourceGain[p], 0f);
 
-        //暗所視の色は輝度を1に正規化する(輝度を保ったまま色だけを変える)
+        //輝度を保ったまま色だけを変える
         Color tint = profile_purkinjeTint[p];
         float tintLum = 0.2126f * tint.r + 0.7152f * tint.g + 0.0722f * tint.b;
         obs_purkinjeTint = tintLum > 0f ? new Color(tint.r / tintLum, tint.g / tintLum, tint.b / tintLum, 1f) : Color.white;
@@ -6272,10 +6240,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 色温度を、今のプロファイルの分光感度の色に変換する。isUseWhiteReference が ON なら、白の基準の色温度の色で成分ごとに割り、
-    /// 元の色と同じ最大成分に揃える(白の基準の温度の光が白になる)
-    /// </summary>
+    /// <summary>isUseWhiteReference が ON なら白の基準の温度の光が白になる</summary>
     private Color ObsTempToColor(float teff)
     {
         Color c = TempToColor(profile_teff, profile_color, profile_count[currentPresetIndex], profile_index[currentPresetIndex], teff, 1.0f);
@@ -6286,18 +6251,15 @@ public class StarSystemManager : UdonSharpBehaviour
         return new Color(s.r * m0, s.g * m0, s.b * m0, 1f);
     }
 
-    /// <summary>
-    /// 順応量の対数圧縮。明順応限界(obs_photopicLx)までは LogScaling、超えた分は対数圧縮が効かず線形に増える(限界で値と傾きを連続にする)
-    /// </summary>
+    /// <summary>明順応限界までは LogScaling・超えた分は線形(値と傾きを連続にする)</summary>
     private float ObsToneScaling(float f)
     {
-        if (isUseLegacyRelativeLighting || !(obs_photopicLx > 0f)) { return LogScaling(f); } //旧相対ライティングは常に対数圧縮
+        if (isUseLegacyRelativeLighting || !(obs_photopicLx > 0f)) { return LogScaling(f); }
         float limit = obs_photopicLx / LX;
         if (!(f > limit)) { return LogScaling(f); }
         return LogScaling(limit) + LogScalingSlope(limit) * (f - limit);
     }
 
-    //LogScaling の傾き(x > 0)。x ≥ 1 では log10(x) + 1、x < 1 では 1 / (1 - log10(x)) の微分
     private float LogScalingSlope(float x)
     {
         float lg = Mathf.Log10(x);
@@ -6312,14 +6274,12 @@ public class StarSystemManager : UdonSharpBehaviour
         return flux > MIN_F ? lx / flux : LX;
     }
 
-    /// <summary>
-    /// 測光(中央重点・スポット)で順応量に足す、視野に入った光源の直接光(放射束)。頭の正面からの角度で重みを付ける。
-    /// 中央重点は exp(-(角度 / meteringAngle)²)、スポットは meteringAngle の円錐(縁の 20% でなめらかに0)。全体測光・プレイヤーがいないときは0
-    /// </summary>
+    /// <summary>中央重点・スポットで順応量に足す光源の直接光</summary>
+    //詳細: docs/observer.md 順応
     private float CalcMeteringFlux()
     {
         if (obs_meteringMode <= 0 || !(obs_meteringSourceGain > 0f)) { return 0f; }
-        if (obs_isAdaptInstant) { return 0f; } //エディタのプレビュー(OnValidate)ではプレイヤーがいないので全体測光にする
+        if (obs_isAdaptInstant) { return 0f; } //エディタのプレビューではプレイヤーがいない
         VRCPlayerApi player = Networking.LocalPlayer;
         if (!Utilities.IsValid(player)) { return 0f; }
 
@@ -6349,7 +6309,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return sum * obs_meteringSourceGain;
     }
 
-    //順応量を目標へ対数で近づける。明るくなるときは明順応、暗くなるときは暗順応の時定数(0なら即座)
+    //明るくなるときは明順応・暗くなるときは暗順応の時定数(0 なら即座)
     private float AdaptStep(float current, float target, float dt)
     {
         if (!(target > MIN_F)) { target = MIN_F; }
@@ -6360,18 +6320,8 @@ public class StarSystemManager : UdonSharpBehaviour
         return Mathf.Exp(Mathf.Lerp(Mathf.Log(current), Mathf.Log(target), k));
     }
 
-    /// <summary>
-    /// 観測者の順応(UpdateLight / UpdateSkyPreview で CalcSkyLightEff の後に呼ぶ)。
-    /// ① 測光：目標 = 全体の順応量(空 skyAdaptFlux、地上 groundAdaptFlux の元)+ CalcMeteringFlux
-    /// ② 順応の速さ：実時間(Time.time)で目標に近づける。初回・プロファイルを変えたとき・プレビュー(obs_isAdaptInstant)は即座
-    /// ③ 残像：目標が明順応限界を超えている間は飽和の時間を貯め(afterimageBuildTime まで)、超えていなければ afterimageRecoveryTime で減らす。
-    ///    感度は 1 − afterimageDepth × 貯めた割合 まで落ちる。obs_gain = 感度 × これ
-    /// ④ プルキンエ現象：順応量が暗所視境界を下回った桁数で強さを決める
-    /// ⑤ 露出の補正 obs_exposureCor：今の地上の光量に即座に順応したとき(LogScaling)に対する、実際の順応量でのゲイン(ObsToneScaling)の比。
-    ///    順応した値を直接使わない天体メッシュ・光点・塵円盤・雲に掛ける
-    /// isUseLegacyRelativeLighting が ON なら旧相対ライティング: 測光なし・即座に順応・残像なし・白への飽和なし(ObsToneScaling も LogScaling)で、
-    /// 順応量はその場の全光量と同じになり、露出の補正は1になる
-    /// </summary>
+    /// <summary>UpdateLight / UpdateSkyPreview で CalcSkyLightEff の後に呼ぶ</summary>
+    //詳細: docs/observer.md 順応
     private void UpdateObserverAdapt()
     {
         bool isLegacy = isUseLegacyRelativeLighting;
@@ -6384,7 +6334,7 @@ public class StarSystemManager : UdonSharpBehaviour
         float dt = now - obs_adaptTime;
         obs_adaptTime = now;
         bool isInstant = isLegacy || obs_isAdaptInstant || !obs_isAdaptInit || !(dt >= 0f);
-        if (isLegacy) { obs_saturationLoad = 0f; } //残像は使わない(戻したときに古い飽和が残らないよう消す)
+        if (isLegacy) { obs_saturationLoad = 0f; } //戻したときに古い飽和が残らないよう消す
         obs_isAdaptInit = true;
 
         if (isInstant)
