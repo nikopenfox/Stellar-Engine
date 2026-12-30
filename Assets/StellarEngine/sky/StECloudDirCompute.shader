@@ -1,13 +1,7 @@
 ﻿Shader "StellarEngine/StECloudDirCompute"
 {
-    //雲(StECloud)を方向テクスチャに描く CustomRenderTexture のシェーダー(計算側)。
-    //大きい方向テクスチャ(StECloudDirAccum、幅 W × 高さ H)を 4 × 4 の格子に分け、フレームごとにその中の 1 点(番 _UdonStE_CloudPhase の位置)だけを、
-    //この小さいテクスチャ(W/4 × H/4)の全テクセルで計算する(大きい方で 15/16 を早期 return しても、同じ warp の中で計算する画素が混ざるので速くならない)。
-    //向き → テクセルの対応は StECloudCore.cginc の CloudDirToUV(方位 × 仰角。仰角は地平線の近くほど細かい)。
-    //値はマテリアルではなく、StarSystemManager が雲のマテリアルと同じ値をグローバル変数 _UdonStE_<名前> で渡す
-    //(CustomRenderTexture のマテリアルには MaterialPropertyBlock を使えず、マテリアルに書くと実行中にアセットが書き換わるため)
-    //CustomRenderTexture の設定：Material にこのシェーダーのマテリアル、Update Mode は StarSystemManager が切り替える(Realtime / OnDemand)、
-    //大きさは StECloudDirAccum の 1/4(例 1024 × 256)、Color Format は R16G16B16A16_SFLOAT、Filter は Point
+    //雲を方向テクスチャに描く CustomRenderTexture(計算側)。4 × 4 の格子の 1 点ずつ描く
+    //設定を誤ると崩れる。詳細: docs/cloud.md 方向テクスチャの CustomRenderTexture
     Properties
     {
     }
@@ -24,9 +18,9 @@
             #pragma fragment frag
             #pragma target 3.5
 
-            #define _CLOUD_VOLUME //ボリューメトリックだけ(2D は画面の画素ごとに描く)
+            #define _CLOUD_VOLUME //2D は画面の画素ごとに描く
             #define STE_CLOUD_DIRECTIONAL //観測者の高さは常に _ObserverY
-            //雲のマテリアルの値をグローバル変数から読む(StarSystemManager の CloudSetFloat などが _UdonStE<名前> にも設定する)
+            //StarSystemManager の CloudSetFloat などが _UdonStE<名前> にも設定する
             #define _AbsorbLayerCount _UdonStE_AbsorbLayerCount
             #define _AbsorbScatter0 _UdonStE_AbsorbScatter0
             #define _AbsorbScatter1 _UdonStE_AbsorbScatter1
@@ -92,8 +86,8 @@
             #define _ZenithOpticalDepth _UdonStE_ZenithOpticalDepth
             #include "StECloudCore.cginc"
 
-            float _UdonStE_CloudPhase; //番(0〜15。StarSystemManager が毎フレーム進める)
-            //番 → 4 × 4 の格子の中の位置(x + 4 y)。続く番が離れた所になるよう Bayer 行列の順にする
+            float _UdonStE_CloudPhase; //0〜15
+            //続く番が離れた所になるよう Bayer 行列の順にする
             static const int CLOUD_DIR_ORDER[16] = { 0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12 };
 
             float4 frag (v2f_customrendertexture i) : SV_Target
@@ -110,7 +104,7 @@
             ENDCG
         }
 
-        //エディタ用：蓄積側の大きさの全テクセルを一度に描く(StarSystemManager の Editor_RenderCloudDirFull が Graphics.Blit で使う)
+        //エディタ用：全テクセルを一度に描く(Editor_RenderCloudDirFull が Graphics.Blit で使う)
         Pass
         {
             Name "Full"
@@ -188,7 +182,7 @@
             #include "UnityCG.cginc"
             #include "StECloudCore.cginc"
 
-            float4 _UdonStE_CloudDirFullSize; //蓄積側の大きさ(テクセル)
+            float4 _UdonStE_CloudDirFullSize; //テクセル
 
             float4 fragFull (v2f_img i) : SV_Target
             {

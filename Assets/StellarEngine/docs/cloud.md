@@ -122,3 +122,18 @@ B のミップは 2×2 の最大を周りの 3×3 に広げたもの。広げて
 ### 方向テクスチャの形
 
 u = 方位 / 2π + 0.5（方位は +z から +x 回り）、v = 0.5 + 0.5 sign(e) log(1 + |e| / A0) / log(1 + (π/2) / A0)（e は仰角）。地平線では 1 テクセルの仰角が 2 A0 L / 高さ（L = log(1 + (π/2) / A0)）、天頂・天底では 2 (π/2 + A0) L / 高さ。
+
+## 方向テクスチャの CustomRenderTexture
+
+大きい方向テクスチャ（蓄積側、幅 W × 高さ H）を 4 × 4 の格子に分け、フレームごとにその中の 1 点（番 `_UdonStE_CloudPhase` の位置）だけを、小さいテクスチャ（計算側、W/4 × H/4）の全テクセルで計算する。大きい方で 15/16 を早期 return しても、同じ warp の中で計算する画素が混ざるので速くならない。番は続く番が離れた所になるよう Bayer 行列の順にする。
+
+値はマテリアルではなく、Manager が雲のマテリアルと同じ値をグローバル変数 `_UdonStE<名前>` で渡す（CustomRenderTexture のマテリアルには MaterialPropertyBlock を使えず、マテリアルに書くと実行中にアセットが書き換わるため）。
+
+設定を誤ると雲が崩れる・描かれないので、次のとおりにする。
+
+- 計算側（`StECloudDirCompute`）：Material にこのシェーダーのマテリアル、大きさは蓄積側の 1/4（例 1024 × 256）、Color Format は R16G16B16A16_SFLOAT、Filter は Point。Update Mode は Manager が切り替える（Realtime / OnDemand）
+- 蓄積側（`StECloudDirAccum`）：Material にこのシェーダーのマテリアル（Compute Texture に計算側の CustomRenderTexture）、Double Buffered を ON、大きさは例 4096 × 1024、Color Format は R16G16B16A16_SFLOAT、Wrap Mode は U が Repeat・V が Clamp、Filter は Bilinear、Initialization Mode は OnLoad・Initialization Color は (0, 0, 0, 0)。Update Mode は Manager が切り替える
+
+## 描画の順番（StECloud.shader）
+
+天体（2510〜）・塵円盤（Transparent-350）・光点（Transparent-300）・星空（Transparent-200）の後に描き、雲で隠す。Transparent-250 では星空が雲の後に加算で描かれ、雲を透けた。合成は乗算済みアルファ。深度は `_CloudDepth`（天体より手前、遠くの地上のオブジェクトより奥）。
