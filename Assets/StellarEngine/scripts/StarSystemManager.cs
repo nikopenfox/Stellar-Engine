@@ -4513,7 +4513,7 @@ public class StarSystemManager : UdonSharpBehaviour
         atm_Xref = atm_X;
 
         //固体表面のない天体(基準面が気圧・光学的厚さ)：基準面の下にも大気を続け、見えない底まで大気の座標をずらす
-        //(シェーダーの StE_AtmReference・StE_AtmBasics と同じ式。固体表面なら底の深さは0で従来どおり)
+        //(シェーダーの StE_AtmReference・StE_AtmBasics と式を揃える。固体表面なら底の深さは 0)
         atm_floorH = 0f;
         if (obs_refSurface != REF_SURFACE_SOLID)
         {
@@ -4534,7 +4534,7 @@ public class StarSystemManager : UdonSharpBehaviour
         //観測者の高さ(/H、底から)。固体表面なら海抜0より下は海抜0、それ以外は底まで下がれる
         atm_h0 = CalcSkyObserverH0(sky, GetSkyObserverY(sky));
 
-        //観測者から天頂・水平方向の空気の量(光源によらないので、ここで1回だけ求める。EstimateSkyLuminance・EstimateLayerScatter が使う)
+        //観測者から天頂・水平方向の空気の量(光源によらないので 1 回だけ求める)
         atm_colZenith = ChapmanColumn(atm_X, atm_h0, 1f);
         atm_colHorizon = ChapmanColumn(atm_X, atm_h0, 0f);
         atm_isValid = true;
@@ -4546,22 +4546,21 @@ public class StarSystemManager : UdonSharpBehaviour
         return (1f + y * (1.2206704f + y * 0.5619321f)) / (1f + y * (2.3612200f + y * (2.1489556f + y * 0.9959987f)));
     }
 
-    //半径 x(/H)の点から cosChi ≥ 0 の向きの空気の量(その点の密度 × H を1とした値)。Chapman 関数 √(πx/2)・erfcx(√(x/2)・cosχ)
+    //x は H 単位・cosChi ≥ 0。Chapman 関数 √(πx/2)・erfcx(√(x/2)・cosχ)
     private float ChapmanUp(float x, float cosChi)
     {
         float s = Mathf.Sqrt(x);
         return 1.2533141f * s * Erfcx(0.70710678f * s * cosChi);
     }
 
-    //高さ h から天頂角 χ の向きに大気の外までの空気の柱の量(海抜0の密度 × H を1とした値。Chapman 関数の erfcx による近似)。X・h は H 単位
-    //シェーダーの ChapmanColumn と同じ式
+    //海抜 0 の密度 × H を 1 とした値・X と h は H 単位
+    //シェーダーの ChapmanColumn と式を揃える
     private float ChapmanColumn(float X, float h, float cosChi)
     {
         if (cosChi >= 0f) { return ChapmanUp(X + h, cosChi) * Mathf.Exp(-h); }
 
-        //経路の最も低い点の半径。シェーダーと違い X で止めない:
-        //CalcStETransmittance は観測者から地平線の下の太陽への「惑星を通り抜ける経路」の大きな値(x0 < X)で光を遮るため
-        //(シェーダーは地平線の下の光をすべて影の境目の高さから求めるので、x0 は理論上 X 以上で、丸め誤差対策に X で止めている)
+        //シェーダーと違い x0 を X で止めない(CalcStETransmittance が惑星を通り抜ける経路で光を遮るため)
+        //詳細: docs/atmosphere.md Chapman 関数
         float x0 = Mathf.Sqrt(Mathf.Clamp01(1f - cosChi * cosChi)) * (X + h);
         return 2.5066283f * Mathf.Sqrt(x0) * Mathf.Exp(Mathf.Min(X - x0, ATM_MAX_EXPONENT)) - ChapmanUp(X + h, -cosChi) * Mathf.Exp(-h); //2√(π x0 / 2)
     }
@@ -4589,12 +4588,8 @@ public class StarSystemManager : UdonSharpBehaviour
         return path / Mathf.Max(sumThick, 1e-6f);
     }
 
-    /// <summary>
-    /// 霧(指数フォグ)の密度(Unity の長さ 1 あたり)。透過率 e^(−密度 × 距離) が大気と同じになるよう、平均自由行程 ℓ = 1 / β から求める。
-    /// β(km⁻¹)は観測者の高さでの消散係数 = 大気(天頂の光学的厚さ × 密度 × e^(−h0) / H) + 観測者のいる吸収層の局所の密度
-    /// (LayerPathRatio と同じ入れ子の殻。τ は透過率と同じ layer_tau)。RGB は輝度の重みで平均する。
-    /// StEAtmosphere を使わない・値を読めないときは従来の atmHaze
-    /// </summary>
+    /// <summary>Unity の長さ 1 あたり。透過率 e^(−密度 × 距離) が大気と一致する</summary>
+    //詳細: docs/atmosphere.md 霧
     private float CalcFogDensity()
     {
         if (jump_isSpace) { return 0f; } //ジャンプ中で大気の外
@@ -4642,11 +4637,8 @@ public class StarSystemManager : UdonSharpBehaviour
         return Mathf.Min(Mathf.Min(absorbBottom_layer.Length, absorbTop_layer.Length), Mathf.Min(absorbTau_layer.Length, MAX_ABSORB_LAYER));
     }
 
-    /// <summary>
-    /// 大気上端から観測者までの光の透過率(RGB)。空のシェーダーの太陽側の計算を、代表点を観測者として行ったもの
-    /// 光学的厚さ = _ZenithOpticalDepth × atmOpacity × Chapman(観測者の高さ, 光源の天頂角) + Σ吸収層の τ × atmOpacity × 通る長さ / 厚さ
-    /// (吸収層は、影の境目の高さ(影に入らなければ観測者)から光源方向に通る長さ。シェーダーと同じ)
-    /// </summary>
+    /// <summary>空のシェーダーの太陽側の計算を、代表点を観測者として行ったもの</summary>
+    //詳細: docs/atmosphere.md 地上の光の透過率
     private Vector3 CalcStETransmittance(float cosSun)
     {
         if (jump_isSpace) { return Vector3.one; } //ジャンプ中で大気の外
@@ -4676,8 +4668,7 @@ public class StarSystemManager : UdonSharpBehaviour
     private Vector3 layer_tau;
     private void GetLayerGeom(int j)
     {
-        //高さは基準面(atm_Xref)から。固体表面の天体では地表(= 基準面)、それ以外は見えない底(atm_X)より下に出ない
-        //(シェーダーの GetAbsorbLayer と同じ)
+        //高さは基準面(atm_Xref)から測り、見えない底(atm_X)より下に出さない(GetAbsorbLayer と揃える)
         float floorKm = atm_floorH * atm_H;
         float bottom = Mathf.Max(absorbBottom_layer[j], -floorKm);
         float top = Mathf.Max(absorbTop_layer[j], bottom + ATM_MIN_SHELL_THICKNESS);
@@ -4729,11 +4720,8 @@ public class StarSystemManager : UdonSharpBehaviour
         return tau;
     }
 
-    /// <summary>
-    /// 消散層自身の散乱光の見積もり(天頂方向だけ。光源1つ、大気上端の放射束を1とする。輝度の重みの平均)。順応量の見積もり(EstimateSkyLuminance)に足す。
-    /// シェーダーの LayerScatterRadiance を簡略化したもの:層ごとに ω × (1 - e^(-天頂方向に層を通る τ')) × 手前の大気の透過率 × HG(g) × 太陽側の透過率 × 影 × atmLayerScatterBrightness
-    /// 代表点は層の中央の高さ(観測者が層より上なら天頂方向に層を通らないので0)。手前のほかの層は省く
-    /// </summary>
+    /// <summary>天頂方向だけの見積もり。EstimateSkyLuminance に足す</summary>
+    //詳細: docs/atmosphere.md 消散層の散乱の見積もり
     private float EstimateLayerScatter(float cosSun, float density)
     {
         if (!isUseLayerScatter) { return 0f; }
@@ -4781,24 +4769,20 @@ public class StarSystemManager : UdonSharpBehaviour
         return 0.2126f * t.x + 0.7152f * t.y + 0.0722f * t.z;
     }
 
-    /// <summary>
-    /// 大気による光の色の変化(赤化)。StEAtmosphere の値を読めたら透過率から、読めなければ従来の GetReyleighColor から求める。
-    /// 明るさの変化はフラックス側で扱うので、色は最大の成分で割ってから従来と同じく NormalizeRGB で正規化する
-    /// </summary>
+    /// <summary>明るさの変化はフラックス側で扱うので、色は最大の成分で割ってから正規化する</summary>
     private Color GetAtmReddening(float airmass, Vector3 trans)
     {
         if (!atm_isValid) { return GetReyleighColor(airmass, 0.35f); }
         return NormalizeRGB(ColorScaling(new Color(trans.x, trans.y, trans.z, 1f)));
     }
 
-    //大気の外からのフラックスを地上のフラックスに変換する(StEAtmosphere の値を読めたら透過率、読めなければ従来の光学的厚さ 0.15)
+    //StEAtmosphere の値を読めなければ光学的厚さ 0.15
     private float CalcSurfaceFlux(double flux, double airmass, Vector3 trans)
     {
         if (!atm_isValid) { return (float)CalcFluxWithAirMass(flux, airmass, 0.15); }
         return Mathf.Clamp((float)flux * TransmittanceLuminance(trans), 0f, (float)flux);
     }
 
-    //天体高度を地表照度に変換
     private double CalcFluxWithAirMass(double flux, double airmass, double optThick)
     {
         var am = airmass;
@@ -4867,7 +4851,7 @@ public class StarSystemManager : UdonSharpBehaviour
     //Light Module
     [Space(100)]
 
-    private const float LX = 218340.61f; //可視光フラックス1が何ルクスに相当するか
+    private const float LX = 218340.61f; //可視光フラックス 1 に相当する lx
     private const float LXBOL = 100000.0f;
     private const double RAD_SUN_AU = 0.00465047; //太陽半径(AU) 表面輝度の基準(1AUから見た太陽の視半径)
     //レイリー散乱の色別強度
@@ -4883,18 +4867,17 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField] float intensityBase = 2f, intensityAll;
     [SerializeField] float skyLightBase = 1f;
     [SerializeField] float sunBrightness = 100f, planetBrightness = 30f;
-    private float dynamicRange = -1f; //一度に見分けられる明暗の幅。観測者プロファイルから ApplyObserverProfile で設定する
-    private bool debug_isWarnedInvalidFlux; //SanitizeFluxの警告を出したか(最初の1回だけ出す)
-    [SerializeField, Range(0f, 0.1f), Tooltip("地上の全光量に対する寄与度がこれ未満のライト(恒星・惑星)は、ワールドライトを無効にする")] float lightCullRatio = 0.005f;
+    private float dynamicRange = -1f; //観測者プロファイルから ApplyObserverProfile で設定する
+    private bool debug_isWarnedInvalidFlux;
+    [SerializeField, Range(0f, 0.1f), Tooltip("地上の全光量に対する寄与度")] float lightCullRatio = 0.005f;
     private const float LIGHT_CULL_HYSTERESIS = 0.5f; //点いているライトを消す寄与度は lightCullRatio のこの倍(点滅を防ぐ)
     private const float LIGHT_CULL_LX = 0.0001f; //地表の照度(見えている割合込み)がこれ未満のライトは無効にする(暗所視境界で減衰しているので、切っても跳ねにくい)
     [SerializeField] float fluxAll, fluxAllLight, fluxAllSurface, fluxAllSurface_lx;
     [SerializeField]private Color L_meanLightColor;
     [Header("光源テスト")]
-    //[SerializeField] CelestialBodyLight[] lights = new CelestialBodyLight[0];
     [SerializeField] Light[] L_lightObj = new Light[0];
     [SerializeField] int planetLightStartIdx; //惑星ライトと恒星ライトの境目の番号
-    [SerializeField] int[] planetLightRelationIdx; //そのライトがどの惑星に対応するか(-1で恒星)
+    [SerializeField] int[] planetLightRelationIdx; //-1 で恒星
     [SerializeField] MeshRenderer[] L_lightMesh_star = new MeshRenderer[0];
     [SerializeField] MeshRenderer[] L_lightMesh_planet = new MeshRenderer[0];
     [SerializeField] MaterialPropertyBlock[] L_matBlock_star = new MaterialPropertyBlock[0];
@@ -4912,15 +4895,15 @@ public class StarSystemManager : UdonSharpBehaviour
     [SerializeField] float[] L_surfaceBrightness; //表面輝度(地上) 観測者からの距離によらない。1AUから見た太陽と同じ視直径のときのフラックスに換算
     [SerializeField] float[] L_lightPhase; //天体の位相(恒星は常に1)
     [SerializeField] float[] L_airmass;
-    [SerializeField] Vector3[] L_transmittance; //大気上端から観測者までの透過率(RGB)。StEAtmosphere 使用時に、空のシェーダーと同じ大気(Chapman 関数 + 吸収層)で求める
-    [SerializeField] float[] L_exposureness; //露出面積　天体が見えている
+    [SerializeField] Vector3[] L_transmittance; //大気上端から観測者まで・StEAtmosphere 使用時は空と同じ大気
+    [SerializeField] float[] L_exposureness; //地平線より上に出ている割合
     [SerializeField] float[] L_dist;
     [SerializeField] float[] L_lx, L_lx_light, L_lx_surface;
     [SerializeField, Range(0, 30000)] float[] L_teff;
     [SerializeField] float[] L_fluxRatio, L_fluxRatio_light, L_fluxRatio_surface;
 
     [SerializeField] private double distance;
-    [SerializeField, Tooltip("エディタ：ON にすると雲の方向テクスチャを今の条件で全テクセル一度に描く(押すと OFF に戻る。Importer の isUpdate でも描く)")] private bool isUpdate;
+    [SerializeField, Tooltip("エディタ用・押すと OFF に戻る(Importer の isUpdate でも描く)")] private bool isUpdate;
     [SerializeField] private bool L_isDebug;
 
     [SerializeField] private bool isInit;
@@ -4936,7 +4919,7 @@ public class StarSystemManager : UdonSharpBehaviour
     public float[] profile_visibleLightRatio;
     public Color[] profile_color;
 
-    //プロファイルごとの見え方(1プロファイル1要素の並列配列。番号は currentPresetIndex。Importer の ApplyObserverProfiles が書き込む)
+    //プロファイルごとに 1 要素・番号は currentPresetIndex(Importer が書き込む)
     [HideInInspector] public float[] profile_whiteTeff; //白の基準の色温度(K)
     [HideInInspector] public float[] profile_sensitivity; //感度(intensityBase と描画への倍率)
     [HideInInspector] public float[] profile_scotopicLx; //暗所視境界(lx)
@@ -4961,19 +4944,19 @@ public class StarSystemManager : UdonSharpBehaviour
     [HideInInspector] public float[] profile_afterimageRecoveryTime; //残像: 回復の時定数(秒)
 
     [Header("観測者の見え方 (全体設定。プロファイルごとの値は ObserverProfile)")]
-    [SerializeField, Tooltip("白の基準を使う: 分光感度の色を、プロファイルの白の基準の色温度の色で割って正規化する")] private bool isUseWhiteReference = false;
-    [SerializeField, Tooltip("観測者の見え方(感度・プルキンエ現象・白への飽和・明るさの上限・にじみの上限)をシェーダーに渡す。OFF ならシェーダーは従来どおりの出力")] private bool isUseObserverShader = true;
-    [SerializeField, Tooltip("旧相対ライティングを使う: 順応はその場の全光量に即座に合わせ(測光・順応の速さを使わない)、明順応限界の線形化・白への飽和・残像をしない(露出の補正は1)。感度・プルキンエ現象・シェーダーの上限は isUseObserverShader に従う")] private bool isUseLegacyRelativeLighting = false;
-    [SerializeField, Range(0.05f, 4f), Tooltip("上限へ圧縮し始める明るさ(シェーダーの出力の最大成分)。これを超えると最終的な上限へなめらかに近づく(色は保ち、明順応限界を超えた分だけ白に寄せる)。空(StEAtmosphere)には使わない")] private float whiteKnee = 0.7f;
-    [SerializeField, Range(0.1f, 6f), Tooltip("白に潰れる幅(桁): 順応量が明順応限界からこの桁数だけ明るくなると、上限付近が完全に白になる")] private float whiteOutRange = 1f;
-    [SerializeField, Range(0.1f, 4f), Tooltip("最終的な明るさの上限(シェーダーの出力)。VR での快適さのため、最大輝度ではなく明るい灰白で止める")] private float outputMax = 0.9f;
-    [SerializeField, Range(0.01f, 4f), Tooltip("にじみ(光芒・PSF・回折スパイク)の明るさの上限。超えた分は平らにクリップする(情報が失われる表現)")] private float bloomMax = 0.5f;
-    [SerializeField, Min(0f), Tooltip("ワールドライトの強さの上限(地表のオブジェクトの白飛びを抑える)。0で無効")] private float lightIntensityMax = 0f;
-    [SerializeField, Tooltip("確認用: 順応量(地上、lx)")] private float obs_adaptLx;
-    [SerializeField, Tooltip("確認用: 感度 × 残像による低下")] private float obs_gain = 1f;
-    [SerializeField, Tooltip("確認用: 順応・測光・明順応限界による露出の補正(天体メッシュ・光点・塵円盤・雲に掛ける)")] private float obs_exposureCor = 1f;
-    [SerializeField, Tooltip("確認用: プルキンエ現象の強さ")] private float obs_scotopic;
-    [SerializeField, Tooltip("確認用: 残像の蓄積(飽和していた秒数)")] private float obs_saturationLoad;
+    [SerializeField, Tooltip("分光感度の色を白の基準の色温度の色で割る")] private bool isUseWhiteReference = false;
+    [SerializeField, Tooltip("OFF ならシェーダーは従来どおりの出力")] private bool isUseObserverShader = true;
+    [SerializeField, Tooltip("測光・順応の速さ・残像を使わず即座に順応する")] private bool isUseLegacyRelativeLighting = false;
+    [SerializeField, Range(0.05f, 4f), Tooltip("出力の最大成分・空には使わない")] private float whiteKnee = 0.7f;
+    [SerializeField, Range(0.1f, 6f), Tooltip("桁・明順応限界からこの桁で完全に白")] private float whiteOutRange = 1f;
+    [SerializeField, Range(0.1f, 4f), Tooltip("VR の快適さのため明るい灰白で止める")] private float outputMax = 0.9f;
+    [SerializeField, Range(0.01f, 4f), Tooltip("光芒・PSF・回折スパイク・超えた分は平らにクリップ")] private float bloomMax = 0.5f;
+    [SerializeField, Min(0f), Tooltip("0 で無効")] private float lightIntensityMax = 0f;
+    [SerializeField, Tooltip("確認用・lx")] private float obs_adaptLx;
+    [SerializeField, Tooltip("確認用")] private float obs_gain = 1f;
+    [SerializeField, Tooltip("確認用・天体メッシュや光点などに掛ける")] private float obs_exposureCor = 1f;
+    [SerializeField, Tooltip("確認用")] private float obs_scotopic;
+    [SerializeField, Tooltip("確認用・秒")] private float obs_saturationLoad;
 
     //今のプロファイルの値(ApplyObserverProfile が配列から読む。配列がない(再インポート前)ときは従来と同じ動作になる値)
     private float obs_sensitivity = 1f, obs_photopicLx = 0f, obs_adaptBrightTime = 0f, obs_adaptDarkTime = 0f;
@@ -4983,9 +4966,9 @@ public class StarSystemManager : UdonSharpBehaviour
     private Color obs_purkinjeTint = Color.white;
     private float obs_afterimageDepth = 0f, obs_afterimageBuildTime = 10f, obs_afterimageRecoveryTime = 30f;
     private Color obs_whiteColor = Color.white; //白の基準の色温度の色(最大成分1)
-    private bool obs_isWhiteValid; //白の基準の色が求まったか
+    private bool obs_isWhiteValid;
     private int obs_profileIdxPrev = -1; //前回反映したプロファイルの番号(変わったら即座に順応し直す)
-    private bool obs_isWarnedProfile; //プロファイルの配列がない警告を出したか
+    private bool obs_isWarnedProfile;
 
     //順応の状態(実時間で目標に近づく)
     private float obs_adaptSkyFlux, obs_adaptGroundFlux; //空・地上の順応量(放射束)
@@ -5006,67 +4989,66 @@ public class StarSystemManager : UdonSharpBehaviour
     private const float LN10 = 2.30258509f;
 
     [Header("大気")]
-    //[SerializeField, Tooltip("")]
     [HideInInspector] public Material skyMaterial;
     [HideInInspector] public MaterialPropertyBlock skyMaterialBlock;
     private Vector3 currentLightVec;
     private int[] skyLightIdx; //空に渡しているライト番号(L_lightObjの番号)
     private float[] skyLightEff; //ライトごとの空への寄与の見積もり(大気上端の放射束 × EstimateSkyLuminance。L_lightObjの番号)
-    private float skyLightEffMax; //skyLightEff の最大
+    private float skyLightEffMax;
     private float skyLightFluxAll; //空の光源の候補すべての大気上端の放射束の合計(順応なしの明るさに使う)
     private bool isSkyLightFluxOrder; //true: 見積もりが使えないので大気上端の放射束の順で選んでいる(順応しない)
-    private int sky_lightCount; //空に渡したライトの数(UpdateStEAtmosphere)
-    private float sky_lightTotalFlux; //空に渡したライトの大気上端の放射束の合計(UpdateStEAtmosphere)
+    private int sky_lightCount;
+    private float sky_lightTotalFlux;
     private string[] skyProp_lightVector, skyProp_lightColor, skyProp_lightWeight;
     private string[] skyProp_lightIntensity; //StEAtmosphere の _LightIntensity0〜3
     private string[] skyProp_skyLightColor; //StEAtmosphere の _SkyLightColor0〜3(_LightColor0 は Unity 組み込みの名前で、描画時に Light の色に上書きされるため使わない)
-    [SerializeField, Tooltip("ON: 空に StEAtmosphere(単一散乱の近似)を使う。RenderSettings.skybox を StEAtmosphere のマテリアルにしておくこと")] private bool isUseStEAtmosphere;
+    [SerializeField, Tooltip("RenderSettings.skybox を StEAtmosphere のマテリアルにしておく")] private bool isUseStEAtmosphere;
 
     //StEAtmosphere の相対ライティング(目の順応)。光源どうしの比は変えず、空全体に1つのゲインだけを掛ける
     [Header("空の相対ライティング(StEAtmosphere)")]
-    [SerializeField, Range(0f, 1f), Tooltip("0: 順応なし(大気上端の放射束の合計で明るさを決める)、1: 地上と同じく、順応量(地表の全光量 + 空の明るさの見積もり)で明るさを決める。間は対数で混ぜる")] private float skyAdaptStrength = 1f;
-    [SerializeField, Tooltip("空の明るさの見積もりを順応量にどれだけ入れるか。小さいと薄明や月夜の空が明るく(飛びやすく)なる")] private float skyAdaptWeight = 1f;
-    [SerializeField, Range(0f, 0.1f), Tooltip("空への寄与が最も大きいライトのこの倍率未満のライトは、空に渡さない(ほぼ見えない弱いライトの情報落ちによるちらつきを防ぐ)")] private float skyLightCullRatio = 1e-4f;
-    [SerializeField, Tooltip("ON: 地上のライトと環境光も、空と同じ順応量(地表の全光量 + 空の明るさ)で明るさを決める。薄明で空が明るい間は地上も暗くなりすぎない")] private bool isUseSkyAdaptGround = true;
-    [SerializeField] private float skyDiffuseFlux; //空の明るさの見積もり(地表を照らす天空光とみなす。確認用)
-    [SerializeField] private float skyAdaptFlux; //順応量(確認用)。地表の全光量 + skyDiffuseFlux
-    [SerializeField] private float skyAdaptLx; //順応量の照度(lx、確認用)
+    [SerializeField, Range(0f, 1f), Tooltip("0 で順応なし・1 で地上と同じ順応量(間は対数で混ぜる)")] private float skyAdaptStrength = 1f;
+    [SerializeField, Tooltip("小さいと薄明や月夜の空が明るく飛びやすい")] private float skyAdaptWeight = 1f;
+    [SerializeField, Range(0f, 0.1f), Tooltip("最大のライトに対する比・弱いライトのちらつき対策")] private float skyLightCullRatio = 1e-4f;
+    [SerializeField, Tooltip("ON で地上も空と同じ順応量を使う")] private bool isUseSkyAdaptGround = true;
+    [SerializeField] private float skyDiffuseFlux; //確認用
+    [SerializeField] private float skyAdaptFlux; //確認用・地表の全光量 + skyDiffuseFlux
+    [SerializeField] private float skyAdaptLx; //lx・確認用
     private float groundAdaptFlux, groundAdaptLx; //地上のライト・環境光の順応量(isUseSkyAdaptGround なら skyAdaptFlux / skyAdaptLx、OFF なら地表の全光量)
 
-    //StEAtmosphere の吸収層(高さが一定の範囲にある一様な球殻)。同じ番号が同じ層。最大 MAX_ABSORB_LAYER 層(3つの配列の短い方の数だけ使う)
+    //同じ番号が同じ層・3 つの配列の短い方の数だけ使う
     private const int MAX_ABSORB_LAYER = 4; //シェーダーの #define MAX_ABSORB_LAYER と揃える
-    //Importer の atmosphereOverride(AtmosphereAsset)を設定すると、Importer が書き込む(未設定ならインスペクタで編集した値を使う)
+    //Importer が書き込む(未設定ならインスペクタの値)
     [Header("大気の吸収層(StEAtmosphere)")]
-    [Tooltip("吸収層の下端の高さ(km、海抜0基準)")] public float[] absorbBottom_layer = new float[0];
-    [Tooltip("吸収層の上端の高さ(km、海抜0基準)")] public float[] absorbTop_layer = new float[0];
-    [Tooltip("吸収層の鉛直方向の光学的厚さ(RGB)。色と強さの両方を表す(天頂方向の透過率は e^(-τ))")] public Vector3[] absorbTau_layer = new Vector3[0];
-    [Tooltip("吸収層の下側の縁の幅(km)。縁を柔らかくする。地表から始まる層は0。層の厚さの半分まで。足りない番号は0")] public float[] absorbSoftBottom_layer = new float[0];
-    [Tooltip("吸収層の上側の縁の幅(km)。縁を柔らかくする。層の厚さの半分まで。足りない番号は0")] public float[] absorbSoftTop_layer = new float[0];
-    [Tooltip("消散層の単一散乱アルベド ω(RGB、0〜1)。isUseLayerScatter が ON のときだけ使う。足りない番号は0(吸収だけ)")] public Vector3[] absorbAlbedo_layer = new Vector3[0];
-    [Tooltip("消散層の位相関数の非対称係数 g。isUseLayerScatter が ON のときだけ使う。足りない番号は0")] public float[] absorbG_layer = new float[0];
-    [Tooltip("ON: 吸収層を消散層(吸収 + 散乱)として扱う。空のマテリアルの Layer Scatter(キーワード _LAYER_SCATTER)と揃えること(Importer で AtmosphereAsset を取り込むと両方設定される)")] public bool isUseLayerScatter;
+    [Tooltip("km・海抜 0 基準")] public float[] absorbBottom_layer = new float[0];
+    [Tooltip("km・海抜 0 基準")] public float[] absorbTop_layer = new float[0];
+    [Tooltip("RGB・鉛直の光学的厚さ")] public Vector3[] absorbTau_layer = new Vector3[0];
+    [Tooltip("km・足りない番号は 0")] public float[] absorbSoftBottom_layer = new float[0];
+    [Tooltip("km・足りない番号は 0")] public float[] absorbSoftTop_layer = new float[0];
+    [Tooltip("RGB 0〜1・isUseLayerScatter のときだけ使う")] public Vector3[] absorbAlbedo_layer = new Vector3[0];
+    [Tooltip("HG の g・isUseLayerScatter のときだけ使う")] public float[] absorbG_layer = new float[0];
+    [Tooltip("空のマテリアルの Layer Scatter と揃える(Importer が両方設定)")] public bool isUseLayerScatter;
     private string[] skyProp_absorbShell, skyProp_absorbTau, skyProp_absorbScatter; //StEAtmosphere の _AbsorbShell0〜3 / _AbsorbTau0〜3 / _AbsorbScatter0〜3
 
     //StEAtmosphere の大気の値。isAtmImported が ON なら、この値を空のマテリアルに渡し、地上の光の計算にも使う
-    //OFF(Importer で AtmosphereAsset を取り込んでいない)なら、従来どおり空のマテリアルの値を読む
+    //OFF なら空のマテリアルの値を読む
     [Header("大気の値(StEAtmosphere。Importer が AtmosphereAsset から書き込む)")]
-    [Tooltip("ON: 下の値を使う(Importer が設定する)。OFF: 空のマテリアルの値を使う")] public bool isAtmImported;
-    [Tooltip("スケールハイト(km)")] public float atmScaleHeight = 8f; //km
-    [Tooltip("天体の半径(km)")] public float atmPlanetRadius = 6371f; //km
-    [Tooltip("海抜0から天頂方向の光学的厚さ(RGB)")] public Vector3 atmZenithOpticalDepth = new Vector3(0.06f, 0.12f, 0.25f);
-    [Tooltip("位相関数に占める Mie 散乱の割合")] public float atmMieRatio = 0.1f;
-    [Tooltip("Mie 散乱の非対称係数 g")] public float atmMieG = 0.76f;
-    [Tooltip("大気の LUT(AtmosphereAsset で焼き込んだもの)。null ならマテリアルの LUT のまま")] public Texture2D atmLUT;
-    [Tooltip("LUT の明るさ(AtmosphereAsset の lutBrightness)。消散層の散乱光の明るさの基準")] public float atmLutBrightness = 1f;
-    [Tooltip("消散層の散乱光の明るさ(LUT の明るさに対する倍率)")] public float atmLayerScatterBrightness = 1f;
+    [Tooltip("OFF なら空のマテリアルの値を使う")] public bool isAtmImported;
+    public float atmScaleHeight = 8f; //km
+    public float atmPlanetRadius = 6371f; //km
+    [Tooltip("RGB・海抜 0 から天頂まで")] public Vector3 atmZenithOpticalDepth = new Vector3(0.06f, 0.12f, 0.25f);
+    public float atmMieRatio = 0.1f;
+    [Tooltip("HG の g")] public float atmMieG = 0.76f;
+    [Tooltip("null ならマテリアルの LUT のまま")] public Texture2D atmLUT;
+    [Tooltip("消散層の散乱光の明るさの基準")] public float atmLutBrightness = 1f;
+    [Tooltip("LUT の明るさに対する倍率")] public float atmLayerScatterBrightness = 1f;
 
     //天体ごとの大気(Importer が書き込む)。観測者の天体が変わったら ApplyObsAtmosphere が上の atm* と absorb*_layer に写す
     //同じ AtmosphereAsset を使う天体は 1 つの大気の番号を共有する。吸収層は平坦化して layerIndex_atm(開始位置)・layerCount_atm(件数)で区切る
-    [HideInInspector] public Texture2D[] groundTex_planet; //惑星番号 → 地上から見た地表のテクスチャ(正距円筒図法。null なら地表を描かない)
+    [HideInInspector] public Texture2D[] groundTex_planet; //惑星番号 → 正距円筒図法の地表(null なら描かない)
     [HideInInspector] public int[] refSurface_planet; //惑星番号 → 基準面(REF_SURFACE_*。固体表面以外は地表を描かず、高度0より下にも大気が続く)
     [HideInInspector] public int[] atmIndex_planet; //惑星番号 → 大気の番号(-1 は大気なし。今の大気のまま)
     [HideInInspector] public int[] atmIndexBody_planet; //惑星番号 → 宇宙から見た惑星に描く大気の番号(PlanetData.atmosphere を設定した天体だけ。-1 は描かない)
-    [Tooltip("宇宙から見た惑星の大気の散乱光の明るさの倍率(1 で地表の拡散反射と同じ物理的な尺度)"), Range(0f, 10f)] public float planetAtmBrightness = 1f;
+    [Tooltip("1 で地表の拡散反射と同じ尺度"), Range(0f, 10f)] public float planetAtmBrightness = 1f;
     private const float PLANET_ATM_TOP_H = 10f; //宇宙から見た大気のメッシュの上端(スケールハイトの何倍か。吸収層の上端がもっと高ければそちら)
     [HideInInspector] public string[] name_atm; //AtmosphereAsset の名前(ログ用)
     [HideInInspector] public float[] scaleHeight_atm; //km
@@ -5091,19 +5073,17 @@ public class StarSystemManager : UdonSharpBehaviour
     private int atm_currentIndex = -1; //今使っている大気の番号(-1 は未適用。Importer が書き込んだ値のまま)
 
     [Header("大気")]
-    [SerializeField, Tooltip("大気機能を使う？")] private bool isUseAtmosphere;
+    [SerializeField] private bool isUseAtmosphere;
     [SerializeField] private float ambLightBrightness;
-    [Range(0,10), Tooltip("大気密度の倍率(同期する。Importer の AtmosphereAsset の密度が初期値になる)")] public float atmOpacity = 1f;
+    [Range(0,10), Tooltip("同期する・初期値は AtmosphereAsset の密度")] public float atmOpacity = 1f;
     [SerializeField, Range(0,10)] private float atmHaze = 0.1f;
-    [SerializeField, Tooltip("ON: 霧(RenderSettings の指数フォグ)の密度を、観測者の高さでの大気の平均自由行程から求める(StEAtmosphere を使うときだけ。使えないときは atmHaze)。フォグのモードは Exponential にしておくこと")] private bool isUseFogMeanFreePath = true;
-    [SerializeField, Tooltip("霧の距離の換算(m / Unity の 1)。0 なら空のマテリアルの _AltitudeScale(高度と同じ換算)")] private float fogDistanceScale = 0f;
-    [SerializeField, Tooltip("表示用: 観測者の高さでの平均自由行程(km。大気 + 観測者のいる吸収層、輝度の重みの平均)。isUseFogMeanFreePath が ON のとき更新")] private float fogMeanFreePath;
+    [SerializeField, Tooltip("フォグのモードは Exponential にしておく")] private bool isUseFogMeanFreePath = true;
+    [SerializeField, Tooltip("m / Unity の 1・0 なら _AltitudeScale")] private float fogDistanceScale = 0f;
+    [SerializeField, Tooltip("表示用・km")] private float fogMeanFreePath;
     public Color L_ambColorBase_sky;
     public Color L_ambColorBase_equator, L_ambColorBase_ground;
     private Color atmColorTint;
 
-    //雲(sky/StECloud.shader)。惑星を囲む球殻の雲を、天球(cSphere)の子の内向きの球に描く(フラグメントは視線の向きだけを使う)
-    //形・光学特性は天体ごとの CloudAsset(Importer が *_cloud に展開し、観測者の天体が変わると ApplyObsCloud が今の雲に写す)
     //描き方とサンプル数は負荷の設定なので、ここで全体に 1 つ持つ
     public const int CLOUD_MODE_OFF = 0;
     public const int CLOUD_MODE_2D = 1;
@@ -5112,20 +5092,20 @@ public class StarSystemManager : UdonSharpBehaviour
     private const int CLOUD_STEPS_MIN = 2; //シェーダーのレイマーチのサンプル数の範囲(シェーダーの CLOUD_MAX_STEPS と揃える)
     private const int CLOUD_STEPS_MAX = 10;
     [Header("雲")]
-    [Tooltip("雲を描くメッシュ(天球 cSphere の子の内向きの球。マテリアルは StECloud)")] public MeshRenderer cloudMesh;
+    [Tooltip("天球の子の内向きの球・マテリアルは StECloud")] public MeshRenderer cloudMesh;
     [HideInInspector]public MaterialPropertyBlock cloudMaterialBlock;
-    [SerializeField, Tooltip("雲の描き方(0 描かない / 1 2D(殻の中央の高さの 1 枚) / 2 ボリューメトリック(レイマーチ))")] private int cloudMode = CLOUD_MODE_VOLUME;
-    [SerializeField, Range(CLOUD_STEPS_MIN, CLOUD_STEPS_MAX), Tooltip("ボリューメトリック雲のレイマーチのサンプル数(視線が雲の層を通る区間を何点に分けるか)")] private int cloudSteps = 4;
-    [SerializeField, Range(0f,2f), Tooltip("被覆率の倍率(CloudAsset の被覆率に掛ける。1 で Asset のまま)")] private float coverage = 1f;
-    [SerializeField, Range(0f, 4f), Tooltip("雲の明るさの倍率(空の明るさ _Brightness に対する倍率)")] private float cloudBrightness = 1f;
-    [SerializeField, Range(0f, 4f), Tooltip("雲の明るさの見積もりを順応量にどれだけ入れるか(0 で入れない)。晴れた日の雲は空より数倍〜数十倍明るいので、入れないと雲が上限に張り付いて白く飛ぶ")] private float cloudAdaptWeight = 1f;
-    [SerializeField, Tooltip("雲の太陽方向の自己遮蔽を使うか(最も明るい光源の方向へ雲マップを読み、光路上の雲で光を弱める。日の当たらない側面・逆光の雲が暗くなる)。OFF なら真上の雲の量だけで弱める")] private bool isUseCloudSelfShadow = true;
-    [SerializeField, Range(0.1f, 10f), Tooltip("雲の自己遮蔽で光源の方向へ雲マップを読む間隔(km、水平の距離)。広いほど遠くの雲の影まで入るが粗くなる")] private float cloudShadowSpacing = 1f;
-    [SerializeField, Tooltip("雲(ボリューメトリック)のレイマーチングの区切りを画素ごとにずらすブルーノイズ(メニュー StellarEngine/Generate Blue Noise で作る BlueNoise64)。区切りが作る縞を細かいノイズにならす。未設定ならずらさない")] private Texture2D cloudBlueNoise;
-    [SerializeField, Range(0f, 1f), Tooltip("レイマーチングの区切りをずらす量(区切り 1 つ分の幅に対する割合)。小さいほど粒は弱いが縞が戻る")] private float cloudJitterStrength = 1f;
-    [SerializeField, Tooltip("区切りのずらしをフレームごとに変えるか(ブルーノイズの値に黄金比ずつ足す)。粒が止まった模様ではなく細かく揺らぐノイズになり、目で平均されて目立たなくなる")] private bool isCloudJitterAnimate = true;
-    [SerializeField, Range(0f, 4f), Tooltip("雲の中を散乱して届く光源の光の明るさ(等方散乱の単一散乱に対する倍率 × cos(光源の天頂角))。陰の部分の光源の色の強さ。下げると陰は空からの環境光(CloudAsset の ambientScale)の色に寄る")] private float cloudDiffuseGain = 2f;
-    [SerializeField, Tooltip("雲の縁を削るタイル状の 3D ノイズ(メニュー StellarEngine/Generate Worley Noise 3D で作る WorleyNoise64)。側面の壁に高さ方向の変化を付ける。未設定なら削らない")] private Texture cloudDetailNoise;
+    [SerializeField, Tooltip("0 描かない・1 2D・2 ボリューメトリック")] private int cloudMode = CLOUD_MODE_VOLUME;
+    [SerializeField, Range(CLOUD_STEPS_MIN, CLOUD_STEPS_MAX), Tooltip("雲の層を通る区間を分ける数")] private int cloudSteps = 4;
+    [SerializeField, Range(0f,2f), Tooltip("CloudAsset の被覆率に掛ける")] private float coverage = 1f;
+    [SerializeField, Range(0f, 4f), Tooltip("空の _Brightness に対する倍率")] private float cloudBrightness = 1f;
+    [SerializeField, Range(0f, 4f), Tooltip("0 で入れない(入れないと晴れた日の雲が白く飛ぶ)")] private float cloudAdaptWeight = 1f;
+    [SerializeField, Tooltip("OFF なら真上の雲の量だけで弱める")] private bool isUseCloudSelfShadow = true;
+    [SerializeField, Range(0.1f, 10f), Tooltip("km・広いほど遠くの影まで入るが粗い")] private float cloudShadowSpacing = 1f;
+    [SerializeField, Tooltip("BlueNoise64・未設定ならずらさない")] private Texture2D cloudBlueNoise;
+    [SerializeField, Range(0f, 1f), Tooltip("区切り 1 つ分に対する割合・小さいと縞が戻る")] private float cloudJitterStrength = 1f;
+    [SerializeField, Tooltip("ブルーノイズに黄金比ずつ足して揺らす")] private bool isCloudJitterAnimate = true;
+    [SerializeField, Range(0f, 4f), Tooltip("下げると陰は環境光の色に寄る")] private float cloudDiffuseGain = 2f;
+    [SerializeField, Tooltip("WorleyNoise64・未設定なら削らない")] private Texture cloudDetailNoise;
 
     //天体ごとの雲(Importer が書き込む)。同じ CloudAsset を使う天体は 1 つの雲の番号を共有する
     [HideInInspector] public int[] cloudIndex_planet; //惑星番号 → 雲の番号(-1 は雲なし)
