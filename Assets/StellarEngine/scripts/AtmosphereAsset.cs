@@ -4,39 +4,34 @@ using UnityEngine;
 using UnityEditor;
 #endif
 
-/// <summary>
-/// StEAtmosphere の大気の設定。エディタ専用のデータ定義で、ランタイムでは参照しない。
-/// StarSystemImporter の atmosphereOverride に設定すると、Importer が StarSystemManager に値を書き込む
-/// (将来の天体ごとの大気プリセットより優先する)。
-/// LUT はこの Asset の値から焼き込む(インスペクタの右上のメニュー「LUT を焼き込む」)。LUT はこの Asset のサブアセットとして保存する。
-/// 焼き込みの式は AtmosphereLUTBaker(物理パラメータから焼くモード)・StEAtmosphere.shader と揃える
-/// </summary>
+/// <summary>StEAtmosphere の大気の設定(エディタ専用。ランタイムでは参照しない)</summary>
+//焼き込みの式は AtmosphereLUTBaker の物理モード・StEAtmosphere.shader と揃える
 [CreateAssetMenu(fileName = "Atmosphere", menuName = "StellarEngine/Atmosphere")]
 public class AtmosphereAsset : ScriptableObject
 {
     private const float MAX_EXPONENT = 80f; //StEAtmosphere.shader の MAX_EXPONENT と揃える
 
     [Header("大気の形")]
-    [Tooltip("スケールハイト(km)。密度が 1/e になる高さ")] public float scaleHeight = 8f; //km
-    [Tooltip("天体の半径(km)。大気の球の曲がり方に使う")] public float planetRadius = 6371f; //km
+    [Tooltip("km・密度が 1/e になる高さ")] public float scaleHeight = 8f; //km
+    [Tooltip("km")] public float planetRadius = 6371f; //km
 
     [Header("散乱")]
-    [Tooltip("海抜0から天頂方向の光学的厚さ(RGB)。Rayleigh + Mie の散乱の強さと色")] public Vector3 zenithOpticalDepth = new Vector3(0.06f, 0.12f, 0.25f);
-    [Range(0f, 1f), Tooltip("位相関数に占める Mie 散乱の割合")] public float mieRatio = 0.1f;
-    [Range(0f, 0.99f), Tooltip("Mie 散乱の非対称係数 g(大きいほど前方に強く散乱する)")] public float mieG = 0.76f;
+    [Tooltip("RGB・海抜 0 から天頂までの Rayleigh と Mie の分")] public Vector3 zenithOpticalDepth = new Vector3(0.06f, 0.12f, 0.25f);
+    [Range(0f, 1f), Tooltip("位相関数に占める Mie の割合")] public float mieRatio = 0.1f;
+    [Range(0f, 0.99f), Tooltip("HG の g・大きいほど前方に散乱")] public float mieG = 0.76f;
 
     [Header("密度")]
-    [Range(0f, 10f), Tooltip("大気密度の倍率(StarSystemManager の atmOpacity の初期値。実行中は同期・デバッグ UI で変わる)")] public float density = 1f;
+    [Range(0f, 10f), Tooltip("Manager の atmOpacity の初期値")] public float density = 1f;
 
     [Header("吸収層(最大4層。StarSystemManager.MAX_ABSORB_LAYER と揃える)")]
     [Tooltip("吸収層。空の要素は無視する")] public List<AbsorbLayerAsset> absorbLayers = new List<AbsorbLayerAsset>();
-    [Tooltip("ON: 吸収層を消散層(吸収 + 散乱)として扱い、層自身の散乱光を描く(アルベド・g を使う。負荷が増える)。OFF: 吸収だけ")] public bool isUseLayerScatter = false;
-    [Tooltip("層の散乱光の明るさ(LUT の明るさに対する倍率)")] public float layerScatterBrightness = 1f;
+    [Tooltip("ON で層自身の散乱光も描く(負荷が増える)")] public bool isUseLayerScatter = false;
+    [Tooltip("LUT の明るさに対する倍率")] public float layerScatterBrightness = 1f;
 
     [Header("LUT(物理パラメータから焼き込む)")]
-    [Tooltip("視線経路の色 = 明るさ × (1 - e^(-τ × 視線の空気の量))。地平線の色がほぼこの値になる")] public float lutBrightness = 1f;
-    [Range(16, 1024), Tooltip("LUT の幅(天頂角の分割数)")] public int lutWidth = 128;
-    [Tooltip("焼き込んだ LUT(このアセットのサブアセット)。メニュー「LUT を焼き込む」で作る")] public Texture2D lut;
+    [Tooltip("地平線の色がほぼこの値になる")] public float lutBrightness = 1f;
+    [Range(16, 1024), Tooltip("天頂角の分割数")] public int lutWidth = 128;
+    [Tooltip("右上のメニュー「LUT を焼き込む」で作る")] public Texture2D lut;
 
     //焼き込んだときの値(LUT が今の値と揃っているかの確認用)
     [SerializeField, HideInInspector] private Vector3 baked_zenithOpticalDepth;
@@ -44,8 +39,7 @@ public class AtmosphereAsset : ScriptableObject
     [SerializeField, HideInInspector] private int baked_lutWidth;
     [SerializeField, HideInInspector] private int baked_version; //焼き込みの式の版(LUT_BAKE_VERSION)
 
-    //焼き込みの式の版。式を変えたら上げる(古い版で焼いた LUT は IsLUTUpToDate が false になり、Importer が焼き直しを促す)
-    //2：Chapman 関数を erfcx による近似に変更
+    //焼き込みの式を変えたら上げる(古い版の LUT は焼き直しを促される)
     private const int LUT_BAKE_VERSION = 2;
 
     /// <summary>LUT が今の値で焼き込まれているか(Mie の値は LUT に入らないので比べない)</summary>
@@ -76,7 +70,7 @@ public class AtmosphereAsset : ScriptableObject
             return;
         }
 
-        //吸収のない単一散乱の視線経路の色 = 明るさ × (1 - e^(-τ × 視線の空気の量))(AtmosphereLUTBaker と同じ)
+        //式は AtmosphereLUTBaker の物理モードと揃える
         int width = Mathf.Clamp(lutWidth, 16, 1024);
         float X = planetRadius / scaleHeight;
         float[] tau = { zenithOpticalDepth.x, zenithOpticalDepth.y, zenithOpticalDepth.z };
@@ -95,7 +89,7 @@ public class AtmosphereAsset : ScriptableObject
 
         Undo.RecordObject(this, "Bake Atmosphere LUT");
 
-        //サブアセットの LUT を作り直す(幅が変わることがあるので、同じオブジェクトの中身を入れ替える)
+        //幅が変わっても参照を保つため、同じオブジェクトの中身を入れ替える
         Texture2D tex = new Texture2D(width, 1, TextureFormat.RGBAFloat, false, true);
         tex.name = name + "_LUT";
         tex.wrapMode = TextureWrapMode.Clamp;
@@ -105,7 +99,7 @@ public class AtmosphereAsset : ScriptableObject
 
         if (lut != null && AssetDatabase.GetAssetPath(lut) == path)
         {
-            EditorUtility.CopySerialized(tex, lut); //参照を保つため上書きする
+            EditorUtility.CopySerialized(tex, lut);
             DestroyImmediate(tex);
             EditorUtility.SetDirty(lut);
         }
@@ -134,14 +128,14 @@ public class AtmosphereAsset : ScriptableObject
         return (1f + y * (1.2206704f + y * 0.5619321f)) / (1f + y * (2.3612200f + y * (2.1489556f + y * 0.9959987f)));
     }
 
-    //半径 x(/H)の点から cosChi ≥ 0 の向きの空気の量(その点の密度 × H を1とした値)。Chapman 関数 √(πx/2)・erfcx(√(x/2)・cosχ)
+    //x は H 単位の半径・cosChi ≥ 0。Chapman 関数 √(πx/2)·erfcx(√(x/2)·cosχ)
     private static float ChapmanUp(float x, float cosChi)
     {
         float s = Mathf.Sqrt(x);
         return 1.2533141f * s * Erfcx(0.70710678f * s * cosChi);
     }
 
-    //高さ h から天頂角 χ の向きに大気の外までの空気の柱の量(海抜0の密度 × H を1とした値。StEAtmosphereCommon.cginc と同じ式)
+    //海抜 0 の密度 × H を 1 とした値。StEAtmosphereCommon.cginc と式を揃える
     private static float ChapmanColumn(float X, float h, float cosChi)
     {
         if (cosChi >= 0) { return ChapmanUp(X + h, cosChi) * Mathf.Exp(-h); }
