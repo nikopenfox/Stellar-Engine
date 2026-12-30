@@ -6723,7 +6723,7 @@ public class StarSystemManager : UdonSharpBehaviour
         cloud_current = c;
     }
 
-    //Importer が雲の配列を書き込んだときに、今の雲を観測者の天体から選び直す
+    //Importer が雲の配列を書き込んだら観測者の天体から選び直す
     public void ResetCloudCurrent()
     {
         cloud_modePrev = -1;
@@ -6765,11 +6765,7 @@ public class StarSystemManager : UdonSharpBehaviour
     }
 #endif
 
-    /// <summary>
-    /// 雲(StECloud)を更新する(lightUpdateInterval ごと。UpdateAtmosphere の後)。
-    /// 大気・吸収層・光源・観測者の高さ・明るさ(_Brightness)は空のマテリアルの値をそのまま写し、空と同じ大気・露出で描く。
-    /// 描かないとき(描き方が Off・StEAtmosphere を使わない・今の雲がない・雲マップがない・ジャンプで大気の外)は Renderer を無効にする
-    /// </summary>
+    /// <summary>大気・光源・明るさは空のマテリアルの値を写し、空と同じ大気・露出で描く</summary>
     public void UpdateCloud()
     {
         if (cloudMesh == null) { return; }
@@ -6780,7 +6776,7 @@ public class StarSystemManager : UdonSharpBehaviour
         bool isDraw = cloudMode != CLOUD_MODE_OFF && isUseStEAtmosphere && sky != null && !jump_isSpace && jump_atmFade > 0f
             && c >= 0 && map_cloud != null && c < map_cloud.Length && map_cloud[c] != null && coverage > 0f;
         if (cloudMesh.enabled != isDraw) { cloudMesh.enabled = isDraw; }
-        //方向テクスチャ：ボリューメトリックで、計算側・蓄積側の CustomRenderTexture があるときだけ。描かないときは更新を止める(OnDemand)
+        //方向テクスチャを使わないときは更新を止める(OnDemand)
         bool isDir = isUseCloudDirTex && cloudMode == CLOUD_MODE_VOLUME && cloudDirComputeTex != null && cloudDirAccumTex != null;
         SetCloudDirActive(isDraw && isDir);
         if (!isDraw) { return; }
@@ -6790,7 +6786,6 @@ public class StarSystemManager : UdonSharpBehaviour
         CopySkyToCloud(sky);
         if (isDir) { cloudMaterialBlock.SetTexture("_CloudDirTex", cloudDirAccumTex); }
 
-        //雲の形・光学特性(Importer が CloudAsset から書き込んだ値)
         Vector4 cover = cover_cloud[c];
         cover.x = Mathf.Clamp01(cover.x * coverage);
         CloudSetTexture("_CloudMap", map_cloud[c]);
@@ -6799,29 +6794,29 @@ public class StarSystemManager : UdonSharpBehaviour
         CloudSetVector("_CloudScatter", scatter_cloud[c]);
         Vector4 light = light_cloud[c];
         CloudSetVector("_CloudLight", light);
-        //雲頂の形(再インポート前で配列がなければ、roundness 0・ノイズなしの鉛直な柱 = 以前と同じ形)
+        //配列がなければ roundness 0・ノイズなしの鉛直な柱
         Vector4 form = (form_cloud != null && c < form_cloud.Length) ? form_cloud[c] : new Vector4(0f, 0f, 1f, 0f);
         CloudSetVector("_CloudForm", form);
-        //縁の侵食(3D ノイズ。再インポート前で配列がない・ノイズが未設定なら使わない。MaterialPropertyBlock には null のテクスチャを渡せない)
+        //MaterialPropertyBlock には null のテクスチャを渡せない
         Vector4 detail = (detail_cloud != null && c < detail_cloud.Length) ? detail_cloud[c] : Vector4.zero;
         CloudSetTexture("_CloudDetailTex", cloudDetailNoise); //null なら何もしない
         if (cloudDetailNoise == null) { detail.x = 0f; }
         CloudSetVector("_CloudDetail", detail);
         CloudSetFloat("_CloudSteps", Mathf.Clamp(cloudSteps, CLOUD_STEPS_MIN, CLOUD_STEPS_MAX));
         CloudSetVector("_CloudShadow", new Vector4(isUseCloudSelfShadow ? 1f : 0f, Mathf.Max(cloudShadowSpacing, 0.01f), Mathf.Max(cloudDiffuseGain, 0f), 0f));
-        //レイマーチングの区切りのずらし(MaterialPropertyBlock には null のテクスチャを渡せないので、ないときは 0 で使わない)
+        //MaterialPropertyBlock には null のテクスチャを渡せないので、ないときは 0 で使わない
         CloudSetTexture("_CloudNoise", cloudBlueNoise);
         CloudSetFloat("_CloudJitter", cloudBlueNoise != null ? Mathf.Clamp01(cloudJitterStrength) : 0f);
         CloudSetFloat("_CloudJitterAnim", isCloudJitterAnimate ? 1f : 0f);
         CloudSetFloat("_CloudFade", jump_atmFade);
-        //明るさは空の散乱光と同じ尺度(物理モードの LUT の明るさ。消散層の散乱光の _ScatterBrightness と同じ考え方)
+        //明るさは空の散乱光と同じ尺度(物理モードの LUT の明るさ)
         CloudSetFloat("_CloudBrightness", cloudBrightness * (isAtmImported ? atmLutBrightness : 1f));
-        //深度：どの天体よりも手前(描画順の枠の外)。遠くの地上のオブジェクトより奥になるので、それには隠される
+        //どの天体よりも手前。遠くの地上のオブジェクトには隠される
         int bodyCount = (name_planet != null ? name_planet.Length : 0) + (name_star != null ? name_star.Length : 0);
         cloudMaterialBlock.SetFloat("_CloudDepth", BASEDEPTH + (bodyCount + 1) * BASEDEPTH_INC);
 
-        //風：シミュレーション時刻での雲マップのずれ(km、マップ 1 枚の大きさで剰余を取り float の桁落ちを避ける)と、
-        //実時間 1 秒あたりの速度(時間倍率を掛けたもの)。シェーダーは更新の間を _Time.y で補間する(更新ごとに雲が跳ばないように)
+        //ずれはマップの大きさで剰余を取り float の桁落ちを避ける(km)
+        //シェーダーは更新の間を _Time.y で補間する(更新ごとに雲が跳ばないように)
         double tile = cover.w > 0f ? cover.w : 1f;
         double sec = GetSimSeconds();
         Vector2 wind = wind_cloud[c];
@@ -6831,10 +6826,8 @@ public class StarSystemManager : UdonSharpBehaviour
         CloudSetVector("_CloudWind", new Vector4(offX, offZ, wind.x * tf, wind.y * tf));
         CloudSetFloat("_CloudWindTime", Time.timeSinceLevelLoad);
 
-        //空からの環境光(空の単位 / LUT の明るさ。シェーダーで _CloudBrightness を掛ける)
-        //= Σ 選んだライトの放射束の割合 × 赤化前の色 × 空の色(EstimateSkyAmbientColor。大気を通った色なので夕方は赤く、夜は暗い)
-        //(以前は空の明るさの見積もり(天頂と太陽側の地平線の明るい方)× 赤化前の色 × 空の色味を白と半々に混ぜた色で、
-        // 夕方も青白いまま量も 2〜4 倍多く、光源の色によらず白い光が当たり、太陽から遠い雲も明るく見えていた)
+        //空の単位 / LUT の明るさ(シェーダーで _CloudBrightness を掛ける)
+        //詳細: docs/atmosphere.md 空・雲の明るさの見積もり
         Vector3 amb = Vector3.zero;
         if (!isSkyLightFluxOrder && sky_lightTotalFlux > 0f && skyLightIdx != null && atm_isValid)
         {
@@ -6856,16 +6849,13 @@ public class StarSystemManager : UdonSharpBehaviour
         cloudMesh.SetPropertyBlock(cloudMaterialBlock);
     }
 
-    //x を [0, length) に収める(double 版の Mathf.Repeat)
+    //double 版の Mathf.Repeat
     private double Repeat(double x, double length)
     {
         return x - Math.Floor(x / length) * length;
     }
 
-    /// <summary>
-    /// 雲のマテリアルのキーワード _CLOUD_VOLUME(ボリューメトリック雲)を描き方に合わせる。変わったときだけ設定する
-    /// (キーワードは MaterialPropertyBlock で変えられないので、マテリアル自体に設定する)
-    /// </summary>
+    /// <summary>キーワードは MaterialPropertyBlock で変えられないので、マテリアル自体に設定する</summary>
     private void ApplyCloudMode(bool isDir)
     {
         int key = cloudMode * 2 + (isDir ? 1 : 0);
@@ -6875,12 +6865,11 @@ public class StarSystemManager : UdonSharpBehaviour
         cloud_modePrev = key;
         if (cloudMode == CLOUD_MODE_VOLUME) { mat.EnableKeyword("_CLOUD_VOLUME"); }
         else { mat.DisableKeyword("_CLOUD_VOLUME"); }
-        //方向テクスチャを読むだけにする(雲の計算は CustomRenderTexture の StECloudDirCompute が行う)
         if (isDir) { mat.EnableKeyword("_CLOUD_DIRTEX"); }
         else { mat.DisableKeyword("_CLOUD_DIRTEX"); }
     }
 
-    //雲の方向テクスチャの CustomRenderTexture の更新を切り替える(使わないときは OnDemand にして、何も描かせない)
+    //使わないときは OnDemand にして何も描かせない(Udon に Update() が公開されていない)
     private void SetCloudDirActive(bool isActive)
     {
         if (isActive && cloudDirProp_phase < 0)
@@ -6896,8 +6885,8 @@ public class StarSystemManager : UdonSharpBehaviour
         if (cloudDirAccumTex != null) { cloudDirAccumTex.updateMode = mode; }
     }
 
-    //雲の値を MaterialPropertyBlock に設定し、方向テクスチャで描くときはグローバル変数 _UdonStE<名前> にも設定する
-    //(StECloudDirCompute は CustomRenderTexture のシェーダーで MaterialPropertyBlock を使えないので、#define でこの名前を読む)
+    //StECloudDirCompute は CustomRenderTexture のシェーダーで MaterialPropertyBlock を使えないので、
+    //グローバル変数 _UdonStE<名前> にも設定し #define で読み替える
     private void CloudSetFloat(string name, float v)
     {
         cloudMaterialBlock.SetFloat(name, v);
@@ -6910,7 +6899,7 @@ public class StarSystemManager : UdonSharpBehaviour
         if (cloud_isDirGlobal) { VRCShader.SetGlobalVector(VRCShader.PropertyToID("_UdonStE" + name), v); }
     }
 
-    //テクスチャは大きさ(_TexelSize)もグローバル変数で渡す(グローバルのテクスチャには Unity が _TexelSize を設定しないため)
+    //グローバルのテクスチャには Unity が _TexelSize を設定しない
     private void CloudSetTexture(string name, Texture t)
     {
         if (t == null) { return; }
@@ -6922,7 +6911,6 @@ public class StarSystemManager : UdonSharpBehaviour
         VRCShader.SetGlobalVector(VRCShader.PropertyToID("_UdonStE" + name + "_TexelSize"), new Vector4(1f / w, 1f / h, w, h));
     }
 
-    //空のマテリアルの大気・吸収層・光源・観測者の高さ・明るさを雲の MaterialPropertyBlock に写す(同じ大気・露出で描く)
     private void CopySkyToCloud(Material sky)
     {
         if (cloudProp_skyFloat == null)
@@ -6948,56 +6936,56 @@ public class StarSystemManager : UdonSharpBehaviour
         {
             CloudSetVector(cloudProp_skyVector[k], sky.GetVector(cloudProp_skyVector[k]));
         }
-        //空の LUT(雲より手前の空の散乱光を雲のシェーダーで求め、雲が隠した分を足し戻すのに使う)
+        //雲より手前の空の散乱光を求め、雲が隠した分を足し戻すのに使う
         Texture skyLUT = sky.GetTexture("_AtmLUT");
         CloudSetTexture("_AtmLUT", skyLUT);
-        //消散層の透過率の縮め方(τ' = (1 - ω g) τ)を空と揃える(雲のシェーダーは STE_ATM_DYNAMIC_SCATTER で値として受け取る)
+        //雲のシェーダーは STE_ATM_DYNAMIC_SCATTER で値として受け取る
         CloudSetFloat("_LayerScatterOn", isUseLayerScatter ? 1f : 0f);
     }
 
 
-    public Color TempToColor(float[] profTeff, Color[] profColor, int profCount, int profIndex, float teff, float intensity) //温度を色に変換
+    public Color TempToColor(float[] profTeff, Color[] profColor, int profCount, int profIndex, float teff, float intensity)
     {
         Color returnColor = new Color(0, 0, 0, 1);
-        float lerpFactor; //補間係数
+        float lerpFactor;
         //Debug.Log(presets[0].teff);
         for (int i = 1 + profIndex; i < profCount + profIndex; i++)
         {
 
             //Debug.Log(presets[i].teff);
 
-            if (teff < profTeff[i]) //どの区間にあるか一つずつ走査する
+            if (teff < profTeff[i])
             {
-                lerpFactor = Mathf.InverseLerp(profTeff[i - 1], profTeff[i], teff); //現在の区間の温度とその先の温度から補間係数を計算
-                returnColor = Color.Lerp(profColor[i - 1], profColor[i], lerpFactor); //色を線形補間
+                lerpFactor = Mathf.InverseLerp(profTeff[i - 1], profTeff[i], teff);
+                returnColor = Color.Lerp(profColor[i - 1], profColor[i], lerpFactor);
                                                                                       //Debug.Log("temp : " + teff + " color : " + returnColor);
                                                                                       //Debug.Log("indextemp" + presets[i].teff + "lerpF : " + lerpFactor);
 
                 return returnColor * intensity;
             }
         }
-        returnColor = profColor[profColor.Length - 1]; //どこにも入らなかったら最後の温度より上 = 最後の色を代入
+        returnColor = profColor[profColor.Length - 1]; //最後の温度より上
         return returnColor * intensity;
     }
 
-    public float TempToFlux(float[] profTeff, float[] profVL, int profCount, int profIndex, float teff) //温度を色に変換
+    public float TempToFlux(float[] profTeff, float[] profVL, int profCount, int profIndex, float teff)
     {
-        float returnCor; //倍率
-        float lerpFactor; //補間係数
+        float returnCor;
+        float lerpFactor;
         //Debug.Log(presets[0].teff);
         for (int i = 1 + profIndex; i < profCount + profIndex; i++)
         {
 
             //Debug.Log(presets[i].teff);
 
-            if (teff < profTeff[i]) //どの区間にあるか一つずつ走査する
+            if (teff < profTeff[i])
             {
-                lerpFactor = Mathf.InverseLerp(profTeff[i - 1], profTeff[i], teff); //現在の区間の温度とその先の温度から補間係数を計算
+                lerpFactor = Mathf.InverseLerp(profTeff[i - 1], profTeff[i], teff);
                 returnCor = Mathf.Lerp(profVL[i - 1], profVL[i], lerpFactor);
                 return returnCor;
             }
         }
-        returnCor = profVL[profVL.Length - 1]; //どこにも入らなかったら最後の温度より上 = 最後の色を代入
+        returnCor = profVL[profVL.Length - 1]; //最後の温度より上
         return returnCor;
     }
 
@@ -7006,13 +6994,11 @@ public class StarSystemManager : UdonSharpBehaviour
         // J2000.0の基準時刻: 2000年1月1日 正午
         DateTime j2000Epoch = new DateTime(2000, 1, 1, 12, 0, 0, DateTimeKind.Utc);
 
-        // 対象時刻と基準時刻の差分(TimeSpan)を計算
         TimeSpan difference = dateTime - j2000Epoch;
 
         DateTime result = j2000Epoch.AddSeconds(830417395);
         Debug.Log("res:"+result);
 
-        // TotalSecondsプロパティで秒単位の数値を取得
         return (long)difference.TotalSeconds;
     }
 
@@ -7030,10 +7016,8 @@ public class StarSystemManager : UdonSharpBehaviour
         // J2000.0の基準時刻: 2000年1月1日 正午
         DateTime j2000Epoch = new DateTime(2000, 1, 1, 12, 0, 0, DateTimeKind.Utc);
 
-        // 対象時刻と基準時刻の差分(TimeSpan)を計算
         TimeSpan difference = dateTime - j2000Epoch;
 
-        // TotalSecondsプロパティで秒単位の数値を取得
         return (long)(difference.TotalSeconds * tResolution);
     }
 
@@ -7051,17 +7035,13 @@ public class StarSystemManager : UdonSharpBehaviour
 
     public Color ColorScaling(Color color)
     {
-        // RGBの中で最も大きい値を検索
         float maxComponent = Mathf.Max(color.r, Mathf.Max(color.g, color.b));
 
-        // 最大値が0（完全に真っ黒）でなければ、その最大値で各成分を割る
         if (maxComponent > 0f)
         {
-            // 各成分を maxComponent で割ることで、最大の成分がちょうど 1.0 になる
             return new Color(color.r / maxComponent, color.g / maxComponent, color.b / maxComponent, color.a);
         }
 
-        // 真っ黒（0, 0, 0）の場合はそのまま黒を返す
         return Color.black;
     }
 
@@ -7100,9 +7080,9 @@ namespace StellarEngine_Bodys
         public string specClass;
         public double mass; //kg
         public double rad; //km
-        public double teff, lum; //温度、光度
-        public bool isUseSpike; //回折スパイクを使うか
-        public bool isUsePSF; //回折スパイクにPSFテクスチャを使うか
+        public double teff, lum; //K・光度
+        public bool isUseSpike;
+        public bool isUsePSF;
 
         [Header("軌道 (共通重心に入っているときだけ使う)")]
         public PlanetParentTypes parentType;
@@ -7125,10 +7105,10 @@ namespace StellarEngine_Bodys
         public int index;
         public GameObject body;
         public bool isUseLight;
-        public bool isUseSpike; //回折スパイクを使うか
-        public bool isUsePSF; //回折スパイクにPSFテクスチャを使うか
+        public bool isUseSpike;
+        public bool isUsePSF;
         public Texture2D texture;
-        public Texture2D groundTexture; //地上から見た地表のテクスチャ(正距円筒図法。null なら地表を描かない)
+        public Texture2D groundTexture; //正距円筒図法(null なら地表を描かない)
         public int referenceSurface; //基準面(StarSystemManager.REF_SURFACE_*)
 
         [Header("軌道特性")]
@@ -7140,14 +7120,14 @@ namespace StellarEngine_Bodys
         public bool isLightRefSet;
         public double semiMajorAxis; //km
         public double eccentricity; //離心率
-        public double inclination; //軌道傾斜角
-        public double argOfPeri; //近点引数
-        public double orbitalPeriod; //公転周期(秒)
-        public double rotationPeriod; //自転周期(秒)
-        public bool isTidalLock; //潮汐固定
-        public bool isUseOcclusion; //遮蔽判定(食)を行うか
+        public double inclination;
+        public double argOfPeri;
+        public double orbitalPeriod; //秒
+        public double rotationPeriod; //秒
+        public bool isTidalLock;
+        public bool isUseOcclusion;
         public string[] occluderBodyName;
-        public int[] occluderIndex; //遮蔽する天体(惑星番号)
+        public int[] occluderIndex; //惑星番号
 
 
         [Header("座標")]
@@ -7158,10 +7138,10 @@ namespace StellarEngine_Bodys
         [Header("物理特性")]
         public double mass; //kg
         public double rad; //km
-        public double surfaceGravity; //表面重力(m/s²、スケーリング前の質量・半径から求める)
-        public double teff; //温度
+        public double surfaceGravity; //m/s²・スケーリング前の質量・半径から求める
+        public double teff; //K
         public double albedoBond;
-        [SerializeField] private double flux; //放射束(地球比)
+        [SerializeField] private double flux; //地球比
 
         [Header("光学的要素")]
         public bool useLight;
@@ -7171,19 +7151,18 @@ namespace StellarEngine_Bodys
         public double hapke;
     }
 
-    //共通重心(連星)
     [System.Serializable]
     public class BaryCenter
     {
         public string name;
         public int index;
-        public PlanetParentTypes[] memberType = new PlanetParentTypes[2]; //天体A・Bのタイプ
-        public int[] memberIndex = new int[] { -1, -1 }; //天体A・Bの番号(-1は見つからない)
-        public double mass; //天体A・Bの質量の合計(kg、スケーリング後)
+        public PlanetParentTypes[] memberType = new PlanetParentTypes[2];
+        public int[] memberIndex = new int[] { -1, -1 }; //-1 は見つからない
+        public double mass; //kg・スケーリング後
         public int rootStar = -1; //光源とみなす恒星
 
         [Header("連星の軌道 (天体Aと天体Bの相対軌道)")]
-        public double binarySemiMajorAxis; //相対軌道長半径(km、スケーリング後)
+        public double binarySemiMajorAxis; //km・スケーリング後
         public double binaryEccentricity;
         public double binaryArgOfPeri;
         public double binaryPeriod; //秒
