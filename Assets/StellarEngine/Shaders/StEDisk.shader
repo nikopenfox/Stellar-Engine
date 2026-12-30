@@ -1,10 +1,5 @@
-﻿// 塵円盤(惑星の環・星周円盤・降着円盤)。StarSystemManager の UpdateDisk が MaterialPropertyBlock で値を渡す。
-// メッシュは単位立方体(±0.5)。円盤の座標(中心天体の半径 R を 1 とする。面は y = 0、法線は +y)は、オブジェクト座標 × (2 外側半径, 2 半分の厚さ, 2 外側半径)。
-// 描き方: 遠いときは円盤面との交点 1 点で計算する 2D 描画、近いとき(_DiskVolumeAll)や視線が面に近いときは、厚みの中を 2 点で積分する体積描画(境目は混ぜる)。
-// 明るさは太陽の表面輝度を 1 とした線形の値で求め、中心天体の照度の基準 S で LogScaling(S) / S 倍に圧縮する(惑星の _brightness2 と同じ考え方)。
-// 深度: フラグメントの実際の距離(km)と天体の距離の配列(_BodyDist)を比べ、自分より遠い天体の数から描画順の枠の間の深度を出す(SetOrderedDepth と揃える)。
-// パスは 1 つで、散乱光・熱放射・輝線を加算する。背後(天体・空・星空)は暗くしない
-// (観測者の天体の大気の散乱光は先に描かれているので、背後に透過率を掛けると空の光まで暗くなり、円盤の暗い部分が浮き上がるため)
+﻿// 塵円盤(惑星の環・星周円盤・降着円盤)。StarSystemManager の UpdateDisk が MaterialPropertyBlock で値を渡す
+// 詳細: docs/disk.md シェーダーの式・docs/rendering.md 塵円盤
 Shader "StellarEngine/StEDisk"
 {
     Properties
@@ -18,12 +13,12 @@ Shader "StellarEngine/StEDisk"
 
     CGINCLUDE
     #include "UnityCG.cginc"
-    #include "StEObserver.cginc" //観測者の見え方(感度・プルキンエ現象・白への飽和・明るさの上限。光のパスだけ)
+    #include "StEObserver.cginc" //光のパスだけ
 
     #define MAX_DISK_LIGHT 4 // StarSystemManager.MAX_LIGHT_SOURCE と揃える
     #define MAX_DISK_BODY 64 // StarSystemManager.MAX_DISK_BODY と揃える
     #define DISK_MAX_EXP 80.0
-    #define MAX_DISK_SEG 24 // 体積描画で視線を分ける区間の数の上限(半径方向に跨ぐ LUT の画素数から決める。最小 2)
+    #define MAX_DISK_SEG 24 // 最小 2
 
     sampler2D _LUTProfile; float4 _LUTProfile_TexelSize;
     sampler2D _LUTBaked; float4 _LUTBaked_TexelSize;
@@ -43,8 +38,8 @@ Shader "StellarEngine/StEDisk"
     float4 _DiskGround;   // 地上から見る円盤(観測者のいる天体の円盤): xyz 観測者より上の鉛直の光学的厚さ・w Chapman 関数の近似の c(0 なら使わない)
     float _VolumeMu;
     float _ShadowSoft;
-    float _MinPixel; // 体積描画の厚さの下限(画素。横から見たときに細すぎてちらつくのを防ぐ)
-    float _HostDistScale; // Unity の 1 単位が実際の何 km か(中心天体の距離 / distUnity)
+    float _MinPixel; // 画素・細すぎてちらつくのを防ぐ
+    float _HostDistScale; // km / Unity の 1(中心天体の距離 / distUnity)
     float _BodyDist[MAX_DISK_BODY];
     float _BodyCount;
     float _DepthBase, _DepthInc;
@@ -62,8 +57,8 @@ Shader "StellarEngine/StEDisk"
         UNITY_VERTEX_OUTPUT_STEREO
     };
 
-    // 頂点はカメラからの向きを変えずに、中心天体までの距離に置き直す(箱が大きいとカメラの描画範囲(Far)の外に出て切られるため)。
-    // フラグメントはカメラからの向きだけを使い(深度も自分で出す)、各画素の視線は置き直す前と同じ三角形を通るので、描く範囲・結果は変わらない
+    // 頂点はカメラからの向きを変えずに中心天体までの距離に置き直す(箱が Far の外に出て切られるため)
+    // 各画素の視線は置き直す前と同じ三角形を通るので、描く範囲・結果は変わらない
     v2f vert(appdata v)
     {
         v2f o;
@@ -103,7 +98,7 @@ Shader "StellarEngine/StEDisk"
         return (exp(xs) - 1) / (exp(x) - 1);
     }
 
-    // 昇華: 昇華温度の手前 fade K から減り始め、昇華温度以上で 0(昇華温度 0 以下なら 1)
+    // 昇華温度の手前 fade K から減り始め、昇華温度以上で 0(昇華温度 0 以下なら 1)
     float Sublimation(float T, float Ts, float fade)
     {
         if (Ts <= 0) { return 1; }
@@ -123,7 +118,7 @@ Shader "StellarEngine/StEDisk"
         float valid;     // 円盤の範囲内なら 1
         float u;
         float3 albedoCol; // 柱のアルベド(LUT1 の密度で重み付けした平均)
-        float c1;        // 中心面から上端まで A を積分した値(柱の光学的厚さの半分 / (倍率 × 昇華で残った割合 / 2))
+        float c1; // 中心面から上端まで A を積分した値
         float tauN;      // 鉛直方向の光学的厚さ(上下の合計。昇華を含む)
         float survive;   // 昇華で残った割合(密度に掛ける)
         float top;       // 円盤の上端の高さ(V)
@@ -205,7 +200,7 @@ Shader "StellarEngine/StEDisk"
         }
     }
 
-    // 光源の向きの |cos|。恒星の円盤は中心面に沿って照らされるので、円盤の厚さ / 半径(フレア)を下限にする
+    // 恒星の円盤は中心面に沿って照らされるので、厚さ / 半径(フレア)を |cos| の下限にする
     float LightMu(float3 L, float r, DiskMat m)
     {
         float mu0 = abs(L.y);
@@ -248,7 +243,7 @@ Shader "StellarEngine/StEDisk"
 
     struct DiskResult
     {
-        float3 radiance; // 線形(太陽の表面輝度を 1)
+        float3 radiance; // 線形・太陽の表面輝度を 1
         float trans;     // 背後の透過率
         float refLevel;       // 圧縮の基準 S
         float tHit;      // 代表点までの距離(円盤の座標)
@@ -306,8 +301,8 @@ Shader "StellarEngine/StEDisk"
         return res;
     }
 
-    // 鉛直方向の累積に符号を付けたもの: sign(y) × (A を中心面から |y| / H まで積分した値)。y について単調に増える(面対称)。
-    // 焼き込んだ LUT の 3 行目以降を読む(古い形式なら上端まで一様な柱とみなす)
+    // sign(y) × (A を中心面から |y| / H まで積分した値)。y について単調に増える(面対称)
+    // 古い形式なら上端まで一様な柱とみなす
     float CumSigned(float y, float H, DiskMat m)
     {
         float v = saturate(abs(y) / H);
@@ -325,7 +320,7 @@ Shader "StellarEngine/StEDisk"
         return y >= 0 ? c : -c;
     }
 
-    // 視線が中心天体(半径 1、原点)に入る距離(当たらなければ 1e30)。天体の向こう側の円盤を天体の上に描かないため
+    // 当たらなければ 1e30。天体の向こう側の円盤を天体の上に描かないため
     float HostEntry(float3 ro, float3 rd)
     {
         float b = dot(ro, rd);
@@ -337,7 +332,7 @@ Shader "StellarEngine/StEDisk"
     }
 
     //---------- 体積描画(視線を区間に分けて積分) ----------
-    // H: 描画に使う半分の厚さ(実際の厚さか、1 画素の幅の下限。柱の光学的厚さは変わらない)
+    // H は描画に使う半分の厚さ(1 画素の幅の下限で広げても柱の光学的厚さは変わらない)
     DiskResult DiskVolume(float3 ro, float3 rd, float H)
     {
         DiskResult res = (DiskResult)0;
@@ -376,7 +371,7 @@ Shader "StellarEngine/StEDisk"
 
         float segLen = t1 - t0;
 
-        // 区間の数: 視線が半径方向に跨ぐ LUT の画素数(横から見ると視線が帯・隙間・内側の穴を横切るため。正面に近い視線は 2)
+        // 区間の数は視線が半径方向に跨ぐ LUT の画素数(正面に近い視線は 2)
         float rA = length((ro + rd * t0).xz);
         float rB = length((ro + rd * t1).xz);
         float tc = a > 1e-12 ? clamp(-b / a, t0, t1) : t0;
@@ -391,10 +386,8 @@ Shader "StellarEngine/StEDisk"
         float tHit = t0 + segLen * 0.5;
         bool isHit = false;
 
-        // 区間ごとに、半径方向の値は区間の中央で読み、鉛直方向は累積の差で区間の両端の間を正しく積分する(区間の数が変わっても読む高さが跳ばない)。
-        // 区間の中では密度を一様、光源側の光学的厚さを直線とみなして散乱光を解析的に積分する
-        // (光学的に厚い円盤では散乱光のほとんどが表面の薄い層から来るので、点で光源側の減衰を読むと暗くなりすぎるため。
-        //  一様な柱では 2D 描画の平板の式と一致する)
+        // 半径方向は区間の中央・鉛直方向は累積の差で積分し、区間の中は解析的に積分する
+        // 詳細: docs/disk.md シェーダーの式
         float segK = segLen / segN;
         float dvMin = 0.5 / max(_LUTBaked_TexelSize.w - 3, 1); // 累積の 1 行の半分(これより鉛直に動かない区間は点で密度を読む)
         [loop]
@@ -429,7 +422,7 @@ Shader "StellarEngine/StEDisk"
             if (!isHit) { tHit = t; isHit = true; }
 
             float opacity = 1 - exp(-min(tauK, DISK_MAX_EXP));
-            // 色: 中央の点に塵があればその色、なければ柱の平均の色(LUT1 の塵のない画素の色は使わない)
+            // 色は中央の点に塵があればその色、なければ柱の平均の色
             float3 omega = saturate((prof.a > 0 ? prof.rgb : m.albedoCol) * m.matAlb);
             float3 sum = 0;
             for (int j = 0; j < MAX_DISK_LIGHT; j++)
@@ -467,25 +460,25 @@ Shader "StellarEngine/StEDisk"
         float depth : SV_Depth;
     };
 
-    // 円盤の光を加算で描く(背後は暗くしない。観測者の天体の大気の散乱光は先に描かれているので、背後に透過率を掛けると空の光まで暗くなり、円盤の暗い部分が浮き上がるため)
+    // 背後は暗くしない(背後に透過率を掛けると先に描いた空の光まで暗くなり、円盤の暗い部分が浮き上がる)
     fout DiskFrag(v2f i)
     {
         UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
 
-        // メッシュの厚さは円盤より厚くしてある(細すぎて画素に掛からないのを防ぐ)ので、箱の縦横比はオブジェクトの行列から読む
+        // メッシュは円盤より厚いので、箱の縦横比はオブジェクトの行列から読む
         float sx = length(unity_ObjectToWorld._m00_m10_m20);
         float sy = length(unity_ObjectToWorld._m01_m11_m21);
         float meshHalf = _DiskShape.y * sy / max(sx, 1e-20);
         float3 boxScale = float3(2 * _DiskShape.y, 2 * meshHalf, 2 * _DiskShape.y);
         float3 camW = _WorldSpaceCameraPos;
         float3 dirW = normalize(i.worldPos - camW);
-        float hMask = StE_HorizonMask(dirW); //地平線より下は描かない(分岐の外で求める)
+        float hMask = StE_HorizonMask(dirW); //分岐の外で求める
         float3 ro = mul(unity_WorldToObject, float4(camW, 1)).xyz * boxScale;
         float3 rdO = mul((float3x3)unity_WorldToObject, dirW) * boxScale;
         float rdLen = length(rdO); // 円盤の座標での、ワールドの 1 単位の長さ
         float3 rd = rdO / rdLen;
 
-        // 体積描画の半分の厚さ: 実際の厚さが _MinPixel 画素より細いときは、その幅(中心天体までの距離で見積もる)に広げる(メッシュの厚さまで)
+        // 実際の厚さが _MinPixel 画素より細いときは、その幅に広げる(メッシュの厚さまで)
         float pixAngle = 2 / (abs(UNITY_MATRIX_P._m11) * _ScreenParams.y);
         float Hdraw = max(_DiskShape.z, min(0.5 * _MinPixel * length(ro) * pixAngle, meshHalf));
 
@@ -523,7 +516,7 @@ Shader "StellarEngine/StEDisk"
         float S = res.refLevel * Lum(_DiskAtm.rgb);
         if (_DiskGround.w > 0)
         {
-            // 地上から見るとき: 視線ごとの大気の透過率(空気の量は Chapman 関数を c/((c−1)μ+1) で近似。地平線より下は地平線の値)
+            // 地上から見るとき：視線ごとの大気の透過率(地平線より下は地平線の値)
             float c = _DiskGround.w;
             float mu = max(dirW.y, 0);
             float3 tg = exp(-min(_DiskGround.xyz * (c / ((c - 1) * mu + 1)), DISK_MAX_EXP));
