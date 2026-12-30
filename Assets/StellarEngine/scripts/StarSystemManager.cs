@@ -1292,7 +1292,6 @@ public class StarSystemManager : UdonSharpBehaviour
         obs_offset = obs_position;
     }
 
-    //現在の星系の範囲 [start, end) を差し替える
     private void SetCurrentSystem(int sys)
     {
         curSystem = sys;
@@ -1304,7 +1303,7 @@ public class StarSystemManager : UdonSharpBehaviour
         pointRemaining = 0;
     }
 
-    //現在の星系のライト番号の一覧を作る(LightInit の最後と、星系を切り替えたとき)
+    //LightInit の最後と星系を切り替えたときに呼ぶ
     private void BuildActiveLights()
     {
         if (L_active == null || L_active.Length != L_lightObj.Length) { L_active = new int[L_lightObj.Length]; }
@@ -1322,10 +1321,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// すべての星系の天体の位置を1度だけ求め(他の星系の恒星はこの位置で固定する)、他の星系の天体を止めて、背景恒星の一覧を作る。
-    /// LightInit・InitRenderQueue の後に呼ぶ
-    /// </summary>
+    /// <summary>LightInit・InitRenderQueue の後に呼ぶ。他の星系の恒星はこの位置で固定する</summary>
     private void InitBackgroundStars()
     {
         if (orbitOrderType != null && orbitOrderIndex != null && orbitOrderType.Length == orbitOrderIndex.Length)
@@ -1341,10 +1337,7 @@ public class StarSystemManager : UdonSharpBehaviour
         isSystemReady = true;
     }
 
-    /// <summary>
-    /// 現在の星系を切り替える(切り替えの処理はここにまとめる)。元の星系の惑星を止め、恒星を背景恒星にし、移った先の星系を計算の範囲にする。
-    /// フリーモードなら観測者の座標も新しい星系の原点からに付け替える(ジャンプ中・天体にいるときは基準の天体から求めるので不要)
-    /// </summary>
+    /// <summary>星系の切り替えの処理はここにまとめる</summary>
     private void SwitchSystem(int next)
     {
         if (next == curSystem || next < 0 || next >= name_sys.Length) { return; }
@@ -1389,7 +1382,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return Math.Sqrt(x * x + y * y + z * z);
     }
 
-    //星系 s の天体を止める。惑星は非表示、恒星はメッシュ・回折スパイク・ライトを切る(光点は UpdateBackgroundStars が描く)
+    //光点は UpdateBackgroundStars が描く
     private void DeactivateSystem(int s)
     {
         bool hasLight = L_flux != null && L_lightObj != null && L_flux.Length == L_lightObj.Length;
@@ -1438,7 +1431,7 @@ public class StarSystemManager : UdonSharpBehaviour
         L_fluxRatio_surface[li] = 0f;
     }
 
-    //背景恒星の一覧と、現在の星系の原点から見た位置を作る(恒星の、系の中での位置は最後に計算したもので固定)
+    //恒星の系の中での位置は最後に計算したもので固定
     private void BuildBackgroundStars()
     {
         int n = name_star.Length;
@@ -1463,11 +1456,9 @@ public class StarSystemManager : UdonSharpBehaviour
         bg_isPhotoAll = true;
     }
 
-    private bool bg_isPhotoAll; //次の更新で、すべての背景恒星の明るさを求める
+    private bool bg_isPhotoAll;
 
-    /// <summary>
-    /// 背景恒星: 方向・距離は毎回、明るさ(等級・大気減光・光点)は bgStarsPerTick 個ずつ順番に求める(isAll なら全部)。
-    /// </summary>
+    /// <summary>明るさは bgStarsPerTick 個ずつ(isAll なら全部)</summary>
     private void UpdateBackgroundStars(bool isAll)
     {
         if (bg_count <= 0) { return; }
@@ -1506,7 +1497,7 @@ public class StarSystemManager : UdonSharpBehaviour
             height_star[i] = Vector3.Dot(surfaceVec, dir);
             height_star_angle[i] = Mathf.Rad2Deg * Mathf.Asin(Mathf.Clamp(height_star[i], -1f, 1f));
 
-            //大気減光・地平線(現在の星系の恒星と同じ式)
+            //現在の星系の恒星と式を揃える
             float airmass = (float)CalcAirMass(height_star[i], diameterDeg, false);
             Vector3 trans = atm_isValid ? CalcStETransmittance(height_star[i]) : Vector3.one;
             float surfaceFlux = CalcSurfaceFlux(obsFlux_star_vis[i], airmass, trans);
@@ -1521,14 +1512,12 @@ public class StarSystemManager : UdonSharpBehaviour
     }
 
     //---------------- ジャンプ ----------------
-    //固定を外して目的の天体まで動かし、着いたら固定する。行程の割合から、出発点か目的地の表面までの距離(対数)を決める。
-    //目的の天体は公転・自転を続けるので、毎回今の位置・姿勢に向かって求め直す(着いたときにぴったり合う)。
-    //地表に近い間(JUMP_ATM_TOP_H)は空(StEAtmosphere)で、それより上は惑星のメッシュで描く。
+    //目的の天体は公転・自転を続けるので、毎回今の位置・姿勢に向かって求め直す
     //空は真上がワールドの上なので、視点の回転は目的地の大気に入る前に終える
 
-    //着陸・離陸の天体ごとの高度(スケール済みkm)。CalcJumpAltitudes が求める
+    //スケール済み km・CalcJumpAltitudes が求める
     private double jump_far, jump_near; //上空での向きの切り替えの範囲(この間で、相手の天体の方向 ⇔ 着地点の真上)
-    private double jump_top; //空で描く高度の上限
+    private double jump_top;
 
     private void CalcJumpAltitudes(int body, double gap)
     {
@@ -1565,9 +1554,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return t * t * (3f - 2f * t);
     }
 
-    /// <summary>
-    /// 現在の星系にない惑星の位置を、親をたどって求める(position_* に入れる。現在の星系の惑星は計算済みなので何もしない)。
-    /// </summary>
+    /// <summary>現在の星系の惑星は計算済みなので何もしない</summary>
     private void UpdateBodyChain(int planet)
     {
         if (planet < 0 || system_planet[planet] == curSystem) { return; }
@@ -1599,7 +1586,7 @@ public class StarSystemManager : UdonSharpBehaviour
     }
     private int[] jump_chainType, jump_chainIndex;
 
-    //出発点から目的の天体への向き jump_dir と、中心どうしの距離 jump_dist(スケール済みkm)
+    //jump_dist はスケール済み km
     private Vector3 jump_dir;
     private double jump_dist;
     private void CalcJumpLine()
@@ -1616,10 +1603,7 @@ public class StarSystemManager : UdonSharpBehaviour
         jump_dir = jump_dist > 0 ? new Vector3((float)(x / jump_dist), (float)(y / jump_dist), (float)(z / jump_dist)) : Vector3.up;
     }
 
-    /// <summary>
-    /// ジャンプを始める。from は今いる天体(-1 はフリーモード・ジャンプの途中で、今の位置から飛ぶ)。
-    /// 目的の天体の中にいるなど、飛べないときは false(呼び出し側で一瞬で移動する)
-    /// </summary>
+    /// <summary>from が -1 なら今の位置から飛ぶ。飛べないときは false(呼び出し側で一瞬で移動する)</summary>
     private bool StartJump(int from, int to)
     {
         if (from == to || (from >= 0 && system_planet[from] != curSystem)) { return false; }
@@ -1654,7 +1638,7 @@ public class StarSystemManager : UdonSharpBehaviour
         CalcJumpLine();
         if (!(jump_dist > rad_planet[to] * 1.0001)) { return false; }
 
-        //着地点。同期で始まったときは、オーナーが決めた緯度・経度・回転を受け取っている
+        //同期で始まったときはオーナーが決めた値を受け取っている
         if (!jump_isRemote) { ChooseLanding(); }
 
         isJumping = true;
@@ -1671,10 +1655,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return true;
     }
 
-    /// <summary>
-    /// 着地点を選ぶ: 元いた天体が同じ星系にあれば、到着する時刻にそれが高度 jumpOriginAltitude 以上に見える、今の緯度・経度から最も近い所にする。
-    /// isJumpFaceOrigin なら、元いた天体がプレイヤーの正面に来るよう観測者の回転も決める。別の星系からなら今の緯度・経度のまま
-    /// </summary>
+    /// <summary>別の星系からなら今の緯度・経度のまま</summary>
     private void ChooseLanding()
     {
         if (jump_from < 0 || system_planet[jump_to] != jump_fromSys) { return; }
@@ -1729,15 +1710,12 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    //角度(度)を -180〜180 にする
     private float WrapDegree(float deg)
     {
         return deg - Mathf.Floor((deg + 180f) / 360f) * 360f;
     }
 
-    /// <summary>
-    /// ジャンプを進めて、観測者の位置と天球の向きを求める(天体の更新ごと。PlanetPositionUpdate の後)。
-    /// </summary>
+    /// <summary>PlanetPositionUpdate の後に呼ぶ</summary>
     private void UpdateJump()
     {
         float now = Time.time;
@@ -1758,13 +1736,11 @@ public class StarSystemManager : UdonSharpBehaviour
         double hB = Math.Min(jumpMinAltitude * 0.001 * scale, gap * 0.01); //始めと終わりの高度
         double hA = jump_from >= 0 ? hB : gap * 0.001; //何もない所から飛ぶときは、高度の代わりに間隔の 1/1000 から始める
 
-        //行程の割合 s から、出発点の側か目的地の側かと、その表面からの距離 alt を決める
         double s = p;
         bool isFromSide;
         double alt;
         if (jumpMode == JumpMode.Decay)
         {
-            //目的地までの距離を対数で縮める。出だしだけ加速区間を入れる
             double a = jumpAccelRatio;
             if (a > 0) { s = p < a ? p * p / (2.0 * a) / (1.0 - 0.5 * a) : (p - 0.5 * a) / (1.0 - 0.5 * a); }
             alt = hB * Math.Pow(gap / hB, 1.0 - s);
@@ -1778,7 +1754,7 @@ public class StarSystemManager : UdonSharpBehaviour
             else { alt = hB * Math.Pow(half / hB, 2.0 * (1.0 - s)); }
         }
 
-        //視点の回転の区間 [rot0, rot1]。出発点の大気を出てから、目的地の大気に入る前まで
+        //出発点の大気を出てから目的地の大気に入る前まで
         CalcJumpAltitudes(jump_from, gap);
         double leave = 0;
         if (jump_from >= 0)
@@ -1791,7 +1767,6 @@ public class StarSystemManager : UdonSharpBehaviour
         rot1 = Math.Max(rot1, rot0 + 0.02);
         float turn = SmoothRatio((float)((s - rot0) / (rot1 - rot0)));
 
-        //出発点・目的地の姿勢(自転を続ける)
         Quaternion viewA = jump_fromView;
         if (jump_from >= 0)
         {
@@ -1825,7 +1800,6 @@ public class StarSystemManager : UdonSharpBehaviour
             jump_atmFade = 0f;
         }
 
-        //空と惑星のメッシュの切り替え
         int landed = isSpace ? -1 : body;
         if (landed != jump_landedBody)
         {
@@ -1840,7 +1814,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
         if (!isFromSide && !jump_isSkyTo)
         {
-            //目的の天体の大気・地表に切り替える(普通は大気の外にいる間なので見えない)
+            //普通は大気の外にいる間なので見えない
             jump_isSkyTo = true;
             ApplyObsAtmosphere(jump_to, true);
             ApplyObsGround(jump_to);
@@ -1848,7 +1822,6 @@ public class StarSystemManager : UdonSharpBehaviour
             jump_isForceLight = true;
         }
 
-        //位置。最寄りの星系が変わったら切り替え、新しい星系の座標で求め直す
         int refBody = isFromSide ? jump_fromRef : jump_to;
         int refSys = isFromSide ? jump_fromSys : system_planet[jump_to];
         if (isFromSide) { offset += jump_fromOffset; }
@@ -1860,14 +1833,12 @@ public class StarSystemManager : UdonSharpBehaviour
             SetObserverRef(refBody, refSys, offset);
         }
 
-        //天球の向き
         SetViewRotation(Quaternion.Slerp(viewA, viewB, turn));
         obs_lastView = view_surfaceQUnity;
 
         ApplySkyObserverY();
     }
 
-    //ライト・大気・雲・星空の更新(lightUpdateInterval ごと)
     private void LightModuleUpdate()
     {
         LightPhasePlanet();
@@ -1875,7 +1846,7 @@ public class StarSystemManager : UdonSharpBehaviour
         LightPhaseSky();
     }
 
-    //ライトの更新の段 1: デバッグ表示・惑星のメッシュの光源(分散更新では段ごとに別のフレームで行う)
+    //段 1: デバッグ表示・惑星の光源(分散更新では段ごとに別のフレーム)
     private void LightPhasePlanet()
     {
         if (L_isDebug)
@@ -1887,7 +1858,7 @@ public class StarSystemManager : UdonSharpBehaviour
         ProfileAdd(PROF_PLANET_LIGHT, prof);
     }
 
-    //ライトの更新の段 2: ワールドのライト・地表の全光量・順応(段 3 の大気・雲が使う)
+    //段 2: 段 3 の大気・雲が使う
     private void LightPhaseLight()
     {
         double prof = ProfileNow();
@@ -1895,7 +1866,7 @@ public class StarSystemManager : UdonSharpBehaviour
         ProfileAdd(PROF_LIGHT, prof);
     }
 
-    //ライトの更新の段 3: 大気(空・環境光・霧)・雲・星空
+    //段 3: 大気・雲・星空
     private void LightPhaseSky()
     {
         double prof = ProfileNow();
@@ -1913,7 +1884,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
     //---------------- 処理時間の計測 ----------------
 
-    //計測中なら現在時刻(ms)を返す。計測していなければ0
+    //ms・計測していなければ 0
     private double ProfileNow()
     {
         if (!debug_isProfile) { return 0; }
@@ -1932,7 +1903,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return debug_profileWatch.Elapsed.TotalMilliseconds;
     }
 
-    //startからの経過時間を区間idxに加算し、現在時刻を返す(次の区間の開始時刻にする)
+    //返す値は次の区間の開始時刻
     private double ProfileAdd(int idx, double start)
     {
         if (!debug_isProfile || debug_profileWatch == null) { return 0; }
@@ -1944,7 +1915,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return now;
     }
 
-    //呼び出し回数を数えずに時間だけ加算する(1回の更新で同じ区間を2度測るとき用)
+    //1 回の更新で同じ区間を 2 度測るとき用
     private void ProfileAddNoCount(int idx, double start)
     {
         if (!debug_isProfile || debug_profileWatch == null) { return; }
@@ -1952,7 +1923,6 @@ public class StarSystemManager : UdonSharpBehaviour
         debug_profileSum[idx] += debug_profileWatch.Elapsed.TotalMilliseconds - start;
     }
 
-    //一定間隔で、区間ごとの「1回あたり」と「1秒あたり」の時間をログに出してリセットする
     private void ProfileLog()
     {
         if (!debug_isProfile || debug_profileWatch == null) { return; }
@@ -1979,10 +1949,9 @@ public class StarSystemManager : UdonSharpBehaviour
     }
 
     //----- 同期 -----
-    //同期するのは 時間(sDate)・時間倍率・座標(いる天体の名前、惑星にいないときの座標)・自転軸・緯度・経度・大気密度 のみ
-    //オーナーが値を変えたら RequestSerialization し、他のプレイヤーは OnDeserialization でオーナーの値をコピーする
+    //オーナーが値を変えたら RequestSerialization し、他のプレイヤーは OnDeserialization でコピーする
 
-    //ローカルプレイヤーがオーナーか(ネットワークがないときはオーナー扱い)
+    //ネットワークがないときはオーナー扱い
     private bool IsSyncOwner()
     {
         VRCPlayerApi local = Networking.LocalPlayer;
@@ -1990,7 +1959,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return Networking.IsOwner(local, gameObject);
     }
 
-    //同期処理初期化(Startから呼ぶ)。オーナーは初期状態を送る。他のプレイヤーは OnDeserialization で受け取る
+    //Start から呼ぶ
     public void InitSync()
     {
         if (IsSyncOwner())
@@ -1999,12 +1968,12 @@ public class StarSystemManager : UdonSharpBehaviour
         }
         else if (isSynced)
         {
-            //Startより前に受け取った値を、sd_resが決まってから当て直す
+            //sd_res が決まってから当て直す
             ApplySync();
         }
     }
 
-    //明示的に同期を走らせる(オーナーのみ有効)
+    //オーナーのみ有効
     public void SendSyncTrigger()
     {
         if (!IsSyncOwner()) { return; }
@@ -2014,9 +1983,8 @@ public class StarSystemManager : UdonSharpBehaviour
         RequestSerialization();
     }
 
-    //観測者のいる天体を変える(UIの入力欄などから呼ぶ)。空文字ならフリーモード(惑星にいない)
-    //見つからない名前は無視する(入力途中の文字列で観測者が動かないように)
-    //値が変わると CheckSyncTrigger が検出して同期する(オーナー以外ならオーナーを取る)
+    //空文字ならフリーモード。見つからない名前は無視する(入力途中で観測者が動かないように)
+    //同期は値の変化を CheckSyncTrigger が検出して行う
     public bool SetObsBodyName(string bodyName)
     {
         if (bodyName == null) { bodyName = ""; }
@@ -2025,7 +1993,7 @@ public class StarSystemManager : UdonSharpBehaviour
         if (bodyName != "" && !HasPlanetName(bodyName)) { return false; }
 
         if (bodyName != obs_body_name) { jump_isRemote = false; } //自分の操作なので、着地点を選ぶ
-        obs_body_name = bodyName; //番号・位置は次の天体の更新(UpdateObserverBody)で変える(ジャンプなら飛び始める)
+        obs_body_name = bodyName; //番号・位置は次の UpdateObserverBody で変える
         return true;
     }
 
@@ -2042,20 +2010,19 @@ public class StarSystemManager : UdonSharpBehaviour
         return timeFactor;
     }
 
-    //時間倍率を指定した値にする(NaN・無限大は無視)
+    //NaN・無限大は無視
     public void SetTimeFactor(double value)
     {
         if (double.IsNaN(value) || double.IsInfinity(value)) { return; }
         timeFactor = value;
     }
 
-    //時間倍率に指定した倍率を掛ける
     public void MultiplyTimeFactor(double multiplier)
     {
         SetTimeFactor(timeFactor * multiplier);
     }
 
-    //現在のシミュレーション時刻の文字列(呼ばれたときに、秒が変わっていれば作り直す)
+    //秒が変わったときだけ作り直す
     public string GetCurrentTimeText()
     {
         UpdateDateText();
@@ -2064,33 +2031,33 @@ public class StarSystemManager : UdonSharpBehaviour
 
     //----- 表示用 (StarSystemUIManager から呼ぶ) -----
 
-    //恒星の観測等級(食・可視光比率・大気減光・地平線下の散乱を考慮したあとの等級。光点と同じ値)
+    //食・大気減光などを考慮した等級(光点と同じ値)
     public double GetObsMagnitudeStar(int i)
     {
         if (obsFlux_star_surface == null || i < 0 || i >= obsFlux_star_surface.Length) { return 0; }
         return CalcVisMagnitude(obsFlux_star_surface[i]);
     }
 
-    //惑星の観測等級(位相・食・大気減光・地平線下の散乱を考慮したあとの等級。光点と同じ値)
+    //位相・食・大気減光などを考慮した等級(光点と同じ値)
     public double GetObsMagnitudePlanet(int i)
     {
         if (flux_planet_obs_surface == null || i < 0 || i >= flux_planet_obs_surface.Length) { return 0; }
         return CalcVisMagnitude(flux_planet_obs_surface[i]);
     }
 
-    //惑星が現在の星系にあるか(他の星系の惑星は計算も描画もしない)
+    //他の星系の惑星は計算も描画もしない
     public bool IsPlanetInCurrentSystem(int i)
     {
         return i >= curPlanetStart && i < curPlanetEnd;
     }
 
-    //ジャンプの行程の割合(0〜1)。ジャンプしていなければ -1
+    //0〜1・ジャンプしていなければ -1
     public float GetJumpProgress()
     {
         return isJumping ? Mathf.Clamp01(jump_time / Mathf.Max(jumpDuration, 0.1f)) : -1f;
     }
 
-    //惑星の位相角(度、恒星-惑星-観測者)。0で満月(満ちている)、180で新月。観測者のいる惑星などで求められないときは -1
+    //度・恒星-惑星-観測者。0 で満ちている、求められないときは -1
     public float GetPhaseAnglePlanet(int i)
     {
         if (position_planet == null || i < 0 || i >= position_planet.Length) { return -1f; }
@@ -2100,13 +2067,13 @@ public class StarSystemManager : UdonSharpBehaviour
         int rootStar = GetRootStarIndex(i);
         if (rootStar < 0 || position_star == null || rootStar >= position_star.Length) { return -1f; }
 
-        //UpdatePlanet の cosPhase と同じ向き(恒星→惑星、観測者→惑星)
+        //UpdatePlanet の cosPhase と向きを揃える
         Vector3 stp = (position_planet[i] - position_star[rootStar]).normalized;
         Vector3 otp = ((position_planet[i] - obs_base) - obs_offset).normalized;
         return Mathf.Acos(Mathf.Clamp(Vector3.Dot(stp, otp), -1f, 1f)) * Mathf.Rad2Deg;
     }
 
-    //惑星の輝面比(観測者から見た照らされた面の見え方 ObserverPhase。満ちていると 1。明るさの計算と同じ近似)。求められないときは -1
+    //明るさの計算と同じ近似・満ちていると 1、求められないときは -1
     public float GetLitRatioPlanet(int i)
     {
         if (position_planet == null || i < 0 || i >= position_planet.Length) { return -1f; }
@@ -2116,7 +2083,7 @@ public class StarSystemManager : UdonSharpBehaviour
         int rootStar = GetRootStarIndex(i);
         if (rootStar < 0 || position_star == null || rootStar >= position_star.Length) { return -1f; }
 
-        //UpdatePlanetPhoto と同じ sinRho・cosα
+        //UpdatePlanetPhoto と揃える
         Vector3 stp = (position_planet[i] - position_star[rootStar]).normalized;
         Vector3 rel = (position_planet[i] - obs_base) - obs_offset;
         Vector3 otp = rel.normalized;
@@ -2125,7 +2092,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return ObserverPhase(sinRho, Vector3.Dot(stp, otp));
     }
 
-    //ログを出さずに惑星名があるかを調べる
+    //ログを出さない
     private bool HasPlanetName(string bodyName)
     {
         if (name_planet == null) { return false; }
@@ -2147,7 +2114,7 @@ public class StarSystemManager : UdonSharpBehaviour
         SendSyncTrigger();
     }
 
-    //時刻を変える(J2000からの経過秒数)。オーナー以外が呼んだときは、呼んだプレイヤーがオーナーになる
+    //J2000 からの秒。オーナー以外が呼んだら呼んだプレイヤーがオーナーになる
     public void ChangeTime(double j2000Seconds)
     {
         long res = sd_res > 0 ? sd_res : 1000L;
@@ -2155,8 +2122,7 @@ public class StarSystemManager : UdonSharpBehaviour
         TakeOwnershipAndSync();
     }
 
-    //毎フレーム呼ぶ: 同期する値の変化と、フリーモードの定期同期を確認する
-    //オーナー以外が値を変えた(スライダーを動かした など)ときは、そのプレイヤーがオーナーになって送る
+    //毎フレーム呼ぶ。オーナー以外が値を変えたときは、そのプレイヤーがオーナーになって送る
     private void CheckSyncTrigger()
     {
         bool isOwner = IsSyncOwner();
@@ -2184,7 +2150,6 @@ public class StarSystemManager : UdonSharpBehaviour
             return;
         }
 
-        //フリーモード(惑星にいない)のときは一定間隔で座標を送る
         if (!isChanged && obs_body_index == -1 && !isJumping)
         {
             sync_freeTime += Time.deltaTime;
@@ -2215,7 +2180,6 @@ public class StarSystemManager : UdonSharpBehaviour
         return n == null ? "" : n;
     }
 
-    //変化の検出用に、今の値を覚えておく
     private void RecordSyncPrev()
     {
         sync_prevTimeFactor = timeFactor;
@@ -2227,7 +2191,6 @@ public class StarSystemManager : UdonSharpBehaviour
         sync_prevObsBodyName = GetSyncBodyName();
     }
 
-    //送信の直前に、オーナーの値を同期変数にコピーする
     public override void OnPreSerialization()
     {
         onr_sDate = sDate;
@@ -2244,8 +2207,7 @@ public class StarSystemManager : UdonSharpBehaviour
         onr_longitude = longitude;
         onr_atmOpacity = atmOpacity;
 
-        //自分の状態を送ったので、次に受け取る値は初回ではない
-        //(オーナーだったプレイヤーは ApplySync を一度も通らないので、オーナーが移った後の最初のジャンプが初回扱いになり、一瞬で移動していた)
+        //前のオーナーは ApplySync を通らないので、ここで初回扱いを外す
         sync_isApplied = true;
     }
 
@@ -2257,7 +2219,6 @@ public class StarSystemManager : UdonSharpBehaviour
         ApplySync();
     }
 
-    //同期変数の値(オーナーの値)を自分の値にコピーする
     private void ApplySync()
     {
         long res = sd_res > 0 ? sd_res : 1000L;
@@ -2313,7 +2274,6 @@ public class StarSystemManager : UdonSharpBehaviour
         sync_prevObsBodyName = obs_body_name;
     }
 
-    //自転軸・緯度・経度のスライダーを今の値に合わせる
     private void SetRotationSliders()
     {
         if (debug_rotAxisSc != null) { debug_rotAxisSc.value = Mathf.InverseLerp(0, 360, rotationAxis); }
@@ -2321,7 +2281,7 @@ public class StarSystemManager : UdonSharpBehaviour
         if (debug_lonSc != null) { debug_lonSc.value = Mathf.InverseLerp(-180, 180, longitude); }
     }
 
-    //大気密度のスライダーを今の値に合わせる(atmOpacity = 10 × value² の逆)
+    //atmOpacity = 10 × value² の逆
     private void SetAtmOpacitySlider()
     {
         if (debug_atmOpacitySc != null) { debug_atmOpacitySc.value = Mathf.Sqrt(Mathf.InverseLerp(0, 10, atmOpacity)); }
@@ -2357,7 +2317,6 @@ public class StarSystemManager : UdonSharpBehaviour
         //時刻の文字列は毎回作るとヒープ確保になるので、GetCurrentTimeText で必要なときだけ作る
     }
 
-    //時刻の文字列(sDateText)を、表示の単位(秒)が変わったときだけ作り直す
     private long sDateText_sec = long.MinValue;
     private void UpdateDateText()
     {
@@ -2387,15 +2346,14 @@ public class StarSystemManager : UdonSharpBehaviour
         return a;
     }
 
-    //観測者のいる惑星の自転周期から、J2000からの経過時間に応じたヨーイング(度)を求める
-    //自転周期が0の惑星や、惑星にいないときは yawing をそのまま使う(インスペクタ・デバッグUIの値)
-    //負の自転周期は逆行自転として逆向きに回る
+    //自転周期 0・惑星にいないときは yawing をそのまま使う(インスペクタ・デバッグ UI の値)
+    //負の自転周期は逆行
     private void UpdateYawing(int bodyIndex)
     {
         yawing = CalcYawing(bodyIndex, yawing);
     }
 
-    //惑星のヨーイング(度)。自転周期が0・惑星でなければ fallback
+    //自転周期 0・惑星でなければ fallback
     private float CalcYawing(int bodyIndex, float fallback)
     {
         if (bodyIndex < 0 || rotationPeriod_planet == null || bodyIndex >= rotationPeriod_planet.Length) { return fallback; }
@@ -2421,10 +2379,8 @@ public class StarSystemManager : UdonSharpBehaviour
         return (float)(phase * 360.0);
     }
 
-    //観測者のいる惑星の重力をローカルプレイヤーに設定する
-    //表面重力(Importer が求めた値)を、高度に応じて逆二乗で減らす: g = g0 × (R / (R + h))²
-    //高度は空の大気(StEAtmosphere)と同じく、プレイヤーの足元の y と空のマテリアルの _SeaLevelY・_AltitudeScale から求める
-    //フリーモード・再インポート前(配列がない)は gravityFree を使う
+    //g = g0 × (R / (R + h))²。高度は空と同じく _SeaLevelY・_AltitudeScale から求める
+    //フリーモード・再インポート前は gravityFree
     private void UpdateGravity()
     {
         if (!isUseGravity) { return; }
@@ -2459,7 +2415,6 @@ public class StarSystemManager : UdonSharpBehaviour
             obs_gravity = gravityFree * STANDARD_GRAVITY;
         }
 
-        //変わったときだけ設定する
         if (strength == obs_gravityStrength) { return; }
         obs_gravityStrength = strength;
         player.SetGravityStrength(strength);
@@ -2467,16 +2422,13 @@ public class StarSystemManager : UdonSharpBehaviour
 
     public void RotationSet()
     {
-        //自転軸
         rotQ = Quaternion.Euler(rotationAxis, 0, 0);
         view_rotQ = Quaternion.Euler(rotationAxis, 0, 0);
 
-        //緯度経度
         lat_lonQ = rotQ * Quaternion.Euler(latitude-90, 0, 0);
         view_lat_lonQ = view_rotQ * Quaternion.Euler(latitude-90, 0, 0);
-        //ヨーイング
         surfaceQ = lat_lonQ * Quaternion.Euler(0, 0, yawing + longitude) * Quaternion.Euler(0,0,90);
-        //天体の自転・緯度経度の後(一番内側)に観測者の回転を掛ける。地表面ベクトル(観測者の真上)もここで求める
+        //観測者の回転は天体の自転・緯度経度の後(一番内側)に掛ける
         obs_rotation = NormalizeRotation(obs_rotation);
         SetViewRotation(Quaternion.Inverse(obs_rotation) * (view_lat_lonQ * Quaternion.Euler(0, yawing + longitude, 0)));
 
@@ -2497,7 +2449,7 @@ public class StarSystemManager : UdonSharpBehaviour
 
     }
 
-    //長さを1に直す(誤差の蓄積を防ぐ)。未設定(すべて0)なら回転なし
+    //誤差の蓄積を防ぐため長さを 1 に直す。すべて 0 なら回転なし
     private Quaternion NormalizeRotation(Quaternion q)
     {
         float len = Mathf.Sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
@@ -2505,13 +2457,12 @@ public class StarSystemManager : UdonSharpBehaviour
         return new Quaternion(q.x / len, q.y / len, q.z / len, q.w / len);
     }
 
-    //地表の座標系(星系の座標(y と z を入れ替えたもの) → ワールド)の回転。RotationSet と同じ式
+    //星系の座標(y と z を入れ替えたもの) → ワールド。RotationSet と式を揃える
     private Quaternion CalcSurfaceView(float axis, float lat, float lon)
     {
         return Quaternion.Euler(axis, 0, 0) * Quaternion.Euler(lat - 90, 0, 0) * Quaternion.Euler(0, lon, 0);
     }
 
-    //天球の回転と、星系の座標での観測者の真上を設定する
     private void SetViewRotation(Quaternion view)
     {
         view_surfaceQUnity = view;
@@ -2519,7 +2470,6 @@ public class StarSystemManager : UdonSharpBehaviour
         view_surfaceVecUnity = view * Vector3.forward;
     }
 
-    //天球の回転から、ワールドの上を星系の座標に直す
     private Vector3 CalcUpVector(Quaternion view)
     {
         Vector3 up = Quaternion.Inverse(view) * Vector3.up;
@@ -2537,11 +2487,11 @@ public class StarSystemManager : UdonSharpBehaviour
         for (int i = curStarStart; i < curStarEnd; i++)
         {
             //恒星の位置は PlanetPositionUpdate が決める(共通重心に入っていなければ原点)
-            positionRelative_star[i] = position_star[i] - obs_position; //相対位置を求める
+            positionRelative_star[i] = position_star[i] - obs_position;
 
 
 
-            var distCor = (float)distUnity / positionRelative_star[i].magnitude; //距離正規化のための補正値
+            var distCor = (float)distUnity / positionRelative_star[i].magnitude;
 
 
             view_position_starUnity[i] = view_surfaceQUnity * new Vector3(positionRelative_star[i].x * (float)distCor,
@@ -2552,22 +2502,16 @@ public class StarSystemManager : UdonSharpBehaviour
 
             body_star[i].transform.localScale = new Vector3((float)rad_star[i], (float)rad_star[i], (float)rad_star[i]) * distCor;
 
-            L_lightPhase[i] = 1; //恒星は常に１
+            L_lightPhase[i] = 1; //恒星は常に 1
             //Debug.Log(L_lightPhase[i] + " lp");
         }
     }
 
     public void PlanetInit()
     {
-        //主星を検索する
-        //SearchParent()
     }
 
-    /// <summary>
-    /// 主星名から主星情報を取得する。
-    /// </summary>
-    /// <param name="parentName">主星名</param>
-    /// <param name="parentIndex">主星インデックス（戻り値）</param>
+    /// <summary>見つからなければ星系の主星にフォールバックする</summary>
     public PlanetParentTypes SearchParent(string parentName, out int parentIndex)
     {
         bool isFound = false;
@@ -2590,7 +2534,6 @@ public class StarSystemManager : UdonSharpBehaviour
 
         parentIndex = 0;
 
-        //恒星があるか判定、なければ惑星を主星に
         if (name_star.Length != 0)
         {
             Debug.Log($"恒星「{parentName}」は存在しないため、星系の主星にフォールバックしました");
@@ -2603,15 +2546,12 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    /// <summary>
-    /// 恒星・惑星・共通重心の位置を公転で求める。親の位置が先に決まるよう、Importer が並べた orbitOrderType / orbitOrderIndex の順に計算する。
-    /// 共通重心に入っていない恒星は星系の原点に固定する。
-    /// </summary>
+    /// <summary>親が先に決まるよう Importer が並べた orbitOrder* の順に計算する</summary>
     public void PlanetPositionUpdate()
     {
         double simSeconds = GetSimSeconds();
 
-        //再インポート前で計算順がないときは、従来どおり惑星だけを2回に分けて計算する(主星が惑星以外 → 主星が惑星)
+        //再インポート前で計算順がなければ、惑星だけを 2 回に分けて計算する
         if (orbitOrderType == null || orbitOrderIndex == null || orbitOrderType.Length != orbitOrderIndex.Length || orbitOrderType.Length == 0)
         {
             for (int pass = 0; pass < 2; pass++)
@@ -2624,11 +2564,9 @@ public class StarSystemManager : UdonSharpBehaviour
             return;
         }
 
-        //現在の星系の範囲だけを計算する
         UpdateOrbitRange(orbitStart_sys[curSystem], orbitEnd_sys[curSystem], simSeconds);
     }
 
-    //公転の計算順 [start, end) の天体の位置を求める
     private void UpdateOrbitRange(int start, int end, double simSeconds)
     {
         for (int k = start; k < end; k++)
@@ -2641,7 +2579,7 @@ public class StarSystemManager : UdonSharpBehaviour
         }
     }
 
-    //惑星の位置: 親の位置 + 公転軌道上の位置。平均近点角 = 経過時間 / 公転周期 + 近点引数
+    //平均近点角 = 経過時間 / 公転周期 + 近点引数
     private void UpdatePlanetOrbit(int i, double simSeconds)
     {
         //Importerで再インポートする前は公転周期がないので、公転させない
@@ -2654,7 +2592,6 @@ public class StarSystemManager : UdonSharpBehaviour
         rotation_planet[i] = Quaternion.Euler(rotationAxis_planet[i], 0, 0);
     }
 
-    //恒星の位置: 共通重心に入っていなければ星系の原点
     private void UpdateStarOrbit(int i, double simSeconds)
     {
         if (parentIndex_star == null || i >= parentIndex_star.Length || parentIndex_star[i] < 0)
@@ -2668,7 +2605,6 @@ public class StarSystemManager : UdonSharpBehaviour
         position_star[i] = parentPos + CalcOrbitPosition(semiMajorAxis_star[i], eccentricity_star[i], m);
     }
 
-    //共通重心の位置: 親がなければ星系の原点
     private void UpdateBaryOrbit(int i, double simSeconds)
     {
         if (parentIndex_bary[i] < 0)
@@ -2682,7 +2618,7 @@ public class StarSystemManager : UdonSharpBehaviour
         position_bary[i] = parentPos + CalcOrbitPosition(semiMajorAxis_bary[i], eccentricity_bary[i], m);
     }
 
-    //天体(恒星・惑星・共通重心)の位置。番号が範囲外なら原点
+    //番号が範囲外なら原点
     private Vector3 GetBodyPosition(PlanetParentTypes type, int index)
     {
         if (index < 0) { return Vector3.zero; }
@@ -2698,14 +2634,14 @@ public class StarSystemManager : UdonSharpBehaviour
         return Vector3.zero;
     }
 
-    //J2000からの経過秒数(sd_resはStartで決まるので、それまではsDateをミリ秒として扱う)
+    //sd_res は Start で決まるので、それまでは sDate を ms として扱う
     private double GetSimSeconds()
     {
         if (sd_res > 0) { return (double)sDate / sd_res; }
         return (double)sDate * MILLISEC;
     }
 
-    //平均近点角(度、0〜360)を求める。公転周期が0以下なら近点引数の位置で止まる
+    //度 0〜360・公転周期が 0 以下なら近点引数の位置で止まる
     private double CalcMeanAnomaly(double seconds, double period, double argOfPeri)
     {
         double phase = 0;
@@ -2719,7 +2655,7 @@ public class StarSystemManager : UdonSharpBehaviour
         return m - Math.Floor(m / 360.0) * 360.0;
     }
 
-    //平均近点角(度)からケプラー方程式を解き、主星から見た位置を返す(近点は+x方向)
+    //近点は +x 方向
     private Vector3 CalcOrbitPosition(double semiMajorAxis, double eccentricity, double meanAnomalyDeg)
     {
         double e = eccentricity;
