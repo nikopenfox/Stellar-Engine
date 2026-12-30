@@ -2303,10 +2303,6 @@ public class StarSystemManager : UdonSharpBehaviour
 
     private DateTime STimeToDateTime()
     {
-        /*DateTime date = DateTime.MinValue;
-        var sd = 0L;
-        date.AddYears((int)(sDate / YEAR2SEC / sd_res));
-        */
 
         return new DateTime();
     }
@@ -5586,9 +5582,6 @@ public class StarSystemManager : UdonSharpBehaviour
                     * belowCor * planetBrightness * obs_exposureCor);
                 L_lightMesh_planet[pi].SetPropertyBlock(L_matBlock_planet[pi]);
 
-                /*L_matBlock_planet[pi].SetFloat("_brightness", 1 * LogScaling(L_flux[i] * (L_dist[i] * L_dist[i])) *
-                    LogScaling(Mathf.Clamp(L_fluxRatio[i] * Mathf.Pow(L_fluxRatio[i], L_fluxRatio[i] - dynamicRange), 0, 100))
-                    * belowCor);*/
             }
 
         }

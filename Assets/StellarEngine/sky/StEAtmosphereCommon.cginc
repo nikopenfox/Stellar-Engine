@@ -1,6 +1,5 @@
 ﻿//地上の空と宇宙から見た惑星で共通の大気の計算(詳細: docs/atmosphere.md シェーダーの式)
-//使う側は include の前に StE_GetAtmLight(k, out lightDir, out lightCol, out intensity) を定義する
-//STE_ATM_DYNAMIC_SCATTER を define すると、消散層の散乱を _LayerScatterOn で実行時に切り替える
+//使う側は include の前に StE_GetAtmLight(k, out lightDir, out lightCol, out intensity) を定義する(STE_ATM_DYNAMIC_SCATTER で消散層の散乱を値で切り替え)
 
 #ifndef STE_ATMOSPHERE_COMMON_INCLUDED
 #define STE_ATMOSPHERE_COMMON_INCLUDED

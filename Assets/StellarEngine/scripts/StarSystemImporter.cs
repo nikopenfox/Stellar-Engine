@@ -384,24 +384,6 @@ public class StarSystemImporter : MonoBehaviour
 
 
 
-            /*
-             * 旧バージョン
-            switch(pl.parentType)
-            {
-                case PlanetParentTypes.Star:
-
-                    break;
-            }
-
-
-            pl.parentType = starsTmp.Find(st => st.name == planetData.parentBody);
-            if (pl.parentType == null) 
-            {
-                Debug.Log(pl.name + ": 主星名「" + planetData.parentBody + "」は見つからなかったため、最初の主星をセットしました");
-                pl.parentType = starsTmp[0]; 
-            }
-
-            */
             pl.argOfPeri = planetData.argOfPeri;
             pl.eccentricity = planetData.eccentricity;
             pl.inclination = planetData.inclination;
